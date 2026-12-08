@@ -235,12 +235,16 @@ async def _run_job_with_observability(
                 continue
 
             # ── Success ─────────────────────────────────────────
-            _complete_with_webhook_intent(
+            published = _complete_with_webhook_intent(
                 store,
                 job_id,
                 result,
                 build_webhook_intent(webhook_config, "completed", job_id, result),
             )
+            if published and job_type == "agent":
+                from .outputs.service import capture_synthesis
+
+                await capture_synthesis(result, publication_id=job_id)
             await deliver_webhook(webhook_config, "completed", job_id, result)
             elapsed = time.monotonic() - start
             METRICS.histogram(
@@ -293,9 +297,7 @@ async def _run_job_with_observability(
             error_code=e.error_code,
             error_details=diagnostics,
         )
-        await deliver_webhook(
-            webhook_config, "failed", job_id, {"error": e.detail}
-        )
+        await deliver_webhook(webhook_config, "failed", job_id, {"error": e.detail})
         elapsed = time.monotonic() - start
         METRICS.histogram(
             "job_duration_seconds", "Job processing duration", ["type", "status"]
@@ -461,6 +463,9 @@ async def _process_agent_async(
                         ),
                     )
                     if published:
+                        from .outputs.service import capture_synthesis
+
+                        await capture_synthesis(cached_payload, publication_id=job_id)
                         record_execution(
                             "job", "replay", freshness, started=replay_started
                         )
@@ -538,6 +543,9 @@ async def _process_agent_async(
                         ),
                     )
                     if published:
+                        from .outputs.service import capture_synthesis
+
+                        await capture_synthesis(stale_payload, publication_id=job_id)
                         record_execution(
                             "job", "replay", freshness, started=replay_started
                         )

@@ -9,6 +9,7 @@ import httpx
 from .admission import AdmissionRejectedError, get_admission
 from .cancel import JobCancelledError, raise_if_cancelled
 from .metrics import METRICS
+from .outputs.service import capture_page, captures_sources
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,7 @@ class ScraperClient:
 
         start = time.monotonic()
         try:
+            export_source = captures_sources()
             body: dict = {"url": url}
             if force_browser:
                 body["force_browser"] = True
@@ -96,6 +98,8 @@ class ScraperClient:
                 body["scrape_options"] = scrape_options
             if contents:
                 body["contents"] = contents
+            if contents and export_source:
+                body["include_output_markdown"] = True
             resp = await self._client.post(
                 f"{self.base_url}/scrape",
                 json=body,
@@ -111,6 +115,16 @@ class ScraperClient:
             METRICS.counter("scrapes_total", "Total scrapes by tier", ["tier"]).inc(
                 {"tier": source}
             )
+            if export_source and result.get("success"):
+                from .barrier_guard import is_block_flagged
+
+                data = result.get("data") or {}
+                markdown = data.pop("output_markdown", data.get("markdown"))
+                if isinstance(markdown, str) and not is_block_flagged(result):
+                    title = (data.get("metadata") or {}).get("title")
+                    await capture_page(
+                        url, markdown, title=title if isinstance(title, str) else ""
+                    )
             return result  # type: ignore[no-any-return]
         except JobCancelledError:
             raise

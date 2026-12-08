@@ -12,6 +12,7 @@ import httpx
 
 from ..admission import get_admission
 from ..barrier_guard import is_block_flagged
+from ..outputs.service import capture_page, defer_source_capture
 from ..searxng_client import SearXNGClient
 from ..session_store import SessionStore
 from ..settings import load_settings
@@ -219,7 +220,10 @@ async def run_live(record: Any, app: Any):
 
     async def acquire(url):
         async def fetch():
-            result = await app.state.scraper_client.scrape(url, lightweight_only=True)
+            with defer_source_capture():
+                result = await app.state.scraper_client.scrape(
+                    url, lightweight_only=True
+                )
             return {
                 "response": {
                     "success": result.get("success"),
@@ -239,6 +243,7 @@ async def run_live(record: Any, app: Any):
         text = (value.get("data") or {}).get("markdown")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("source acquisition returned no text")
+        await capture_page(url, text, captured_at=result["retrieved_at"])
         return CapturedSource(url, text, result["retrieved_at"])
 
     model_calls = 0

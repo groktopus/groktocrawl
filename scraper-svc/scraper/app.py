@@ -215,6 +215,7 @@ class ScrapeRequest(BaseModel):
     ignore_robots_txt: bool = False
     robots_user_agent: str | None = None
     scrape_options: dict | None = None
+    include_output_markdown: bool = False
 
 
 class DownloadData(BaseModel):
@@ -470,6 +471,7 @@ async def scrape(request: ScrapeRequest):
                 ),
             )
         markdown = result.get("markdown", "")
+        output_markdown = markdown
         raw_html = result.get("raw_html_start", "")
 
         # ── Content extraction options (ADR pending) ─────────────
@@ -542,6 +544,8 @@ async def scrape(request: ScrapeRequest):
         }
         if extras_data:
             data["extras"] = extras_data
+        if request.include_output_markdown:
+            data["output_markdown"] = output_markdown
         if result.get("download"):
             data["download"] = result["download"]
 
