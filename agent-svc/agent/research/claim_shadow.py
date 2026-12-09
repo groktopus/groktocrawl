@@ -102,6 +102,7 @@ async def run_shadow_challenge(
     *,
     shared_plan: ClaimPlanResult | None = None,
     prepare_only: bool = False,
+    parallel_verification: bool = False,
 ) -> ShadowRun:
     """Compose all shadow stages under one absolute deadline and call allowance.
 
@@ -122,6 +123,18 @@ async def run_shadow_challenge(
 
     started = time.monotonic()
     overall_seconds = job.budget.elapsed_ms / 1_000
+    verification_tasks: list[asyncio.Task[ShadowAssessment]] = []
+
+    async def assess_packet(
+        packet: ChallengePacket, generators: frozenset[str]
+    ) -> ShadowAssessment:
+        attempt = await verify_challenge(
+            adapters.verifier,
+            packet,
+            route=adapters.verifier_route,
+            generator_models=generators,
+        )
+        return ShadowAssessment(packet, attempt, assess_claim(packet, attempt))
 
     def remaining_budget() -> ChallengeBudget:
         return job.budget.model_copy(
@@ -229,18 +242,25 @@ async def run_shadow_challenge(
                 if prepare_only:
                     result.prepared_packets.append(packet)
                     continue
-                attempt = await verify_challenge(
-                    adapters.verifier,
-                    packet,
-                    route=adapters.verifier_route,
-                    generator_models=generators,
-                )
-                result.assessments.append(
-                    ShadowAssessment(packet, attempt, assess_claim(packet, attempt))
-                )
+                if parallel_verification:
+                    verification_tasks.append(
+                        asyncio.create_task(assess_packet(packet, generators))
+                    )
+                else:
+                    result.assessments.append(await assess_packet(packet, generators))
+            if verification_tasks:
+                await asyncio.gather(*verification_tasks)
     except TimeoutError:
         result.outcome = "deadline"
     finally:
+        if verification_tasks:
+            for task in verification_tasks:
+                task.cancel()
+            settled = await asyncio.gather(*verification_tasks, return_exceptions=True)
+            # Keep completed assessments in proposal order after a deadline.
+            result.assessments.extend(
+                item for item in settled if isinstance(item, ShadowAssessment)
+            )
         result.elapsed_ms = int((time.monotonic() - started) * 1_000)
     return result
 

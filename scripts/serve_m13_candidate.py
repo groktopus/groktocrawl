@@ -108,7 +108,9 @@ def combined_research(
                 arm="targeted_followup",
             )
             async with open_shadow_adapters() as adapters:
-                result = await run_shadow_challenge(job, adapters)
+                result = await run_shadow_challenge(
+                    job, adapters, parallel_verification=True
+                )
             write_shadow_receipt(receipt_dir, job, result)
             checked = result
 
