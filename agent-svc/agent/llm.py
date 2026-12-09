@@ -10,6 +10,7 @@ import logging
 import math
 import time
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -108,8 +109,7 @@ def _safe_provider_diagnostics(
     diagnostics: dict[str, Any] = {
         "finish_reason": (
             finish_reason
-            if isinstance(finish_reason, str)
-            and finish_reason in _SAFE_FINISH_REASONS
+            if isinstance(finish_reason, str) and finish_reason in _SAFE_FINISH_REASONS
             else "other"
         ),
         "refusal_present": bool(refusal_present),
@@ -141,9 +141,7 @@ def _completion_content(result: object) -> str:
             usage=result.get("usage"),
         )
         if refusal_present:
-            raise ProviderRefusalError(
-                details=diagnostics
-            )
+            raise ProviderRefusalError(details=diagnostics)
         if finish_reason == "length":
             raise OutputTruncatedError(details=diagnostics)
         if finish_reason == "content_filter":
@@ -179,6 +177,16 @@ class LLMReadiness(StrEnum):
     UNAVAILABLE = "unavailable"
     RATE_LIMITED = "rate_limited"
     REJECTED = "rejected"
+
+
+@dataclass(frozen=True)
+class LLMCompletion:
+    """A completion and the identity reported by its provider."""
+
+    content: str
+    resolved_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class LLMClient:
@@ -511,12 +519,35 @@ class LLMClient:
         Returns:
             The LLM's response text.
         """
+        result = await self.generate_with_provenance(
+            system_prompt,
+            user_prompt,
+            context,
+            schema,
+            stage,
+            legacy_error_details=True,
+        )
+        return result.content
+
+    async def generate_with_provenance(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        context: str | None = None,
+        schema: dict | None = None,
+        stage: str = "other",
+        *,
+        legacy_error_details: bool = False,
+    ) -> LLMCompletion:
+        """Return provider provenance with sanitized failures by default."""
         raise_if_cancelled()
         llm_weight = self._admission.weight_for("llm")
         try:
             await self._admission.acquire("llm", weight=llm_weight)
         except AdmissionRejectedError as exc:
-            return f"Error: LLM admission rejected: {exc}"
+            if legacy_error_details:
+                return LLMCompletion(f"Error: LLM admission rejected: {exc}")
+            raise ProviderOutputError(detail="LLM admission rejected") from exc
 
         started = time.monotonic()
         outcome = "success"
@@ -577,7 +608,12 @@ class LLMClient:
             )
             if resp.status_code != 200:
                 outcome = "error"
-                logger.error("LLM API error %d: %s", resp.status_code, resp.text[:500])
+                if legacy_error_details:
+                    logger.error(
+                        "LLM API error %d: %s", resp.status_code, resp.text[:500]
+                    )
+                else:
+                    logger.error("LLM API error %d", resp.status_code)
                 if resp.status_code == 429:
                     raise RetryableRateLimitError(
                         detail="LLM provider rate limit exceeded",
@@ -598,7 +634,22 @@ class LLMClient:
                 raise ProviderOutputError(
                     detail="LLM provider returned malformed JSON"
                 ) from exc
-            return _completion_content(result)
+            content = _completion_content(result)
+            model = result.get("model")
+            resolved_model = (
+                model
+                if isinstance(model, str) and model.strip() and len(model) <= 200
+                else None
+            )
+            diagnostics = _safe_provider_diagnostics(
+                finish_reason=None, refusal_present=False, usage=result.get("usage")
+            )
+            return LLMCompletion(
+                content,
+                resolved_model,
+                diagnostics.get("prompt_tokens"),
+                diagnostics.get("completion_tokens"),
+            )
 
         except JobCancelledError:
             raise
@@ -625,8 +676,11 @@ class LLMClient:
             outcome = "error"
             # str(e) can be empty (e.g. httpx read timeouts); always log the
             # exception type name so failures stay diagnosable.
-            logger.error("LLM call failed (%s): %s", type(e).__name__, e)
-            return f"Error: LLM call failed: {e}"
+            if legacy_error_details:
+                logger.error("LLM call failed (%s): %s", type(e).__name__, e)
+                return LLMCompletion(f"Error: LLM call failed: {e}")
+            logger.error("LLM call failed (%s)", type(e).__name__)
+            raise ProviderOutputError(detail="LLM call failed") from e
         finally:
             observe_elapsed(
                 _LLM_CALL_SECONDS, _LLM_CALL_SECONDS_HELP, {"stage": stage}, started
