@@ -120,7 +120,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 40a8dc72b50897d085ff9220c052738c2be6e22c
+      M13_CANDIDATE_REVISION: 64855b859615271fe1f1ac525763049d6a35b8d3
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -128,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 40a8dc72b50897d085ff9220c052738c2be6e22c
+          ref: 64855b859615271fe1f1ac525763049d6a35b8d3
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -142,7 +142,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = f1797eba51c79d617d01f31a45216ba219acf8c5
+          test "$tree" = a1505d2a692633df3fd309c16137f90f74139745
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -255,12 +255,12 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 40a8dc72b50897d085ff9220c052738c2be6e22c
+      M13_CANDIDATE_REVISION: 64855b859615271fe1f1ac525763049d6a35b8d3
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 40a8dc72b50897d085ff9220c052738c2be6e22c
+          ref: 64855b859615271fe1f1ac525763049d6a35b8d3
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -272,7 +272,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
-          test "$(git rev-parse 'HEAD^{tree}')" = f1797eba51c79d617d01f31a45216ba219acf8c5
+          test "$(git rev-parse 'HEAD^{tree}')" = a1505d2a692633df3fd309c16137f90f74139745
           volume="m13-cap-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           if docker volume inspect "$volume" >/dev/null 2>&1; then
             echo "Fixture volume already exists" >&2
