@@ -186,6 +186,11 @@ class SearXNGClient:
             detail=detail,
         )
 
+    @property
+    def search_attempts(self) -> int:
+        """Search slots reserved by this request-scoped client."""
+        return self._search_count
+
     async def search(
         self,
         query: str,

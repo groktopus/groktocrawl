@@ -164,3 +164,72 @@ async def test_real_client_default_twin_obeys_requested_gap_schema():
     finally:
         await llm.close()
     assert isinstance(topics, list) and all(isinstance(topic, str) for topic in topics)
+
+
+@pytest.mark.asyncio
+async def test_first_pass_observer_keeps_report_and_model_calls_at_baseline():
+    from agent.research.loop import run_research
+
+    baseline_clients = clients()
+    with _patch_research_clients(*baseline_clients, gaps=True):
+        baseline = await run_research(prompt="q", llm_model="fixture")
+
+    observed_clients = clients()
+    observed_clients[0].search_attempts = 2
+    observer = AsyncMock()
+    with _patch_research_clients(*observed_clients, gaps=True):
+        observed = await run_research(
+            prompt="q", llm_model="fixture", first_pass_observer=observer
+        )
+
+    observer.assert_awaited_once()
+    first = observer.await_args.args[0]
+    assert first.search_attempts == 2
+    assert first.fetch_attempts > 0
+    assert first.captures and all(capture.text for capture in first.captures)
+    assert all(capture.snapshot_id.startswith("first-") for capture in first.captures)
+    assert observed["result"] == baseline["result"]
+    assert observed["sources"] == baseline["sources"]
+    assert (
+        observed_clients[0].search.await_count == baseline_clients[0].search.await_count
+    )
+    assert (
+        observed_clients[-1].generate.await_count
+        == baseline_clients[-1].generate.await_count
+    )
+
+
+@pytest.mark.asyncio
+async def test_first_pass_snapshot_precedes_filter_and_observer_failure_stays_isolated(
+    caplog,
+):
+    from types import SimpleNamespace
+
+    from agent.research.loop import run_research
+
+    all_clients = clients()
+    observer = AsyncMock(side_effect=RuntimeError("private shadow data"))
+    contribution = SimpleNamespace(
+        assess_all=AsyncMock(), retain=lambda _: False, close=AsyncMock()
+    )
+    with (
+        _patch_research_clients(*all_clients),
+        patch("agent.research.loop.JevContributionFilter", return_value=contribution),
+        patch(
+            "agent.research.loop.load_settings",
+            return_value=SimpleNamespace(
+                typesafe_api_key="fixture", typesafe_jev_min_score=0.5
+            ),
+        ),
+    ):
+        outcome = await run_research(
+            prompt="q", llm_model="fixture", first_pass_observer=observer
+        )
+
+    observer.assert_awaited_once()
+    contribution.assess_all.assert_awaited_once()
+    assert observer.await_args.args[0].captures[0].url == "https://example.com/first"
+    assert outcome["sources"] == []
+    assert "first-page" not in outcome["result"]
+    assert "First-pass observer failed (RuntimeError)" in caplog.text
+    assert "private shadow data" not in caplog.text

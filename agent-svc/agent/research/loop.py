@@ -5,11 +5,12 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, cast
 
 from common.stage_metrics import StreamTiming, observe_elapsed
 
+from ..cancel import JobCancelledError
 from ..exceptions import (
     CitationValidationError,
     ProviderOutputError,
@@ -32,6 +33,7 @@ from .citation_recovery import (
 from .citations import (
     _build_answer_user_prompt,
 )
+from .claim_retrieval import FirstPassSnapshot, snapshot_first_pass
 from .discovery import (
     _build_answer_context,
     _run_answer_discover_and_scrape,
@@ -179,6 +181,8 @@ async def _run_research_events(
     stream_tokens: bool = False,
     include_source_content: bool = False,
     evidence_budget_chars: int | None = DEFAULT_EVIDENCE_CHARS,
+    *,
+    first_pass_observer: Callable[[FirstPassSnapshot], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[ResearchEvent, None]:
     """Execute the canonical research loop and emit progress and terminal events."""
     start = time.monotonic()
@@ -390,6 +394,28 @@ async def _run_research_events(
                 )
             )
             coverage["pass_count"] = pass_count
+            if (
+                pass_count == 1
+                and search_type == "deep"
+                and first_pass_observer is not None
+            ):
+                try:
+                    await first_pass_observer(
+                        FirstPassSnapshot(
+                            captures=snapshot_first_pass(discovered["artifacts"]),
+                            search_attempts=searxng.search_attempts,
+                            fetch_attempts=pass_coverage.get("attempted_urls", 0),
+                            credits_used=discovered.get(
+                                "credits_used", len(novel_artifacts)
+                            ),
+                        )
+                    )
+                except JobCancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "First-pass observer failed (%s)", type(exc).__name__
+                    )
             no_source_result = "I was unable to find or scrape any relevant web pages."
             if jev_filter is not None:
                 await jev_filter.assess_all(prompt, novel_artifacts)
@@ -687,6 +713,8 @@ async def run_research(
     search_type: str = "deep",
     include_source_content: bool = False,
     evidence_budget_chars: int | None = DEFAULT_EVIDENCE_CHARS,
+    *,
+    first_pass_observer: Callable[[FirstPassSnapshot], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the canonical research event stream and return its terminal result."""
     async with contextlib.aclosing(
@@ -707,6 +735,7 @@ async def run_research(
             search_type,
             include_source_content=include_source_content,
             evidence_budget_chars=evidence_budget_chars,
+            first_pass_observer=first_pass_observer,
         )
     ) as research_events:
         async for event in research_events:

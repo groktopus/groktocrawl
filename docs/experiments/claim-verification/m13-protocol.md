@@ -100,3 +100,31 @@ its own admitted search and fetch ceilings for matched discovery. Use one
 shared allocation only when all repetitions share that exact input and
 allowance. An isolation, scope, egress or publication violation in either arm
 disqualifies the comparison.
+
+## Running a single isolated arm
+
+Use a disposable environment with network policy applied outside the candidate
+process. Prepare a JSON case from retained first-pass captures with the
+`ShadowJob` fields and the frozen run allocation. Configure the planner and
+verifier explicitly using `GROKTOCRAWL_SHADOW_PLANNER_URL`,
+`GROKTOCRAWL_SHADOW_PLANNER_MODEL`, `GROKTOCRAWL_SHADOW_VERIFIER_URL`,
+`GROKTOCRAWL_SHADOW_VERIFIER_MODEL`, `GROKTOCRAWL_SHADOW_VERIFIER_ROUTE`, and
+`GROKTOCRAWL_SHADOW_VERIFIER_RESOLVED_MODEL`. Set the corresponding
+`GROKTOCRAWL_SHADOW_PLANNER_KEY` and `GROKTOCRAWL_SHADOW_VERIFIER_KEY` if the
+approved routes require credentials. Point `GROKTOCRAWL_SHADOW_SEARCH_URL` and
+`GROKTOCRAWL_SHADOW_SCRAPER_URL` at the isolated services. The command takes
+these addresses explicitly and has no default route or datastore.
+
+```bash
+mkdir -m 700 shadow-receipts
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --case approved-case.json --receipt-dir shadow-receipts
+```
+
+Use `--reuse-plan-from fixed_packet` to reuse that arm's completed plan for the
+same allocated case and first-pass input. The arm records retained bytes,
+offsets, receipts, budget reservations, and provider-reported token usage in
+the private directory. The command refuses a second dispatch for the same
+case and arm. Treat an intent without a receipt as an interrupted trial and
+retain it for adjudication. A recorded result can be partial or unresolved.
+Its status is not a benchmark verdict.
