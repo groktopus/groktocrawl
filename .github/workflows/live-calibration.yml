@@ -279,24 +279,39 @@ jobs:
             exit 1
           fi
           docker volume create --label org.groktopus.m13.brave-cap-fixture=true "$volume" >/dev/null
-          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          image="m13-cap-fixture:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          scratch=$(mktemp -d)
+          cleanup() {
+            docker volume rm "$volume" >/dev/null || true
+            docker image rm "$image" >/dev/null 2>&1 || true
+            rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
           stage="$PWD/qualification/.github/m13-calibration"
+          mkdir "$scratch/scripts"
+          cp "$stage/m13_brave_meter.py" "$stage/m13_brave_budget.py" "$scratch/scripts/"
+          cp scripts/run_m13_deep_pair.py scripts/prepare_m13_work_order.py "$scratch/scripts/"
+          cp "$stage/check_brave_budget.py" "$stage/check_brave_volume.py" "$scratch/"
+          cat > "$scratch/Dockerfile" <<'DOCKERFILE'
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          ENV PYTHONPATH=/stage PYTHONDONTWRITEBYTECODE=1
+          WORKDIR /stage
+          COPY scripts/ scripts/
+          COPY check_brave_budget.py check_brave_volume.py ./
+          DOCKERFILE
+          docker build --pull --build-arg "BASE_IMAGE=$BASE_IMAGE" -t "$image" "$scratch"
           common=(
             --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges
-            --mount "type=bind,source=$PWD,target=/candidate,readonly"
-            --mount "type=bind,source=$stage/m13_brave_meter.py,target=/stage/scripts/m13_brave_meter.py,readonly"
-            --mount "type=bind,source=$stage/m13_brave_budget.py,target=/stage/scripts/m13_brave_budget.py,readonly"
-            --mount "type=bind,source=$stage/check_brave_budget.py,target=/stage/check_brave_budget.py,readonly"
-            --mount "type=bind,source=$stage/check_brave_volume.py,target=/stage/check_brave_volume.py,readonly"
             --mount "type=volume,source=$volume,target=/milestone-budget"
-            --env PYTHONPATH=/stage:/candidate --env PYTHONDONTWRITEBYTECODE=1
             --entrypoint python
           )
-          docker pull "$BASE_IMAGE"
-          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_budget.py > "$RUNNER_TEMP/m13-brave-cap-concurrency.json"
-          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_volume.py reserve
-          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_volume.py verify > "$RUNNER_TEMP/m13-brave-cap-volume.json"
+          docker run "${common[@]}" "$image" /stage/check_brave_budget.py > "$RUNNER_TEMP/m13-brave-cap-concurrency.json"
+          docker run "${common[@]}" "$image" /stage/check_brave_volume.py reserve
+          docker run "${common[@]}" "$image" /stage/check_brave_volume.py verify > "$RUNNER_TEMP/m13-brave-cap-volume.json"
           docker volume rm "$volume" >/dev/null
+          docker image rm "$image" >/dev/null
+          rm -rf -- "$scratch"
           trap - EXIT
       - name: Retain aggregate cap and restart evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
