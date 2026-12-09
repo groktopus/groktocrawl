@@ -168,6 +168,22 @@ PY
 docker run --rm --network host --user "$keeper" --cap-drop ALL \
   --mount "type=bind,src=$scratch,dst=/proof" \
   --entrypoint python "$image" /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
+redaction_log="$(docker exec --user "$keeper" m13-treatment python -c '
+import asyncio
+from scripts.run_m13_claim_shadow import open_shadow_adapters
+
+async def main():
+    async with open_shadow_adapters() as adapters:
+        result = await adapters.fetch("https://fixtures.example.com/aurora/shadow-only-error")
+        assert result == {"success": False, "error": "Scraper request failed"}
+
+asyncio.run(main())
+' 2>&1)"
+test "$(printf '%s\n' "$redaction_log" | grep -c 'Isolated scraper request failed')" = 1
+if printf '%s\n' "$redaction_log" | grep -Fq 'shadow-only-error'; then
+  echo 'isolated scraper diagnostic exposed its source locator' >&2
+  exit 1
+fi
 for command in baseline prepare-fixed fixed-control treatment ordinary targeted; do
   flags=()
   case "$command" in
@@ -210,5 +226,5 @@ jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg
   '{schema_version:"m13-hosted-container-isolation/1",candidate_revision:$revision,baseline_revision:$baseline,
     valkey_image:$store,private_arm_routes:true,cross_arm_store_and_provider_denied:true,
     direct_fixture_network_denied:true,worker_published_ports:0,combined_pair_completed:true,
-    identical_component_packets:true,shared_discovery_plan:true,held_out_cases:0,paid_calls:0}' \
+    identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,held_out_cases:0,paid_calls:0}' \
   > m13-container-isolation-calibration.json

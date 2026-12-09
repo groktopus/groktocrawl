@@ -64,6 +64,12 @@ def fixture(arm):
             payload = json.loads(self.rfile.read(int(self.headers["content-length"])))
             if self.path == "/scrape":
                 url = payload["url"]
+                if url == "https://fixtures.example.com/aurora/shadow-only-error":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(b"Malformed synthetic scraper response")
+                    return
                 assert url in (original_url, check_url)
                 content = (
                     f"{marker}. The release is a private preview, and enrollment is limited to selected users. "
