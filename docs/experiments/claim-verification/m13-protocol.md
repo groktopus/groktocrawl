@@ -45,9 +45,13 @@ the decision set.
 Establish reference judgments independently of the candidate and identify
 decisive passages, acceptable narrowed wording and origin relationships in
 advance. Store the labels outside the candidate's input and tool reach. Use
-blinded paired assessment of rendered reports, have a second reviewer assess
-critical cases and disagreements, and preserve original scores and adjudicated
-outcomes. A shared origin contributes only once to independent source counts.
+blinded paired assessment of rendered reports. Preserve the original scores
+and adjudicated outcomes. Review critical cases and disagreements in a second
+recorded pass. When the maintainer authorizes a single reviewer, record that
+decision, keep the same review artifacts, and disclose the single-reviewer
+limitation with the results. Freeze reference judgments before the reviewer
+sees candidate outputs. A shared origin contributes only once to independent
+source counts.
 For live sources, grade against the recorded evaluation cutoff. Record verified
 availability changes with reasons.
 
