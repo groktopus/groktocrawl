@@ -17,6 +17,13 @@ The workstream summaries and pilot results below report what was recorded at the
 | Outcome or decision report | Explains what the evidence supports and what it does not | Correct factual errors visibly; use a successor for a new conclusion |
 | ADR | Records an architecture decision and its consequences | Follow the immutability and successor rules in the ADR index |
 
+## Active mainline experiment
+
+The [milestone 13 claim challenge benchmark](claim-verification/m13-protocol.md)
+defines the planned isolated evaluation of targeted retrieval and independent
+verification. Track execution and the release decision in
+[release tracker #765](https://github.com/groktopus/groktocrawl/issues/765).
+
 ## Historical workstreams and outcomes
 
 | Area | Primary documents | Current position |
