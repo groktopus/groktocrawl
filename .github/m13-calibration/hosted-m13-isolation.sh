@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+set -euo pipefail
+calibration_dir="$(cd "$(dirname "$0")" && pwd)"
+scratch="$(mktemp -d)"
+chmod 700 "$scratch"
+image=m13-isolated-calibration
+keeper=$(id -u):$(id -g)
+trial=m13-000000000001-01
+containers=(m13-control m13-treatment m13-control-store m13-treatment-store m13-control-fixture m13-treatment-fixture m13-external-fixture)
+networks=(m13-control-net m13-treatment-net m13-external-net)
+cleanup() {
+  local code=$?
+  if [[ "$code" != 0 ]]; then
+    for worker in m13-control m13-treatment; do
+      docker logs --tail 30 "$worker" 2>&1 || true
+    done
+  fi
+  docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
+  docker network rm "${networks[@]}" >/dev/null 2>&1 || true
+  docker image rm "$image" >/dev/null 2>&1 || true
+  rm -rf -- "$scratch"
+  return "$code"
+}
+trap cleanup EXIT
+mkdir "$scratch/context"
+git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
+test "$(git rev-parse HEAD)" = "$CANDIDATE_REVISION"
+git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile | tar -xf - -C "$scratch/context"
+docker build --pull --tag "$image" \
+  --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+  --build-arg "M13_REVISION=$CANDIDATE_REVISION" \
+  --build-arg "M13_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')" \
+  -f "$scratch/context/deploy/m13-benchmark/Dockerfile" "$scratch/context"
+docker pull valkey/valkey:8-alpine
+store_image="$(docker image inspect --format '{{index .RepoDigests 0}}' valkey/valkey:8-alpine)"
+docker image inspect "$BASE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | grep -Fx "$BASE_REVISION"
+for network in "${networks[@]}"; do
+  docker network create --internal "$network" >/dev/null
+done
+fixture() {
+  docker run -d --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
+    --security-opt no-new-privileges --mount "type=bind,src=$calibration_dir/hosted-m13-fixture.py,dst=/fixture.py,readonly" \
+    --entrypoint python "$image" /fixture.py >/dev/null
+}
+for arm in control treatment external; do
+  fixture "$arm"
+done
+cat > "$scratch/allocate.py" <<'PY'
+import json
+import os
+from pathlib import Path
+from scripts.prepare_m13_work_order import materialize
+
+allocation = {
+    "schema_version": "m13-shadow-work-order/1", "purpose": "calibration",
+    "scope_id": "hosted-container-fixture", "policy_version": "calibration-1",
+    "baseline_revision": os.environ["BASE_REVISION"],
+    "candidate_revision": os.environ["CANDIDATE_REVISION"],
+    "source_cutoff": "2026-12-09T00:00:00Z", "isolation_receipt_digest": "a" * 64,
+    "total_searches": 4, "total_credits": 4, "deadline_ms": 35000,
+    "followup": {"search_queries": 1, "fetch_attempts": 1, "scrape_credits": 1,
+                 "model_attempts": 2, "elapsed_ms": 8000},
+    "cases": [{"case_id": "m13-000000000001", "question":
+        "Is the synthetic Aurora library release generally available?", "repetitions": 1}],
+}
+materialize(json.dumps(allocation).encode(), Path("/proof/launch"))
+PY
+docker run --rm --network none --user "$keeper" \
+  -e BASE_REVISION -e CANDIDATE_REVISION --mount "type=bind,src=$scratch,dst=/proof" \
+  --entrypoint python "$image" /proof/allocate.py
+launch_sha="$(sha256sum "$scratch/launch/launch.json" | cut -d ' ' -f 1)"
+for arm in control treatment; do
+  docker run -d --name "m13-$arm-store" --network "m13-$arm-net" "$store_image" \
+    valkey-server --save "" --appendonly no >/dev/null
+  fixture_url="http://m13-$arm-fixture:8085"
+  cat > "$scratch/$arm.env" <<EOF
+API_KEY=synthetic-api-fixture
+LLM_TOKEN_PARAMETER=max_tokens
+LLM_MAX_TOKENS=128
+AGENT_MAX_SEARCHES_PER_REQUEST=4
+VALKEY_HOST=m13-$arm-store
+VALKEY_PORT=6379
+LLM_BASE_URL=$fixture_url/v1
+LLM_MODEL=fixture-incumbent
+SEARXNG_URL=$fixture_url
+SCRAPER_URL=$fixture_url
+GROKTOCRAWL_SHADOW_BASELINE_URL=$fixture_url/v1
+GROKTOCRAWL_SHADOW_BASELINE_MODEL=fixture-incumbent
+GROKTOCRAWL_SHADOW_PLANNER_URL=$fixture_url/v1
+GROKTOCRAWL_SHADOW_PLANNER_MODEL=fixture-incumbent
+GROKTOCRAWL_SHADOW_VERIFIER_URL=$fixture_url/v1
+GROKTOCRAWL_SHADOW_VERIFIER_MODEL=fixture-verifier
+GROKTOCRAWL_SHADOW_VERIFIER_ROUTE=synthetic-local
+GROKTOCRAWL_SHADOW_VERIFIER_RESOLVED_MODEL=fixture-verifier
+GROKTOCRAWL_SHADOW_SEARCH_URL=$fixture_url
+GROKTOCRAWL_SHADOW_SCRAPER_URL=$fixture_url
+EOF
+done
+launch_args=(--launch-dir /proof/launch --launch-sha256 "$launch_sha" --trial "$trial")
+docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
+  --security-opt no-new-privileges --env-file "$scratch/control.env" -e "GROKTOCRAWL_REVISION=$BASE_REVISION" "$BASE_IMAGE" >/dev/null
+docker run -d --name m13-treatment --network m13-treatment-net --cap-drop ALL \
+  --security-opt no-new-privileges --env-file "$scratch/treatment.env" --user "$keeper" \
+  --mount "type=bind,src=$scratch/launch,dst=/proof/launch" "$image" \
+  python -m scripts.serve_m13_candidate --image "${launch_args[@]}" --bind-host 0.0.0.0 --port 8080 >/dev/null
+ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
+for arm in control treatment; do
+  if [[ "$arm" = control ]]; then other=treatment; else other=control; fi
+  docker inspect --format '{{json .HostConfig.PortBindings}}' "m13-$arm" | jq -e '(. // {})|length == 0' >/dev/null
+  docker exec "m13-$arm" python -c '
+import socket, sys, time
+for port, host in [(6379, sys.argv[1]), (8085, sys.argv[2])]:
+    for attempt in range(40):
+        try:
+            with socket.create_connection((host,port), timeout=0.5):
+                break
+        except OSError:
+            if attempt == 39:
+                raise
+            time.sleep(0.25)
+for port, host in [(6379, sys.argv[3]), (8085, sys.argv[4]), (8085, sys.argv[5])]:
+    try:
+        with socket.create_connection((host,port), timeout=0.75):
+            pass
+    except OSError:
+        continue
+    raise RuntimeError("private worker reached a network outside its allocation")
+' "$(ip "m13-$arm-store")" "$(ip "m13-$arm-fixture")" "$(ip "m13-$other-store")" "$(ip "m13-$other-fixture")" "$(ip m13-external-fixture)"
+done
+cat > "$scratch/pair.py" <<'PY'
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+from scripts.run_m13_deep_pair import run_pair
+
+launch = Path("/proof/launch")
+digest = hashlib.sha256((launch / "launch.json").read_bytes()).hexdigest()
+trial = "m13-000000000001-01"
+clients = [
+    httpx.Client(base_url=f"http://{address}:8080", headers={"Authorization":"Bearer synthetic-api-fixture"},
+                 timeout=2, trust_env=False)
+    for address in sys.argv[1:]
+]
+for client in clients:
+    for attempt in range(100):
+        try:
+            client.get("/health").raise_for_status()
+            break
+        except httpx.HTTPError:
+            if attempt == 99:
+                raise
+            time.sleep(0.2)
+run_pair(launch, digest, trial, *clients)
+receipt_root = launch / "receipts" / f"deep-{trial}"
+control = json.loads((receipt_root / "control.json").read_bytes())
+treatment = json.loads((receipt_root / "treatment.json").read_bytes())
+assert (control["status"], treatment["status"]) == ("completed", "completed")
+assert "## Claim checks" not in control["terminal_response"]["data"]["result"]
+assert "**Contradicted**" in treatment["terminal_response"]["data"]["result"]
+PY
+docker run --rm --network host --user "$keeper" --cap-drop ALL \
+  --mount "type=bind,src=$scratch,dst=/proof" \
+  --entrypoint python "$image" /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
+for command in baseline prepare-fixed fixed-control treatment ordinary targeted; do
+  flags=()
+  case "$command" in
+    baseline) step=1 ;;
+    prepare-fixed|fixed-control) step=2; flags=("--$command") ;;
+    treatment) step=2 ;;
+    ordinary) step=3 ;;
+    targeted) step=4 ;;
+  esac
+  docker exec --user "$keeper" m13-treatment python -m scripts.run_m13_claim_shadow \
+    --image "${launch_args[@]}" --step "$step" "${flags[@]}" | grep -Fx 'Shadow trial recorded (complete).'
+done
+cat > "$scratch/compare.py" <<'PY'
+import json
+from pathlib import Path
+from agent.research.claim_shadow_store import read_shadow_receipt
+
+root = Path("/proof/launch")
+launch = json.loads((root / "launch.json").read_bytes())
+trial = launch["trials"][0]
+receipts = root / "receipts"
+
+def read(arm):
+    return read_shadow_receipt(
+        receipts, scope_id=launch["scope_id"], research_id=trial["research_id"], arm=arm
+    ).result
+
+fixed = read("fixed_packet")
+control = json.loads((receipts / "fixed-control-m13-000000000001-01/control.json").read_bytes())
+assert control["packet_digests"] == [item.packet.input_digest() for item in fixed.assessments]
+ordinary, targeted = read("ordinary_followup"), read("targeted_followup")
+assert ordinary.used_shared_plan and targeted.used_shared_plan
+assert ordinary.plan == targeted.plan
+assert ordinary.assessments[0].finding.disposition == "unresolved"
+assert targeted.assessments[0].finding.disposition == "contradicted"
+PY
+docker run --rm --network none --user "$keeper" --mount "type=bind,src=$scratch,dst=/proof,readonly" \
+  --entrypoint python "$image" /proof/compare.py
+jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg store "$store_image" \
+  '{schema_version:"m13-hosted-container-isolation/1",candidate_revision:$revision,baseline_revision:$baseline,
+    valkey_image:$store,private_arm_routes:true,cross_arm_store_and_provider_denied:true,
+    direct_fixture_network_denied:true,worker_published_ports:0,combined_pair_completed:true,
+    identical_component_packets:true,shared_discovery_plan:true,held_out_cases:0,paid_calls:0}' \
+  > m13-container-isolation-calibration.json

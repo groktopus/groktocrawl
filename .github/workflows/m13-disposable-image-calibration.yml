@@ -58,3 +58,21 @@ jobs:
           path: m13-image-calibration.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Check out the synthetic calibration tooling
+        uses: actions/checkout@v7
+        with:
+          path: hosted-calibration-config
+          persist-credentials: false
+
+      - name: Run pinned images on isolated Docker networks
+        shell: bash
+        run: bash hosted-calibration-config/.github/m13-calibration/hosted-m13-isolation.sh
+
+      - name: Retain sanitized container isolation evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: m13-hosted-isolation-calibration
+          path: m13-container-isolation-calibration.json
+          if-no-files-found: error
+          retention-days: 14
