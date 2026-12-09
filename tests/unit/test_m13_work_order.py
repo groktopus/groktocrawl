@@ -341,3 +341,38 @@ def test_deep_pair_records_missing_admission_without_a_second_dispatch(order, tm
         json.loads((folder / "treatment.json").read_bytes())["status"]
         == "submission_unconfirmed"
     )
+
+
+def test_container_candidate_requires_embedded_revision(order, tmp_path, monkeypatch):
+    from scripts import serve_m13_candidate
+
+    directory = tmp_path / "container"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    monkeypatch.setenv("API_KEY", "disposable-api-fixture")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "serve_m13_candidate.py",
+            "--image",
+            "--launch-dir",
+            str(directory),
+            "--launch-sha256",
+            digest,
+            "--trial",
+            "m13-000000000001-01",
+            "--port",
+            "19080",
+            "--bind-host",
+            "0.0.0.0",
+        ],
+    )
+    monkeypatch.delenv("GROKTOCRAWL_REVISION", raising=False)
+    with pytest.raises(SystemExit, match="2"):
+        serve_m13_candidate.main()
+
+    # Once a revision is present, the approved manifest must still match it.
+    monkeypatch.setenv("GROKTOCRAWL_REVISION", order["baseline_revision"])
+    with pytest.raises(ValueError, match="approved candidate revision"):
+        serve_m13_candidate.main()
