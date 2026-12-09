@@ -1,0 +1,174 @@
+"""Disposable Docker resources for one authorized benchmark allocation."""
+
+import contextlib
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+STORE = "valkey/valkey@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f"
+SEARCH = "ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30"
+SCRAPER = "ghcr.io/groktopus/groktocrawl-scraper@sha256:2b258a4647defbfdafd43854ae9474891b7f8c7a2fd0e90c6ca2656dab40b3d8"
+RESTRICTIONS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges")
+METER_BOOTSTRAP = """
+import json, os, runpy, sys
+config = json.load(sys.stdin)
+os.environ.update(config["env"])
+sys.argv = [config["module"], *config["argv"]]
+runpy.run_module(config["module"], run_name="__main__")
+"""
+
+
+def docker(*args, stdin=None):
+    # The inputs to this wrapper are never included in errors or logs.
+    result = subprocess.run(
+        ["docker", *args], input=stdin, capture_output=True, timeout=120,
+    )
+    if result.returncode:
+        raise RuntimeError(f"Docker {args[0]} failed")
+    return result.stdout
+
+
+class Window:
+    def __init__(self, owner, arm, scratch):
+        self.key = f"{owner}-{arm}"
+        self.private = f"{self.key}-private"
+        self.egress = f"{self.key}-egress"
+        self.api_key = secrets.token_urlsafe(24)
+        self.model_key = secrets.token_urlsafe(24)
+        self.search_key = secrets.token_urlsafe(24)
+        self.scratch = scratch
+        self.resources = contextlib.ExitStack()
+
+    def name(self, leaf):
+        return f"{self.key}-{leaf}"
+
+    def __enter__(self):
+        try:
+            for network, scope in ((self.private, "internal"), (self.egress, "egress")):
+                subprocess.run(
+                    [sys.executable, str(ROOT / "docker-benchmark-network.py"), network, scope],
+                    stdout=subprocess.DEVNULL, check=True, timeout=25,
+                )
+                self.resources.callback(docker, "network", "rm", network)
+        except BaseException:
+            self.resources.close()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        return self.resources.__exit__(*exc)
+
+    def reserve_container(self, leaf):
+        name = self.name(leaf)
+        if docker("ps", "-aq", "--filter", f"name=^/{name}$").strip():
+            raise RuntimeError("Benchmark container name is already in use")
+        self.resources.callback(self.remove_if_present, name)
+        return name
+
+    @staticmethod
+    def remove_if_present(name):
+        matches = docker("ps", "-aq", "--filter", f"name=^/{name}$").strip()
+        if matches:
+            docker("rm", "-f", name)
+
+    def seed_volume(self, leaf, image, *, inputs=()):
+        volume = self.name(leaf)
+        docker("volume", "create", "--label", "org.groktopus.m13.once=true", volume)
+        self.resources.callback(docker, "volume", "rm", volume)
+        keeper = self.reserve_container(f"{leaf}-keeper")
+        docker(
+            "run", "-d", "--name", keeper, "--network", "none", "--user", "0:0",
+            "--mount", f"type=volume,source={volume},target=/proof",
+            "--entrypoint", "sleep", image, "infinity",
+        )
+        for source, target in inputs:
+            docker("cp", str(source), f"{keeper}:/proof/{target}")
+        docker("exec", keeper, "chmod", "0700", "/proof")
+        return volume, keeper
+
+    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None):
+        name = self.reserve_container(leaf)
+        # The worker receives only disposable service tokens and internal URLs.
+        env_file = self.scratch / f"{name}.env"
+        with os.fdopen(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+            for key, value in sorted(settings.items()):
+                if "\n" in value or "\r" in value:
+                    raise ValueError("invalid isolated worker setting")
+                handle.write(f"{key}={value}\n")
+        mount_args = tuple(part for mount in mounts for part in ("--mount", mount))
+        try:
+            docker(
+                "create", "--name", name, "--network", self.private,
+                *RESTRICTIONS, "--env-file", str(env_file), *mount_args,
+                image, *args,
+            )
+        finally:
+            env_file.unlink()
+        if setup is not None:
+            setup(name)
+        docker("start", name)
+        return name
+
+    def broker(self, leaf, image, module, settings, argv, ledger_volume):
+        name = self.reserve_container(leaf)
+        # Production credentials enter the broker over stdin. They never become
+        # Docker configuration, shell arguments, receipt fields, or a host file.
+        process = subprocess.Popen(
+            ["docker", "run", "-i", "--name", name, "--network", self.private,
+             "--user", "0:0", *RESTRICTIONS,
+             "--mount", f"type=volume,source={ledger_volume},target=/proof",
+             "--entrypoint", "python", image, "-c", METER_BOOTSTRAP],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if process.stdin is None:
+            raise RuntimeError("Credential stream unavailable")
+        with process.stdin:
+            process.stdin.write(json.dumps({"env": settings, "module": module, "argv": argv}).encode())
+        try:
+            deadline = time.monotonic() + 20
+            while not docker("ps", "-q", "--filter", f"name=^/{name}$").strip():
+                if process.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Private broker failed to start")
+                time.sleep(0.2)
+            docker("network", "connect", "--gw-priority", "1", self.egress, name)
+        except BaseException:
+            self.remove_if_present(name)
+            process.wait(timeout=15)
+            raise
+        return process
+
+    def acquisition(self, config_file):
+        self.create_worker(
+            "store", STORE, {"NO_PROXY": "*"},
+            args=("valkey-server", "--save", "", "--appendonly", "no"),
+        )
+        self.create_worker(
+            "search", SEARCH,
+            {
+                "VALKEY_URL": f"redis://{self.name('store')}:6379/2",
+                "ENGINE_BRAVE_BASE_URL": f"http://{self.name('brave-meter')}:19102/res/v1/web/search",
+                "ENGINE_BRAVE_API_KEY": self.search_key,
+                "NO_PROXY": "*",
+            },
+            setup=lambda name: docker("cp", str(config_file.parent), f"{name}:/etc/"),
+        )
+        scraper = self.create_worker(
+            "scraper", SCRAPER,
+            {"VALKEY_HOST": self.name("store"), "VALKEY_DB": "3",
+             "SCRAPER_POLITENESS_ENABLED": "1", "NO_PROXY": "*"},
+        )
+        docker("network", "connect", "--gw-priority", "1", self.egress, scraper)
+        return {
+            "API_KEY": self.api_key,
+            "LLM_BASE_URL": f"http://{self.name('model-meter')}:19101/v1",
+            "LLM_API_KEY": self.model_key,
+            "SEARXNG_URL": f"http://{self.name('search')}:8080",
+            "SCRAPER_URL": f"http://{self.name('scraper')}:8001",
+            "VALKEY_HOST": self.name("store"),
+            "NO_PROXY": "*",
+        }

@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, brave_search]
+        options: [scope, model_inventory, brave_search, metered_routes]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -148,3 +148,75 @@ jobs:
               summary.write("One synthetic public query succeeded at the confirmed unit rate.\n")
               summary.write("Brave successful requests: 1. Search charge in microdollars: 5000. Held-out cases sent: 0.\n")
           PYCODE
+
+  metered-disposable-routes:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'metered_routes'
+    runs-on: [self-hosted, groktopus, docker]
+    concurrency:
+      group: groktocrawl-integration-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    environment: m13-benchmark-once
+    permissions:
+      contents: read
+    env:
+      M13_CANDIDATE_REVISION: 0698adab1c90ddd8c1380dc10d02eb902b5df54d
+      M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
+      M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
+      BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 0698adab1c90ddd8c1380dc10d02eb902b5df54d
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Build exact merged candidate and disposable relay runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          test "$tree" = db2de05e68d86775e896471d7dd3ae1f057eb478
+          git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/candidate" "$scratch/meter"
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            tar -xf - -C "$scratch/candidate"
+          docker build --pull --tag "$M13_CANDIDATE_IMAGE" \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+            --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
+            --build-arg "M13_SOURCE_TREE=$tree" \
+            --file "$scratch/candidate/deploy/m13-benchmark/Dockerfile" "$scratch/candidate"
+          cp qualification/.github/m13-calibration/m13_brave_meter.py "$scratch/meter/"
+          printf 'FROM %s\nCOPY m13_brave_meter.py /benchmark/scripts/m13_brave_meter.py\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
+          docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+      - name: Exercise one synthetic allocation through the actual provider meters
+        shell: bash
+        env:
+          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
+          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
+          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
+          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
+        run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
+      - name: Retain aggregate fixture accounting
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-live-route-preflight
+          path: ${{ runner.temp }}/m13-live-route-receipt.json
+          retention-days: 7
+      - name: Remove task-owned images
+        if: always()
+        shell: bash
+        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
