@@ -11,4 +11,10 @@ Contract: [output destination specification](../specs/output-destinations.spec.m
 
 Producer regression checks cover the legacy agent worker, streaming and synchronous answer behavior, crawl route behavior, and job recovery. The dedicated fixtures exercise the destination handoff at the agent, standalone scrape, Answer SSE, and durable report rendering boundaries. A live provider-backed scheduled run and a production deployment were outside this qualification.
 
+The initial Docker test overlay installed locked Starlette beside the newer
+FastAPI from the image, which failed to import. Both runtime workflows now
+export the root application dependencies together with the test group.
+Inspection of the locked export confirms that it includes the compatible
+FastAPI 0.137.2 and Starlette 1.3.1 pair.
+
 Delivery can be disabled by removing destination configuration. An operator changing a receiver's endpoint should use a new name or drain that receiver first. Records admitted to an earlier endpoint are never sent to its replacement.
