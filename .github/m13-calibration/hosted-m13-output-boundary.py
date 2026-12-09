@@ -119,7 +119,10 @@ async def qualify(captured, logs):
                    if stage in {"search", "scrape"})
         worker.run_research = shadowed
         try:
-            shadowed_report = await submit(api, {**default, "force_fresh": True})
+            # The force-fresh baseline has a distinct compatibility fingerprint.
+            # Populate the default fingerprint with the cold shadow-observed job.
+            shadowed_report = await submit(api, default)
+            assert not shadowed_report.get("from_cache")
         finally:
             worker.run_research = ordinary
         # Qdrant acknowledges the write before the vector is necessarily searchable.
