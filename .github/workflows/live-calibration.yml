@@ -1,90 +1,35 @@
-name: Trusted Live Calibration
+name: Milestone 13 One-Time Credential Scope Probe
 
 on:
-  schedule:
-    - cron: "17 3 * * 1"
   workflow_dispatch:
+    inputs:
+      sentinel_digest:
+        description: SHA-256 of the disposable scope-check value
+        required: true
+        type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  calibrate:
-    if: github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: live-calibration
-    permissions:
-      contents: read
+  verify-scope:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1
+    runs-on: [self-hosted, groktopus, docker]
+    timeout-minutes: 5
+    environment: m13-benchmark-once
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: main
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: astral-sh/setup-uv@v7
-      - name: Install locked calibration dependencies
-        run: uv sync --locked --no-dev --group fast-tests
-      - name: Start source-owned twins
+      - name: Verify access to the disposable scope-check value
+        shell: bash
         env:
-          PYTHONPATH: llm-svc:slopsearx-fixture:.
+          EXPECTED: ${{ inputs.sentinel_digest }}
+          DISPOSABLE_SENTINEL: ${{ secrets.M13_SCOPE_SENTINEL }}
         run: |
-          uv run --no-sync uvicorn llm_svc.app:app --host 127.0.0.1 --port 8011 > llm-twin.log 2>&1 &
-          uv run --no-sync uvicorn slopsearx_fixture.app:app --host 127.0.0.1 --port 8083 > search-twin.log 2>&1 &
-      - name: Wait for source-owned twins
-        run: |
-          uv run --no-sync python - <<'PY'
-          import time
-          import urllib.request
-          for url in ("http://127.0.0.1:8011/health", "http://127.0.0.1:8083/health"):
-              deadline = time.monotonic() + 60
-              while time.monotonic() < deadline:
-                  try:
-                      with urllib.request.urlopen(url, timeout=3) as response:
-                          if response.status == 200:
-                              break
-                  except OSError:
-                      time.sleep(1)
-              else:
-                  raise SystemExit(f"timed out waiting for {url}")
-      - name: Run bounded calibration harness
-        id: calibration
-        env:
-          BRAVE_API_KEY: ${{ secrets.BRAVE_API_KEY }}
-          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
-          LLM_BASE_URL: ${{ vars.LLM_BASE_URL }}
-          LLM_MODEL: ${{ vars.LLM_MODEL }}
-          CALIBRATION_PROVIDER_URL: ${{ vars.LLM_BASE_URL }}
-          CALIBRATION_TWIN_LLM_URL: http://127.0.0.1:8011/v1/chat/completions
-          CALIBRATION_PROVIDER_SEARCH_URL: https://api.search.brave.com/res/v1/web/search
-          CALIBRATION_TWIN_SEARCH_URL: http://127.0.0.1:8083/search
-          LLM_COST_PER_1K_TOKENS_USD: ${{ vars.LLM_COST_PER_1K_TOKENS_USD }}
-          BRAVE_COST_PER_CALL_USD: ${{ vars.BRAVE_COST_PER_CALL_USD }}
-        run: uv run --no-sync python scripts/live_calibration.py --output calibration-out
-      - name: Verify source fixtures were not rewritten
-        if: always()
-        run: git diff --exit-code -- llm-svc slopsearx-fixture provenance .github/workflows/live-calibration.yml
-      - name: Write aggregate live twin evidence
-        if: always()
-        env:
-          TWIN_EXECUTION_MODE: live
-          TWIN_SELECTION: all
-          TWIN_CHECKS: scenario-version-precheck,manifest-validation,fixture-immutability-check
-          TWIN_TESTS: '["scripts/live_calibration.py"]'
-          TWIN_RESULT: ${{ steps.calibration.outcome == 'success' && 'success' || 'failure' }}
-          TWIN_FAILURE_SOURCE: ${{ steps.calibration.outcome == 'success' && 'none' || 'harness' }}
-          TWIN_TEST_OUTCOME: ${{ steps.calibration.outcome }}
-          TWIN_CHANGED_PATHS_JSON: '[]'
-        run: |
-          uv run --no-sync python scripts/twin_provenance.py \
-            --output calibration-out \
-            --changed-paths-json "$TWIN_CHANGED_PATHS_JSON" \
-            --calibration-artifact calibration-out/calibration.json
-          uv run --no-sync python -m jsonschema -i calibration-out/twin-evidence.json provenance/twin-evidence.schema.json
-      - name: Upload calibration artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: live-calibration-${{ github.run_id }}
-          path: calibration-out/
-          if-no-files-found: error
+          set -euo pipefail
+          test -n "$DISPOSABLE_SENTINEL"
+          test "${#EXPECTED}" = 64
+          actual=$(printf '%s' "$DISPOSABLE_SENTINEL" | sha256sum | cut -d ' ' -f 1)
+          test "$actual" = "$EXPECTED"
+          printf '%s\n' 'The approved branch received the fixture credential.' >> "$GITHUB_STEP_SUMMARY"
