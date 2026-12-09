@@ -302,6 +302,9 @@ async def test_verifier_cannot_promote_invalid_or_fallback_results(
         generator_models=frozenset({"generator-model"}),
     )
     assert receipt.status == expected
+    assert receipt.invalid_output_stage == (
+        "passages" if expected == "invalid_output" else None
+    )
     assert receipt.resolved_model == model
     assert receipt.assessment is None
 
@@ -325,7 +328,41 @@ async def test_verifier_rejects_contradiction_omitted_from_cited_evidence(packet
     )
 
     assert receipt.status == "invalid_output"
+    assert receipt.invalid_output_stage == "passages"
     assert receipt.assessment is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "stage"),
+    [
+        ({"verdict": "supported"}, "document"),
+        (
+            {"schema_version": "claim-challenge-verdict/1", "verdict": "supported"},
+            "record",
+        ),
+    ],
+)
+async def test_verifier_records_the_rejection_stage_without_retaining_output(
+    packet, body, stage
+):
+    llm = _verifier(packet)
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(body), resolved_model="actual-verifier"
+    )
+
+    receipt = await verify_challenge(
+        llm,
+        packet,
+        route=VerifierRoute(name="independent-route", expected_model="actual-verifier"),
+        generator_models=frozenset({"generator-model"}),
+    )
+
+    assert receipt.status == "invalid_output"
+    assert receipt.invalid_output_stage == stage
+    assert receipt.assessment is None
+    legacy_receipt = receipt.model_dump(exclude={"invalid_output_stage"})
+    assert type(receipt).model_validate(legacy_receipt).invalid_output_stage is None
 
 
 @pytest.mark.asyncio

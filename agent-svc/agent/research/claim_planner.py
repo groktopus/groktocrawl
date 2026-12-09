@@ -43,6 +43,7 @@ class ClaimPlanResult(StrictRecord):
         "invalid_output",
     ]
     proposals: tuple[ClaimProposal, ...] = ()
+    invalid_output_stage: Literal["document", "record"] | None = None
     resolved_model: Identity | None = None
     input_tokens: Count | None = None
     output_tokens: Count | None = None
@@ -107,10 +108,20 @@ async def propose_challenges(
         document = admit_canonical_json(
             completion.content.encode("utf-8"), schema_version=_PLAN_SCHEMA
         )
+    except ValueError:
+        return ClaimPlanResult(
+            status="invalid_output",
+            invalid_output_stage="document",
+            resolved_model=completion.resolved_model,
+            input_tokens=completion.input_tokens,
+            output_tokens=completion.output_tokens,
+        )
+    try:
         reply = _PlannerReply.model_validate_json(document.data)
     except ValueError:
         return ClaimPlanResult(
             status="invalid_output",
+            invalid_output_stage="record",
             resolved_model=completion.resolved_model,
             input_tokens=completion.input_tokens,
             output_tokens=completion.output_tokens,

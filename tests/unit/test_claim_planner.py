@@ -57,12 +57,13 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("raw", "status"),
+    ("raw", "status", "stage"),
     [
-        ("{}", "invalid_output"),
+        ("{}", "invalid_output", "document"),
         (
             '{"schema_version":"claim-challenge-proposals/1","proposals":[],"proposals":[]}',
             "invalid_output",
+            "document",
         ),
         (
             json.dumps(
@@ -72,14 +73,16 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
                 }
             ),
             "invalid_output",
+            "record",
         ),
         (
             '{"schema_version":"claim-challenge-proposals/1","proposals":[]}',
             "no_consequential_claim",
+            None,
         ),
     ],
 )
-async def test_empty_or_invalid_proposals_are_explicit(raw, status):
+async def test_empty_or_invalid_proposals_are_explicit(raw, status, stage):
     llm = AsyncMock(spec=LLMClient)
     llm.generate_with_provenance.return_value = LLMCompletion(
         raw, resolved_model="fixture-model"
@@ -88,6 +91,7 @@ async def test_empty_or_invalid_proposals_are_explicit(raw, status):
         llm, query="Query", first_pass_evidence="", budget=BUDGET
     )
     assert result.status == status
+    assert result.invalid_output_stage == stage
     assert result.proposals == ()
 
 

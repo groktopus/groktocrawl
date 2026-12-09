@@ -69,6 +69,9 @@ class VerifierRoute(StrictRecord):
     expected_model: Identity
 
 
+VerifierValidationStage = Literal["document", "record", "passages"]
+
+
 VerifierStatus = Literal[
     "assessed",
     "skipped_budget",
@@ -94,6 +97,7 @@ class VerifierAttempt(StrictRecord):
     elapsed_ms: Count
     status: VerifierStatus
     assessment: BlindedVerdict | None = None
+    invalid_output_stage: VerifierValidationStage | None = None
 
     @model_validator(mode="after")
     def validate_assessment(self) -> Self:
@@ -139,6 +143,8 @@ async def verify_challenge(
         status: VerifierStatus,
         completion: LLMCompletion | None = None,
         assessment: BlindedVerdict | None = None,
+        *,
+        invalid_output_stage: VerifierValidationStage | None = None,
     ) -> VerifierAttempt:
         return VerifierAttempt(
             input_digest=input_digest,
@@ -151,6 +157,7 @@ async def verify_challenge(
             elapsed_ms=int((time.monotonic() - started) * 1_000),
             status=status,
             assessment=assessment,
+            invalid_output_stage=invalid_output_stage,
         )
 
     if not packet.budget.model_attempts or not packet.budget.elapsed_ms:
@@ -185,10 +192,16 @@ async def verify_challenge(
         document = admit_canonical_json(
             completion.content.encode("utf-8"), schema_version=_SCHEMA
         )
+    except ValueError:
+        return receipt("invalid_output", completion, invalid_output_stage="document")
+    try:
         verdict = BlindedVerdict.model_validate_json(document.data)
+    except ValueError:
+        return receipt("invalid_output", completion, invalid_output_stage="record")
+    try:
         verdict.validate_spans(
             {p.passage_id for source in packet.evidence for p in source.passages}
         )
     except ValueError:
-        return receipt("invalid_output", completion)
+        return receipt("invalid_output", completion, invalid_output_stage="passages")
     return receipt("assessed", completion, verdict)
