@@ -42,6 +42,7 @@ class Window:
         self.api_key = secrets.token_urlsafe(24)
         self.model_key = secrets.token_urlsafe(24)
         self.search_key = secrets.token_urlsafe(24)
+        self.brave_meter_url = "http://m13-brave-meter.test:19102/res/v1/web/search"
         self.scratch = scratch
         self.resources = contextlib.ExitStack()
 
@@ -120,8 +121,9 @@ class Window:
         name = self.reserve_container(leaf)
         # Production credentials enter the broker over stdin. They never become
         # Docker configuration, shell arguments, receipt fields, or a host file.
+        alias = ("--network-alias", "m13-brave-meter.test") if leaf == "brave-meter" else ()
         process = subprocess.Popen(
-            ["docker", "run", "-i", "--name", name, "--network", self.private,
+            ["docker", "run", "-i", "--name", name, "--network", self.private, *alias,
              "--user", "0:0", *RESTRICTIONS,
              "--mount", f"type=volume,source={ledger_volume},target=/proof",
              "--entrypoint", "python", image, "-c", METER_BOOTSTRAP],
@@ -145,6 +147,13 @@ class Window:
         return process
 
     def acquisition(self, config_file):
+        engine_config = json.loads(config_file.read_text())
+        engine_config["engines"]["brave"]["base_url"] = self.brave_meter_url
+        local_cfg = self.scratch / self.key / "slopsearx"
+        local_cfg.mkdir(parents=True, mode=0o755)
+        local_cfg.chmod(0o755)
+        (local_cfg / "config.yaml").write_text(json.dumps(engine_config))
+        (local_cfg / "config.yaml").chmod(0o644)
         self.create_worker(
             "store", STORE, {"NO_PROXY": "*"},
             args=("valkey-server", "--save", "", "--appendonly", "no"),
@@ -153,11 +162,11 @@ class Window:
             "search", SEARCH,
             {
                 "VALKEY_URL": f"redis://{self.name('store')}:6379/2",
-                "ENGINE_BRAVE_BASE_URL": f"http://{self.name('brave-meter')}:19102/res/v1/web/search",
+                "ENGINE_BRAVE_BASE_URL": self.brave_meter_url,
                 "ENGINE_BRAVE_API_KEY": self.search_key,
                 "NO_PROXY": "*",
             },
-            setup=lambda name: docker("cp", str(config_file.parent), f"{name}:/etc/"),
+            setup=lambda name: docker("cp", str(local_cfg), f"{name}:/etc/"),
         )
         scraper = self.create_worker(
             "scraper", SCRAPER,

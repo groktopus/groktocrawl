@@ -34,7 +34,6 @@ from urllib.parse import urlsplit
 
 import httpx
 from agent.scraper_client import ScraperClient
-from agent.searxng_client import SearXNGClient
 
 params = json.load(sys.stdin)
 hosts = ["api.search.brave.com"]
@@ -68,31 +67,38 @@ async def exercise():
         )
         if admitted.status_code != 400:
             raise SystemExit("Unexpected disposable Brave meter authentication result")
-    engine = SearXNGClient(params["search_url"])
+    async with httpx.AsyncClient(timeout=18, follow_redirects=False, trust_env=False) as client:
+        response = await client.get(
+            params["search_url"] + "/search",
+            params={"q": "IANA example domains", "format": "json", "language": "en", "pageno": 1},
+            headers={"User-Agent": "GroktoCrawl/0.1", "X-Forwarded-For": "127.0.0.1"},
+        )
+        payload = response.json()
+    if response.status_code != 200:
+        engine_rows = payload.get("unresponsive_engines") or []
+        reasons = " ".join(str(row[1]).casefold() for row in engine_rows if len(row) >= 2)
+        if "no engines" in reasons:
+            raise SystemExit("PINNED_SEARCH_ENGINE_UNAVAILABLE")
+        if "name or service" in reasons or "name resolution" in reasons:
+            raise SystemExit("PINNED_SEARCH_ENGINE_DNS")
+        if "connection" in reasons or "connect" in reasons:
+            raise SystemExit("PINNED_SEARCH_ENGINE_CONNECT")
+        if "timeout" in reasons or "timed out" in reasons:
+            raise SystemExit("PINNED_SEARCH_ENGINE_TIMEOUT")
+        if "401" in reasons:
+            raise SystemExit("PINNED_SEARCH_ENGINE_AUTH")
+        raise SystemExit(f"PINNED_SEARCH_HTTP_{response.status_code}")
+    if not payload.get("results"):
+        raise SystemExit("The production-key search fixture returned no evidence")
+    if params["synthetic"]:
+        return
     scraper = ScraperClient(params["scraper_url"])
     try:
-        rows, health = await engine.search(
-            "IANA example domains",
-            limit=2,
-            raise_on_rate_limit=True,
-        )
-        if not rows:
-            if health.detail == "SearXNG request timed out":
-                raise SystemExit("The pinned search API timed out before returning evidence")
-            if health.detail and health.detail.startswith("SearXNG returned HTTP"):
-                status = health.detail.rsplit(" ", 1)[-1]
-                if status.isascii() and status.isdigit():
-                    raise SystemExit(f"PINNED_SEARCH_HTTP_{status}")
-            raise SystemExit("The production-key search fixture returned no evidence")
-        if params["synthetic"]:
-            return
-        url = "https://www.iana.org/domains/reserved"
-        acquired = await scraper.scrape(url, lightweight_only=True)
+        acquired = await scraper.scrape("https://www.iana.org/domains/reserved", lightweight_only=True)
         text = (acquired.get("data") or {}).get("markdown") or ""
         if not acquired.get("success") or "example" not in text.casefold():
             raise SystemExit("The pinned scraper did not retain the designated public fixture")
     finally:
-        await engine.close()
         await scraper.close()
 
 asyncio.run(exercise())
@@ -183,6 +189,8 @@ def run():
                         "The production-key search fixture returned no evidence",
                         "The pinned scraper did not retain the designated public fixture",
                         *(f"PINNED_SEARCH_HTTP_{code}" for code in range(400, 600)),
+                        *(f"PINNED_SEARCH_ENGINE_{kind}" for kind in
+                          ("UNAVAILABLE", "DNS", "CONNECT", "TIMEOUT", "AUTH")),
                     ),
                     stdin=json.dumps({
                         "raw_model_url": base,
@@ -190,7 +198,7 @@ def run():
                         "synthetic": synthetic,
                         "model_url": worker["LLM_BASE_URL"],
                         "search_url": worker["SEARXNG_URL"],
-                        "search_meter_url": f"http://{arm.name('brave-meter')}:19102/res/v1/web/search",
+                        "search_meter_url": arm.brave_meter_url,
                         "search_meter_token": arm.search_key,
                         "scraper_url": worker["SCRAPER_URL"],
                         "model_token": worker["LLM_API_KEY"],
