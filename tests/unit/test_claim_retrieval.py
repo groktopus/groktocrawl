@@ -1,0 +1,196 @@
+import asyncio
+from unittest.mock import AsyncMock, call
+
+import pytest
+from agent.cancel import JobCancelledError, cancel_scope
+from agent.experimental.knowledge import text_digest
+from agent.experimental.source_scope import SourceScope
+from agent.outputs.service import OutputService, captures_sources
+from agent.research.claim_challenge import ChallengeBudget
+from agent.research.claim_retrieval import (
+    FollowupCapture,
+    followup_passages,
+    retrieve_followup,
+)
+from agent.searxng_client import SearchHealth
+
+BUDGET = ChallengeBudget(
+    search_queries=2,
+    fetch_attempts=5,
+    scrape_credits=5,
+    model_attempts=0,
+    elapsed_ms=2_000,
+)
+RELEASE = "Édition notes. This release is a preview limited to selected tenants."
+ADDRESS = "https://release.example/preview"
+
+
+def _done(text):
+    return {"success": True, "data": {"markdown": text}}
+
+
+@pytest.mark.asyncio
+async def test_followup_preserves_passage_and_discovery_lineage():
+    mirror = "https://mirror.example/copy"
+    search = AsyncMock(
+        side_effect=[
+            ([{"url": ADDRESS}, {"url": mirror}], SearchHealth()),
+            ([{"url": ADDRESS + "#fragment"}], SearchHealth()),
+        ]
+    )
+    fetch = AsyncMock(return_value=_done(RELEASE))
+    result = await retrieve_followup(
+        ("scope", "  SCOPE ", "correction"),
+        budget=BUDGET,
+        scope=SourceScope(),
+        existing=(),
+        search=search,
+        fetch=fetch,
+    )
+
+    assert result.stop_reason == "complete"
+    assert result.queries_started == result.fetch_attempts == result.credits_used == 2
+    assert result.fetch_outcomes == {ADDRESS: "captured", mirror: "reused"}
+    search.assert_has_awaits([call("scope", 8), call("correction", 8)])
+    (capture,) = result.captures
+    assert capture.discovered_urls == [ADDRESS, mirror]
+    assert len(capture.search_ids) == 2
+    assert capture.origin_id is None
+
+    (evidence,) = await followup_passages(
+        result.captures, scope_id="fixture", research_id="run", query="preview"
+    )
+    assert evidence.content_ref.snapshot_id == capture.snapshot_id
+    assert evidence.acquisition_ids == tuple(capture.search_ids)
+    assert evidence.passages[0].quote == RELEASE
+    evidence.verify_retained_text(capture.text)
+
+
+@pytest.mark.asyncio
+async def test_followup_reuses_first_pass_and_debits_failed_or_refused_fetches():
+    blocked = "https://release.example/blocked"
+    failed = "https://release.example/fail"
+    excess = "https://release.example/excess"
+    prior = FollowupCapture(ADDRESS, RELEASE, "first-capture", text_digest(RELEASE))
+    search = AsyncMock(
+        return_value=(
+            [{"url": u} for u in (ADDRESS, blocked, failed, excess)],
+            SearchHealth(),
+        )
+    )
+    fetch = AsyncMock(
+        side_effect=[
+            {
+                "success": True,
+                "warning": "blocked source",
+                "data": {"markdown": "barrier"},
+            },
+            RuntimeError("Unavailable source"),
+        ]
+    )
+    result = await retrieve_followup(
+        ("release",),
+        budget=BUDGET.model_copy(update={"scrape_credits": 2}),
+        scope=SourceScope(),
+        existing=(prior,),
+        search=search,
+        fetch=fetch,
+    )
+    assert result.stop_reason == "budget"
+    assert result.credits_used == result.fetch_attempts == 2
+    assert result.fetch_outcomes == {
+        ADDRESS: "reused",
+        blocked: "refused",
+        failed: "failed",
+    }
+    assert result.captures == []
+    assert prior.search_ids == []
+    fetch.assert_has_awaits([call(blocked), call(failed)])
+
+
+@pytest.mark.asyncio
+async def test_constrained_and_exhausted_paths_do_not_dispatch():
+    search = AsyncMock()
+    fetch = AsyncMock()
+    constraints = (
+        (BUDGET, SourceScope(mode="seeds_only", seed_urls=(ADDRESS,)), "scope"),
+        (BUDGET.model_copy(update={"search_queries": 0}), SourceScope(), "budget"),
+    )
+    for budget, scope, reason in constraints:
+        result = await retrieve_followup(
+            ("query",),
+            budget=budget,
+            scope=scope,
+            existing=(),
+            search=search,
+            fetch=fetch,
+        )
+        assert result.stop_reason == reason
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deadline_and_cooperative_cancellation_stop_followup():
+    async def slow(*_args):
+        await asyncio.Future()
+
+    search = AsyncMock(side_effect=slow)
+    fetch = AsyncMock()
+    result = await retrieve_followup(
+        ("query",),
+        budget=BUDGET.model_copy(update={"elapsed_ms": 1}),
+        scope=SourceScope(),
+        existing=(),
+        search=search,
+        fetch=fetch,
+    )
+    assert result.stop_reason == "deadline"
+    assert result.queries_started == 1
+    search.assert_awaited_once()
+    fetch.assert_not_awaited()
+
+    token = asyncio.Event()
+    token.set()
+    with cancel_scope(token), pytest.raises(JobCancelledError):
+        await retrieve_followup(
+            ("query",),
+            budget=BUDGET,
+            scope=SourceScope(),
+            existing=(),
+            search=search,
+            fetch=fetch,
+        )
+    search.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_shadow_fetch_suppresses_inherited_output_capture(monkeypatch):
+    monkeypatch.setenv("M13_TEST_OUTPUT_KEY", "fixture")
+    service = OutputService(
+        "redis://fixture.invalid",
+        '{"default_destinations":["fixture"],"destinations":[{"name":"fixture",'
+        '"type":"lightrag","url":"http://fixture.invalid",'
+        '"api_key_env":"M13_TEST_OUTPUT_KEY","content":{"synthesis":false,"sources":true}}]}',
+    )
+
+    async def fetch(_url):
+        assert not captures_sources()
+        return _done(RELEASE)
+
+    search = AsyncMock(return_value=([{"url": ADDRESS}], SearchHealth()))
+    try:
+        with service.bind():
+            assert captures_sources()
+            result = await retrieve_followup(
+                ("query",),
+                budget=BUDGET,
+                scope=SourceScope(),
+                existing=(),
+                search=search,
+                fetch=fetch,
+            )
+            assert captures_sources()
+        assert len(result.captures) == 1
+    finally:
+        await service.redis.aclose()

@@ -1,0 +1,267 @@
+"""Bounded follow-up retrieval for an isolated claim challenge run."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Literal
+
+from ..barrier_guard import is_barrier_flagged
+from ..cancel import JobCancelledError, raise_if_cancelled
+from ..experimental.answer_units import SourcePassage
+from ..experimental.knowledge import text_digest
+from ..experimental.knowledge_context import ContentReference
+from ..experimental.source_scope import SourceScope, canonical_source_url
+from ..outputs.service import defer_source_capture
+from ..searxng_client import SearchHealth
+from .claim_challenge import CapturedEvidence, ChallengeBudget, ClaimProposal
+from .evidence import build_evidence_async
+
+MAX_QUERY_CHARS = 300
+MAX_RESULTS_PER_QUERY = 8
+MAX_FOLLOWUP_QUERIES = 8
+MAX_FOLLOWUP_FETCHES = 20
+MAX_CAPTURE_CHARS = 200_000
+MAX_PASSAGES = 20
+
+Search = Callable[[str, int], Awaitable[tuple[list[dict], SearchHealth]]]
+Fetch = Callable[[str], Awaitable[dict]]
+StopReason = Literal["complete", "scope", "budget", "deadline", "no_queries"]
+FetchOutcome = Literal["captured", "reused", "refused", "failed", "out_of_scope"]
+
+
+@dataclass
+class FollowupCapture:
+    url: str
+    text: str
+    snapshot_id: str
+    digest: str
+    discovered_urls: list[str] = field(default_factory=list)
+    search_ids: list[str] = field(default_factory=list)
+    origin_id: str | None = None
+
+
+@dataclass
+class FollowupResult:
+    stop_reason: StopReason = "complete"
+    queries_started: int = 0
+    fetch_attempts: int = 0
+    credits_used: int = 0
+    failed_searches: int = 0
+    degraded_searches: int = 0
+    discovered_by: dict[str, list[str]] = field(default_factory=dict)
+    fetch_outcomes: dict[str, FetchOutcome] = field(default_factory=dict)
+    captures: list[FollowupCapture] = field(default_factory=list)
+
+
+def challenge_queries(proposal: ClaimProposal) -> tuple[str, ...]:
+    """Propose search text. The application still admits and meters each query."""
+    return (
+        f"{proposal.claim} correction exception effective date",
+        proposal.disconfirming_or_narrowing_evidence,
+        *proposal.alternatives,
+    )
+
+
+def _normalize_queries(queries: tuple[str, ...]) -> list[str]:
+    result: dict[str, str] = {}
+    for raw in queries:
+        query = " ".join(raw.split())[:MAX_QUERY_CHARS].strip()
+        if query:
+            result.setdefault(query.casefold(), query)
+    return list(result.values())
+
+
+def _eligible_url(raw: object, scope: SourceScope) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        url = canonical_source_url(raw)
+    except ValueError:
+        return None
+    return url if scope.permits_url(url) else None
+
+
+def _record_lineage(capture: FollowupCapture, url: str, source_ids: list[str]) -> None:
+    if url not in capture.discovered_urls:
+        capture.discovered_urls.append(url)
+    for identity in source_ids:
+        if identity not in capture.search_ids:
+            capture.search_ids.append(identity)
+
+
+async def retrieve_followup(
+    queries: tuple[str, ...],
+    *,
+    budget: ChallengeBudget,
+    scope: SourceScope,
+    existing: tuple[FollowupCapture, ...],
+    search: Search,
+    fetch: Fetch,
+) -> FollowupResult:
+    """Run either arm with the same caps, URL policy and isolated capture path.
+
+    Callers supply the remaining budget after first-pass dispatches. The fetch
+    adapter performs one charged acquisition per call through the configured
+    scraper and enforces its network and robots policy. Only open discovery is
+    supported here. The caller skips follow-up for requests with narrower scope.
+    No retry is implicit. Results stay with the caller's isolated run.
+    """
+    result = FollowupResult()
+    if scope.constrained:
+        result.stop_reason = "scope"
+        return result
+    unique_queries = _normalize_queries(queries)
+    if not unique_queries:
+        result.stop_reason = "no_queries"
+        return result
+    max_queries = min(budget.search_queries, MAX_FOLLOWUP_QUERIES)
+    max_fetch = min(budget.fetch_attempts, budget.scrape_credits, MAX_FOLLOWUP_FETCHES)
+    if not max_queries or not max_fetch or not budget.elapsed_ms:
+        result.stop_reason = "budget"
+        return result
+
+    existing_urls = {
+        url for capture in existing for url in (capture.url, *capture.discovered_urls)
+    }
+    existing_digests = {capture.digest for capture in existing}
+    seen_text: dict[str, FollowupCapture] = {}
+    try:
+        async with asyncio.timeout(budget.elapsed_ms / 1_000):
+            for query in unique_queries[:max_queries]:
+                raise_if_cancelled()
+                result.queries_started += 1
+                search_id = "followup-" + text_digest(query)
+                try:
+                    rows, health = await search(query, MAX_RESULTS_PER_QUERY)
+                except JobCancelledError:
+                    raise
+                except Exception:
+                    result.failed_searches += 1
+                    continue
+                if not rows and not health.empty_result:
+                    result.failed_searches += 1
+                if health.degraded:
+                    result.degraded_searches += 1
+                for row in rows[:MAX_RESULTS_PER_QUERY]:
+                    if url := _eligible_url(row.get("url"), scope):
+                        result.discovered_by.setdefault(url, []).append(search_id)
+
+            for url, source_ids in result.discovered_by.items():
+                raise_if_cancelled()
+                if url in existing_urls:
+                    result.fetch_outcomes[url] = "reused"
+                    continue
+                if result.fetch_attempts >= max_fetch:
+                    result.stop_reason = "budget"
+                    break
+                result.fetch_attempts += 1
+                result.credits_used += 1
+                # Reserve credit before dispatch and retain it after an unknown
+                # or failed result. This is an internal allowance, not billing.
+                result.fetch_outcomes[url] = "failed"
+                try:
+                    with defer_source_capture():
+                        response = await fetch(url)
+                except JobCancelledError:
+                    raise
+                except Exception:
+                    continue
+                if is_barrier_flagged(response):
+                    result.fetch_outcomes[url] = "refused"
+                    continue
+                data = response.get("data") or {}
+                text = data.get("markdown")
+                if (
+                    not response.get("success")
+                    or not isinstance(text, str)
+                    or not text.strip()
+                    or len(text) > MAX_CAPTURE_CHARS
+                ):
+                    continue
+                metadata = data.get("metadata") or {}
+                final_url = _eligible_url(
+                    metadata.get("sourceURL") or metadata.get("url") or url, scope
+                )
+                if final_url is None:
+                    result.fetch_outcomes[url] = "out_of_scope"
+                    continue
+                digest = text_digest(text)
+                if digest in seen_text:
+                    _record_lineage(seen_text[digest], url, source_ids)
+                    result.fetch_outcomes[url] = "reused"
+                    continue
+                if digest in existing_digests:
+                    result.fetch_outcomes[url] = "reused"
+                    continue
+                snapshot_id = "followup-" + text_digest(f"{digest}:{final_url}")
+                capture = FollowupCapture(final_url, text, snapshot_id, digest)
+                _record_lineage(capture, url, source_ids)
+                seen_text[digest] = capture
+                result.captures.append(capture)
+                result.fetch_outcomes[url] = "captured"
+            if len(unique_queries) > result.queries_started:
+                result.stop_reason = "budget"
+    except TimeoutError:
+        result.stop_reason = "deadline"
+    return result
+
+
+async def followup_passages(
+    captures: list[FollowupCapture],
+    *,
+    scope_id: str,
+    research_id: str,
+    query: str,
+    chars: int = 12_000,
+) -> tuple[CapturedEvidence, ...]:
+    """Select exact passages and retain their references into the isolated store."""
+    if not captures:
+        return ()
+    source_rows = [
+        {
+            "id": c.snapshot_id,
+            "snapshot_id": c.snapshot_id,
+            "url": c.url,
+            "markdown": c.text,
+        }
+        for c in captures
+    ]
+    selection = await build_evidence_async(source_rows, query, min(chars, 12_000))
+    retained: list[CapturedEvidence] = []
+    remaining = MAX_PASSAGES
+    for capture, source in zip(captures, selection["coverage"]["sources"], strict=True):
+        passages: list[SourcePassage] = []
+        for item in source["spans"][:remaining]:
+            start, end = item["start"], item["end"]
+            passages.append(
+                SourcePassage(
+                    passage_id=CapturedEvidence.passage_id(
+                        capture.snapshot_id, capture.digest, start, end
+                    ),
+                    snapshot_id=capture.snapshot_id,
+                    start=start,
+                    end=end,
+                    quote=capture.text[start:end],
+                    quote_digest=item["quote_digest"],
+                )
+            )
+        if passages:
+            evidence = CapturedEvidence(
+                content_ref=ContentReference(
+                    scope_id=scope_id,
+                    research_id=research_id,
+                    snapshot_id=capture.snapshot_id,
+                ),
+                source_id="source-" + text_digest(capture.url),
+                content_digest=capture.digest,
+                normalization_version="scraper-markdown-1",
+                origin_id=capture.origin_id,
+                acquisition_ids=tuple(capture.search_ids),
+                passages=tuple(passages),
+            )
+            evidence.verify_retained_text(capture.text)
+            retained.append(evidence)
+            remaining -= len(passages)
+        if not remaining:
+            break
+    return tuple(retained)
