@@ -80,8 +80,12 @@ async def exercise():
             if health.detail == "SearXNG request timed out":
                 raise SystemExit("The pinned search API timed out before returning evidence")
             if health.detail and health.detail.startswith("SearXNG returned HTTP"):
-                raise SystemExit("The pinned search API returned an HTTP error")
+                status = health.detail.rsplit(" ", 1)[-1]
+                if status.isascii() and status.isdigit():
+                    raise SystemExit(f"PINNED_SEARCH_HTTP_{status}")
             raise SystemExit("The production-key search fixture returned no evidence")
+        if params["synthetic"]:
+            return
         url = "https://www.iana.org/domains/reserved"
         acquired = await scraper.scrape(url, lightweight_only=True)
         text = (acquired.get("data") or {}).get("markdown") or ""
@@ -108,12 +112,14 @@ def summarize(image, module, volume, *, flags=()):
 def run():
     image = os.environ["M13_CANDIDATE_IMAGE"]
     meter = os.environ["M13_METER_IMAGE"]
-    model_probe = os.environ.get("M13_ROUTE_STAGE") != "search_only"
+    stage = os.environ.get("M13_ROUTE_STAGE")
+    synthetic = stage == "offline_fixture"
+    model_probe = stage not in ("search_only", "offline_fixture")
     base = os.environ.get("M13_MODEL_BASE", "")
     model = os.environ.get("M13_MODEL_ALIAS", "")
     prefix = f"m13-route-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     required = ("M13_BRAVE_KEY", "M13_MODEL_KEY", "M13_MODEL_BASE", "M13_MODEL_ALIAS") if model_probe else ("M13_BRAVE_KEY",)
-    if not all(os.environ.get(name) for name in required):
+    if not synthetic and not all(os.environ.get(name) for name in required):
         raise SystemExit("Preflight provider configuration incomplete")
     with TemporaryDirectory(prefix="m13-route-") as path:
         scratch = Path(path)
@@ -146,9 +152,10 @@ def run():
                     model_volume,
                 )
             arm.broker(
-                "brave-meter", meter, "scripts.m13_brave_meter",
+                "brave-meter", meter,
+                "scripts.m13_brave_fixture_meter" if synthetic else "scripts.m13_brave_meter",
                 {
-                    "GROKTOCRAWL_M13_BRAVE_KEY": os.environ["M13_BRAVE_KEY"],
+                    "GROKTOCRAWL_M13_BRAVE_KEY": os.environ.get("M13_BRAVE_KEY", ""),
                     "GROKTOCRAWL_M13_BRAVE_METER_KEY": arm.search_key,
                 },
                 ("serve", "--ledger", "/proof", "--bind-host", "0.0.0.0", "--port", "19102",
@@ -175,10 +182,12 @@ def run():
                         "The pinned search API returned an HTTP error",
                         "The production-key search fixture returned no evidence",
                         "The pinned scraper did not retain the designated public fixture",
+                        *(f"PINNED_SEARCH_HTTP_{code}" for code in range(400, 600)),
                     ),
                     stdin=json.dumps({
                         "raw_model_url": base,
                         "model_probe": model_probe,
+                        "synthetic": synthetic,
                         "model_url": worker["LLM_BASE_URL"],
                         "search_url": worker["SEARXNG_URL"],
                         "search_meter_url": f"http://{arm.name('brave-meter')}:19102/res/v1/web/search",
@@ -198,7 +207,7 @@ def run():
                     model_receipt = summarize(meter, "scripts.run_m13_provider_meter", model_volume)
                 brave_receipt = summarize(
                     meter, "scripts.m13_brave_meter", brave_volume,
-                    flags=("--unit-microusd", "5000"),
+                    flags=() if synthetic else ("--unit-microusd", "5000"),
                 )
                 receipt = {
                     "schema_version": "m13-metered-route-rehearsal/1",
@@ -206,13 +215,14 @@ def run():
                     "search": brave_receipt,
                     "model": model_receipt,
                     "held_out_cases": 0,
+                    "provider_calls_mocked": synthetic,
                 }
                 receipt_path = Path(os.environ["RUNNER_TEMP"]) / "m13-live-route-receipt.json"
                 receipt_path.write_text(json.dumps(receipt, sort_keys=True) + "\n")
             if model_probe:
                 assert model_receipt["attempted_calls"] == model_receipt["reconciled_calls"] == 1
             assert brave_receipt["attempted"] == brave_receipt["billable_successes"] == 1
-    print("The isolated model, Brave and source acquisition routes completed their public fixture.")
+    print("The bounded route rehearsal passed.")
 
 
 if __name__ == "__main__":
