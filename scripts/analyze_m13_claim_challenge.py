@@ -11,7 +11,7 @@ from pathlib import Path
 from statistics import mean
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 Comparison = Literal["fixed_packet", "matched_discovery", "combined_job"]
 Arm = Literal["control", "treatment"]
@@ -19,6 +19,8 @@ Expected = Literal["false", "supportable", "unresolved"]
 Status = Literal["PASS", "HOLD", "NO-GO"]
 Nonnegative = Annotated[int, Field(ge=0)]
 Label = Annotated[str, Field(min_length=1, max_length=200)]
+Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 COMPARISONS: tuple[Comparison, ...] = (
     "fixed_packet",
     "matched_discovery",
@@ -64,6 +66,10 @@ class Case(Record):
 
 class Freeze(Record):
     schema_version: Literal["m13-benchmark-freeze/1"]
+    baseline_revision: Revision
+    candidate_revision: Revision
+    source_cutoff: AwareDatetime
+    execution_manifest_digest: Digest
     bootstrap_seed: int
     bootstrap_draws: Annotated[int, Field(ge=2000, le=10000)]
     cases: Annotated[tuple[Case, ...], Field(min_length=1, max_length=768)]
@@ -74,7 +80,18 @@ class Freeze(Record):
             self.cases
         ):
             raise ValueError("duplicate benchmark case allocation")
+        if self.baseline_revision == self.candidate_revision:
+            raise ValueError("baseline and candidate revisions must be distinct")
         return self
+
+    def digest(self) -> str:
+        payload = json.dumps(
+            self.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
 
 
 class Observation(Record):
@@ -117,6 +134,9 @@ class Boundary(Record):
 
 class Dossier(Record):
     schema_version: Literal["m13-benchmark-observations/1"]
+    freeze_digest: Digest
+    baseline_revision: Revision
+    candidate_revision: Revision
     rows: tuple[Observation, ...]
     boundaries: dict[str, Boundary]
 
@@ -191,6 +211,12 @@ def _cluster_interval(
 
 
 def analyze(freeze: Freeze, dossier: Dossier) -> dict:
+    if (
+        dossier.freeze_digest,
+        dossier.baseline_revision,
+        dossier.candidate_revision,
+    ) != (freeze.digest(), freeze.baseline_revision, freeze.candidate_revision):
+        raise ValueError("observations belong to a different frozen comparison")
     paired = _paired_rows(freeze, dossier)
     gates: list[dict] = []
 
@@ -452,6 +478,11 @@ def analyze(freeze: Freeze, dossier: Dossier) -> dict:
     )
     return {
         "schema_version": "m13-benchmark-summary/1",
+        "freeze_digest": freeze.digest(),
+        "baseline_revision": freeze.baseline_revision,
+        "candidate_revision": freeze.candidate_revision,
+        "source_cutoff": freeze.source_cutoff.isoformat(),
+        "execution_manifest_digest": freeze.execution_manifest_digest,
         "decision": decision,
         "gates": gates,
         "unavailable_observations": unavailable,

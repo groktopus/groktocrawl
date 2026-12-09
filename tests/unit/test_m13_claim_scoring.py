@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 
 from scripts.analyze_m13_claim_challenge import (
@@ -68,22 +70,28 @@ def paired_evidence():
                         fetches=3,
                     )
                 )
-    return (
-        Freeze(
-            schema_version="m13-benchmark-freeze/1",
-            bootstrap_seed=569,
-            bootstrap_draws=2000,
-            cases=tuple(cases),
-        ),
-        Dossier(
-            schema_version="m13-benchmark-observations/1",
-            rows=tuple(rows),
-            boundaries={
-                name: Boundary(status="pass", evidence=f"fixture-{name}")
-                for name in BOUNDARIES
-            },
-        ),
+    freeze = Freeze(
+        schema_version="m13-benchmark-freeze/1",
+        baseline_revision="1" * 40,
+        candidate_revision="2" * 40,
+        source_cutoff=datetime(2026, 12, 9, tzinfo=UTC),
+        execution_manifest_digest="3" * 64,
+        bootstrap_seed=569,
+        bootstrap_draws=2000,
+        cases=tuple(cases),
     )
+    dossier = Dossier(
+        schema_version="m13-benchmark-observations/1",
+        freeze_digest=freeze.digest(),
+        baseline_revision=freeze.baseline_revision,
+        candidate_revision=freeze.candidate_revision,
+        rows=tuple(rows),
+        boundaries={
+            name: Boundary(status="pass", evidence=f"fixture-{name}")
+            for name in BOUNDARIES
+        },
+    )
+    return freeze, dossier
 
 
 def _gate(result, name):
@@ -192,3 +200,15 @@ def test_cli_writes_immutable_summary_bound_to_inputs(
     with pytest.raises(FileExistsError):
         main()
     assert report.read_bytes() == content
+
+
+def test_rejects_rows_bound_to_a_different_freeze_or_candidate(paired_evidence):
+    freeze, dossier = paired_evidence
+    different_revision = dossier.model_copy(update={"candidate_revision": "4" * 40})
+    different_freeze = freeze.model_copy(update={"bootstrap_seed": 123})
+    for reference, observations in (
+        (freeze, different_revision),
+        (different_freeze, dossier),
+    ):
+        with pytest.raises(ValueError, match="different frozen comparison"):
+            analyze(reference, observations)

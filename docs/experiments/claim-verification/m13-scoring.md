@@ -9,7 +9,10 @@ observations. The freeze allocates each case, comparison, repetition and
 reference outcome. For fixed packets, `first_pass_digest` identifies the
 entire frozen claim and evidence packet. In the matched discovery comparison,
 it identifies the common captures and both arms must record the same frozen
-search and fetch caps. Observation files use opaque evidence IDs from the
+search and fetch caps. Record the exact baseline and candidate commits, source
+cutoff, and digest of the execution manifest in the freeze. Each observation
+dossier must reference the same freeze digest and observed commits. Observation
+files use opaque evidence IDs from the
 grader and omit raw provider prompts and source bodies.
 
 ```bash
