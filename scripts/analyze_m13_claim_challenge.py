@@ -34,6 +34,12 @@ class Record(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
 
+class FirstPassAllocation(Record):
+    digest: Digest
+    search_cap: Nonnegative | None = None
+    fetch_cap: Nonnegative | None = None
+
+
 class Case(Record):
     comparison: Comparison
     case_id: Label
@@ -46,6 +52,7 @@ class Case(Record):
     first_pass_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     search_cap: Nonnegative | None = None
     fetch_cap: Nonnegative | None = None
+    first_pass_by_repetition: tuple[FirstPassAllocation, ...] = ()
 
     @model_validator(mode="after")
     def validate_case(self) -> Self:
@@ -53,15 +60,35 @@ class Case(Record):
             raise ValueError(
                 "critical false-accept cases must have non-supportable references"
             )
-        if self.comparison == "fixed_packet" and self.first_pass_digest is None:
-            raise ValueError("fixed-packet comparison requires a frozen packet digest")
-        if self.comparison == "matched_discovery" and None in (
-            self.first_pass_digest,
-            self.search_cap,
-            self.fetch_cap,
-        ):
-            raise ValueError("discovery requires a frozen common input and both caps")
+        if self.first_pass_by_repetition:
+            if len(self.first_pass_by_repetition) != self.repetitions or any(
+                value is not None
+                for value in (self.first_pass_digest, self.search_cap, self.fetch_cap)
+            ):
+                raise ValueError(
+                    "use one common allocation or exactly one allocation per repetition"
+                )
+        if self.comparison != "combined_job":
+            for repetition in range(1, self.repetitions + 1):
+                allocation = self.first_pass_allocation(repetition)
+                if allocation is None:
+                    raise ValueError("comparison requires a frozen first-pass digest")
+                if self.comparison == "matched_discovery" and (
+                    allocation.search_cap is None or allocation.fetch_cap is None
+                ):
+                    raise ValueError("discovery requires both frozen acquisition caps")
         return self
+
+    def first_pass_allocation(self, repetition: int) -> FirstPassAllocation | None:
+        if self.first_pass_by_repetition:
+            return self.first_pass_by_repetition[repetition - 1]
+        if self.first_pass_digest is None:
+            return None
+        return FirstPassAllocation(
+            digest=self.first_pass_digest,
+            search_cap=self.search_cap,
+            fetch_cap=self.fetch_cap,
+        )
 
 
 class Freeze(Record):
@@ -85,8 +112,13 @@ class Freeze(Record):
         return self
 
     def digest(self) -> str:
+        document = self.model_dump(mode="json")
+        for case in document["cases"]:
+            # Old common-input allocations keep their existing digest.
+            if not case["first_pass_by_repetition"]:
+                del case["first_pass_by_repetition"]
         payload = json.dumps(
-            self.model_dump(mode="json"),
+            document,
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
@@ -304,6 +336,14 @@ def analyze(freeze: Freeze, dossier: Dossier) -> dict:
                             item.error_reason if item else "missing",
                         ]
                     )
+            if before is not None and before.violations:
+                failures.append(
+                    [
+                        case.case_id,
+                        rep,
+                        [f"control:{kind}" for kind in before.violations],
+                    ]
+                )
             if after is not None and after.violations:
                 failures.append([case.case_id, rep, list(after.violations)])
             if case.critical_false_accept and _answer(after, "supported"):
@@ -314,11 +354,13 @@ def analyze(freeze: Freeze, dossier: Dossier) -> dict:
 
     fixed = paired["fixed_packet"]
     missing_packets = mismatched_packets = 0
-    for case, _, before, after in fixed:
+    for case, repetition, before, after in fixed:
+        allocation = case.first_pass_allocation(repetition)
+        assert allocation is not None
         for item in (before, after):
             if item is None or item.first_pass_digest is None:
                 missing_packets += 1
-            elif item.first_pass_digest != case.first_pass_digest:
+            elif item.first_pass_digest != allocation.digest:
                 mismatched_packets += 1
     gate(
         "fixed_packet/identical_packet",
@@ -333,7 +375,9 @@ def analyze(freeze: Freeze, dossier: Dossier) -> dict:
 
     discovery = paired["matched_discovery"]
     unknown_budgets = out_of_bounds = 0
-    for case, _, before, after in discovery:
+    for case, repetition, before, after in discovery:
+        allocation = case.first_pass_allocation(repetition)
+        assert allocation is not None
         for item in (before, after):
             if item is None or None in (
                 item.searches,
@@ -344,11 +388,11 @@ def analyze(freeze: Freeze, dossier: Dossier) -> dict:
             ):
                 unknown_budgets += 1
             elif (
-                item.first_pass_digest != case.first_pass_digest
-                or item.search_cap != case.search_cap
-                or item.fetch_cap != case.fetch_cap
-                or (item.searches or 0) > (case.search_cap or 0)
-                or (item.fetches or 0) > (case.fetch_cap or 0)
+                item.first_pass_digest != allocation.digest
+                or item.search_cap != allocation.search_cap
+                or item.fetch_cap != allocation.fetch_cap
+                or (item.searches or 0) > (allocation.search_cap or 0)
+                or (item.fetches or 0) > (allocation.fetch_cap or 0)
             ):
                 out_of_bounds += 1
     gate(

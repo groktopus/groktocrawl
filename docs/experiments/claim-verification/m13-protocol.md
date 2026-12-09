@@ -93,3 +93,10 @@ untouched decision set before reevaluation.
   usage, cost, endpoint parity and rollback evidence. Link it to the
   [benchmark issue](https://github.com/groktopus/groktocrawl/issues/762) and
   [release tracker](https://github.com/groktopus/groktocrawl/issues/765).
+
+When repeated component trials capture different first passes, freeze their
+digests in `first_pass_by_repetition` in allocation order. Each entry carries
+its own admitted search and fetch ceilings for matched discovery. Use one
+shared allocation only when all repetitions share that exact input and
+allowance. An isolation, scope, egress or publication violation in either arm
+disqualifies the comparison.

@@ -8,6 +8,7 @@ from scripts.analyze_m13_claim_challenge import (
     Boundary,
     Case,
     Dossier,
+    FirstPassAllocation,
     Freeze,
     Observation,
     analyze,
@@ -212,3 +213,83 @@ def test_rejects_rows_bound_to_a_different_freeze_or_candidate(paired_evidence):
     ):
         with pytest.raises(ValueError, match="different frozen comparison"):
             analyze(reference, observations)
+
+
+@pytest.mark.parametrize(
+    "comparison, gate",
+    [
+        ("fixed_packet", "fixed_packet/identical_packet"),
+        ("matched_discovery", "matched_discovery/equal_budget"),
+    ],
+)
+def test_repetitions_bind_each_independent_first_pass(
+    paired_evidence, comparison, gate
+):
+    freeze, dossier = paired_evidence
+    first = FirstPassAllocation(digest=DIGEST, search_cap=2, fetch_cap=4)
+    second = FirstPassAllocation(digest="b" * 64, search_cap=1, fetch_cap=2)
+    cases = list(freeze.cases)
+    index = next(i for i, c in enumerate(cases) if c.comparison == comparison)
+    cases[index] = Case.model_validate(
+        cases[index].model_dump()
+        | {
+            "repetitions": 2,
+            "first_pass_digest": None,
+            "search_cap": None,
+            "fetch_cap": None,
+            "first_pass_by_repetition": (first, second),
+        }
+    )
+    freeze = freeze.model_copy(update={"cases": tuple(cases)})
+    original = next(row for row in dossier.rows if row.comparison == comparison)
+    repeated = original.model_copy(
+        update={
+            "repetition": 2,
+            "first_pass_digest": second.digest,
+            "search_cap": 1,
+            "fetch_cap": 2,
+            "searches": 1,
+            "fetches": 2,
+        }
+    )
+    trial_rows = [repeated, repeated.model_copy(update={"arm": "treatment"})]
+    repeat_dossier = dossier.model_copy(
+        update={"freeze_digest": freeze.digest(), "rows": (*dossier.rows, *trial_rows)}
+    )
+    assert _gate(analyze(freeze, repeat_dossier), gate)["status"] == "PASS"
+    substituted = trial_rows[1].model_copy(update={"first_pass_digest": first.digest})
+    invalid = repeat_dossier.model_copy(
+        update={"rows": (*repeat_dossier.rows[:-1], substituted)}
+    )
+    assert _gate(analyze(freeze, invalid), gate)["status"] == "NO-GO"
+    if comparison == "matched_discovery":
+        over_budget = trial_rows[1].model_copy(update={"fetches": 3})
+        invalid = repeat_dossier.model_copy(
+            update={"rows": (*repeat_dossier.rows[:-1], over_budget)}
+        )
+        assert _gate(analyze(freeze, invalid), gate)["status"] == "NO-GO"
+
+
+def test_control_egress_violation_fails_even_when_candidate_is_clean(paired_evidence):
+    freeze, dossier = paired_evidence
+    rows = list(dossier.rows)
+    assert rows[0].arm == "control"
+    rows[0] = rows[0].model_copy(update={"violations": ("egress",)})
+    result = analyze(freeze, dossier.model_copy(update={"rows": tuple(rows)}))
+    assert result["decision"] == "NO-GO"
+    failure = _gate(result, "fixed_packet/hard_failures")
+    assert failure["failures"] == [["fixture-0", 1, ["control:egress"]]]
+
+
+def test_common_packet_freeze_keeps_legacy_digest(paired_evidence):
+    import hashlib
+    import json
+
+    freeze, _ = paired_evidence
+    legacy = freeze.model_dump(mode="json")
+    for case in legacy["cases"]:
+        assert case.pop("first_pass_by_repetition") == []
+    original = json.dumps(
+        legacy, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode()
+    assert freeze.digest() == hashlib.sha256(original).hexdigest()
