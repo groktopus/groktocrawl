@@ -56,6 +56,8 @@ copy_proof() {
 copy_proof "$calibration_dir/hosted-m13-fixture.py" hosted-m13-fixture.py
 fixture() {
   docker run -d --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
+    --network-alias browser-svc --network-alias portal-svc \
+    --network-alias semantic-svc --network-alias qdrant \
     --security-opt no-new-privileges --mount "$proof_mount,readonly" \
     --entrypoint python "$image" /proof/hosted-m13-fixture.py >/dev/null
 }
@@ -93,6 +95,7 @@ for arm in control treatment; do
   fixture_url="http://m13-$arm-fixture:8085"
   cat > "$scratch/$arm.env" <<EOF
 API_KEY=synthetic-api-fixture
+NO_PROXY=*
 LLM_TOKEN_PARAMETER=max_tokens
 LLM_MAX_TOKENS=128
 AGENT_MAX_SEARCHES_PER_REQUEST=4
@@ -165,14 +168,19 @@ clients = [
     for address in sys.argv[1:]
 ]
 for client in clients:
-    for attempt in range(100):
+    deadline = time.monotonic() + 45
+    while True:
         try:
-            client.get("/health").raise_for_status()
+            response = client.get("/health", timeout=10)
+            response.raise_for_status()
+            checks = response.json()["checks"]
+            for dependency in ("valkey", "searxng", "scraper"):
+                assert checks[dependency]["status"] == "ok", dependency
             break
-        except httpx.HTTPError:
-            if attempt == 99:
+        except (httpx.HTTPError, KeyError, AssertionError):
+            if time.monotonic() >= deadline:
                 raise
-            time.sleep(0.2)
+            time.sleep(0.3)
 run_pair(launch, digest, trial, *clients)
 receipt_root = launch / "receipts" / f"deep-{trial}"
 control = json.loads((receipt_root / "control.json").read_bytes())
