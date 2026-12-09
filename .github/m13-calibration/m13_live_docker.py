@@ -23,10 +23,10 @@ runpy.run_module(config["module"], run_name="__main__")
 """
 
 
-def docker(*args, stdin=None, fixture_errors=()):
+def docker(*args, stdin=None, fixture_errors=(), timeout=120):
     # The inputs to this wrapper are never included in errors or logs.
     result = subprocess.run(
-        ["docker", *args], input=stdin, capture_output=True, timeout=120,
+        ["docker", *args], input=stdin, capture_output=True, timeout=timeout,
     )
     if result.returncode:
         diagnostic = next((line for line in fixture_errors if line.encode() in result.stderr), None)
@@ -92,7 +92,7 @@ class Window:
         docker("exec", keeper, "chmod", "0700", "/proof")
         return volume, keeper
 
-    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None):
+    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None, hosts=()):
         name = self.reserve_container(leaf)
         # The worker receives only disposable service tokens and internal URLs.
         env_file = self.scratch / f"{name}.env"
@@ -102,10 +102,11 @@ class Window:
                     raise ValueError("invalid isolated worker setting")
                 handle.write(f"{key}={value}\n")
         mount_args = tuple(part for mount in mounts for part in ("--mount", mount))
+        host_args = tuple(part for host in hosts for part in ("--add-host", host))
         try:
             docker(
                 "create", "--name", name, "--network", self.private,
-                *RESTRICTIONS, "--env-file", str(env_file), *mount_args,
+                *RESTRICTIONS, "--env-file", str(env_file), *mount_args, *host_args,
                 image, *args,
             )
         finally:

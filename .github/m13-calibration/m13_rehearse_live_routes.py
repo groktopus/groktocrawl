@@ -61,15 +61,26 @@ async def exercise():
             )
             if response.status_code != 200:
                 raise SystemExit("The metered synthetic model completion did not succeed")
+    async with httpx.AsyncClient(timeout=7, follow_redirects=False, trust_env=False) as client:
+        admitted = await client.get(
+            params["search_meter_url"],
+            headers={"X-Subscription-Token": params["search_meter_token"]},
+        )
+        if admitted.status_code != 400:
+            raise SystemExit("Unexpected disposable Brave meter authentication result")
     engine = SearXNGClient(params["search_url"])
     scraper = ScraperClient(params["scraper_url"])
     try:
-        rows, _health = await engine.search(
-            "site:iana.org/domains/reserved example domains",
+        rows, health = await engine.search(
+            "IANA example domains",
             limit=2,
             raise_on_rate_limit=True,
         )
         if not rows:
+            if health.detail == "SearXNG request timed out":
+                raise SystemExit("The pinned search API timed out before returning evidence")
+            if health.detail and health.detail.startswith("SearXNG returned HTTP"):
+                raise SystemExit("The pinned search API returned an HTTP error")
             raise SystemExit("The production-key search fixture returned no evidence")
         url = "https://www.iana.org/domains/reserved"
         acquired = await scraper.scrape(url, lightweight_only=True)
@@ -107,7 +118,7 @@ def run():
     with TemporaryDirectory(prefix="m13-route-") as path:
         scratch = Path(path)
         config = scratch / "slopsearx" / "config.yaml"
-        config.parent.mkdir()
+        config.parent.mkdir(mode=0o755)
         config.write_bytes(docker(
             "run", "--rm", "--network", "none", "--entrypoint", "python", SEARCH, "-c",
             (
@@ -117,6 +128,8 @@ def run():
                 "'enable_suggestions': False, 'routing': {'enabled': False}}))"
             ),
         ))
+        config.parent.chmod(0o755)
+        config.chmod(0o644)
         with Window(prefix, "fixture", scratch) as arm:
             brave_volume, _ = arm.seed_volume("brave-ledger", meter)
             if model_probe:
@@ -157,6 +170,9 @@ def run():
                     "--env", "NO_PROXY=*", "--entrypoint", "python", image, "-c", PROBE,
                     fixture_errors=(
                         "A private caller reached an upstream outside its meter",
+                        "Unexpected disposable Brave meter authentication result",
+                        "The pinned search API timed out before returning evidence",
+                        "The pinned search API returned an HTTP error",
                         "The production-key search fixture returned no evidence",
                         "The pinned scraper did not retain the designated public fixture",
                     ),
@@ -165,6 +181,8 @@ def run():
                         "model_probe": model_probe,
                         "model_url": worker["LLM_BASE_URL"],
                         "search_url": worker["SEARXNG_URL"],
+                        "search_meter_url": f"http://{arm.name('brave-meter')}:19102/res/v1/web/search",
+                        "search_meter_token": arm.search_key,
                         "scraper_url": worker["SCRAPER_URL"],
                         "model_token": worker["LLM_API_KEY"],
                         "model_alias": model,
