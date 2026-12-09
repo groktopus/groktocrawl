@@ -209,15 +209,21 @@ jobs:
           cp qualification/.github/m13-calibration/m13_brave*meter.py "$scratch/meter/"
           printf 'FROM %s\nCOPY m13_brave*meter.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+      - name: Exercise the offline allocation without production credentials
+        if: inputs.mode == 'offline_fixture'
+        shell: bash
+        env:
+          M13_ROUTE_STAGE: offline_fixture
+        run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
       - name: Exercise one synthetic allocation through the actual provider meters
-        if: inputs.mode != 'held_out'
+        if: inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only'
         shell: bash
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
           M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
-          M13_ROUTE_STAGE: ${{ inputs.mode == 'offline_fixture' && 'offline_fixture' || inputs.mode == 'metered_search_only' && 'search_only' || 'all' }}
+          M13_ROUTE_STAGE: ${{ inputs.mode == 'metered_search_only' && 'search_only' || 'all' }}
         run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
       - name: Execute the sealed held-out work order
         if: inputs.mode == 'held_out'
