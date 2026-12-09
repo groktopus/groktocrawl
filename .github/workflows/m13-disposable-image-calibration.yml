@@ -10,10 +10,7 @@ permissions:
 jobs:
   build:
     if: github.repository == 'groktopus/groktocrawl'
-    runs-on: [self-hosted, groktopus, docker]
-    concurrency:
-      group: groktocrawl-integration-${{ github.repository }}
-      cancel-in-progress: false
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
