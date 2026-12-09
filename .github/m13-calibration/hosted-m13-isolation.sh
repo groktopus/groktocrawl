@@ -31,8 +31,10 @@ docker build --pull --tag "$image" \
   --build-arg "M13_REVISION=$CANDIDATE_REVISION" \
   --build-arg "M13_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')" \
   -f "$scratch/context/deploy/m13-benchmark/Dockerfile" "$scratch/context"
-docker pull valkey/valkey:8-alpine
-store_image="$(docker image inspect --format '{{index .RepoDigests 0}}' valkey/valkey:8-alpine)"
+store_image=valkey/valkey@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
+docker pull "$store_image"
+# BuildKit can cache the base without registering it in the daemon image store.
+docker pull "$BASE_IMAGE"
 docker image inspect "$BASE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | grep -Fx "$BASE_REVISION"
 for network in "${networks[@]}"; do
   docker network create --internal "$network" >/dev/null
