@@ -1,0 +1,385 @@
+import hashlib
+import json
+import logging
+import stat
+import subprocess
+import sys
+
+import httpx
+import pytest
+from agent.research.claim_baseline import BaselineAllocation, BaselinePreparation
+from pydantic import ValidationError
+
+from scripts import run_m13_claim_shadow
+from scripts.prepare_m13_work_order import materialize, read_launch_step
+from scripts.run_m13_deep_pair import run_pair
+
+
+@pytest.fixture
+def order():
+    return {
+        "schema_version": "m13-shadow-work-order/1",
+        "purpose": "calibration",
+        "scope_id": "fixture",
+        "policy_version": "fixture-v1",
+        "baseline_revision": "a" * 40,
+        "candidate_revision": "b" * 40,
+        "source_cutoff": "2026-11-01T00:00:00Z",
+        "isolation_receipt_digest": "c" * 64,
+        "total_searches": 4,
+        "total_credits": 3,
+        "deadline_ms": 4000,
+        "followup": {
+            "search_queries": 2,
+            "fetch_attempts": 2,
+            "scrape_credits": 2,
+            "model_attempts": 2,
+            "elapsed_ms": 2000,
+        },
+        "cases": [
+            {
+                "case_id": "m13-000000000001",
+                "question": "What changed?",
+                "repetitions": 2,
+            },
+            {"case_id": "m13-000000000002", "question": "When?", "repetitions": 1},
+        ],
+    }
+
+
+def encoded(order):
+    return json.dumps(order).encode()
+
+
+def test_materializes_reproducible_private_prompt_only_trials(order, tmp_path):
+    raw = encoded(order)
+    directory = tmp_path / "run"
+    manifest = materialize(raw, directory)
+    matching = tmp_path / "matching"
+    assert materialize(raw, matching) == manifest
+    assert [
+        trial["commands"][1]["fixed_control_first"] for trial in manifest["trials"]
+    ] == [
+        True,
+        False,
+        True,
+    ]
+    assert manifest["work_order_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert (directory / "launch.json").read_bytes() == (
+        matching / "launch.json"
+    ).read_bytes()
+    assert len({trial["research_id"] for trial in manifest["trials"]}) == 3
+    expected_orders = [
+        ["ordinary_followup", "targeted_followup"],
+        ["targeted_followup", "ordinary_followup"],
+        ["ordinary_followup", "targeted_followup"],
+    ]
+    for trial, discovery in zip(manifest["trials"], expected_orders, strict=True):
+        allocation_path = directory / trial["allocation_path"]
+        data = allocation_path.read_bytes()
+        assert trial["allocation_sha256"] == hashlib.sha256(data).hexdigest()
+        assert stat.S_IMODE(allocation_path.stat().st_mode) == 0o600
+        allocation = BaselineAllocation.model_validate_json(data)
+        assert allocation.research_id == trial["research_id"]
+        assert [cmd["mode"] for cmd in trial["commands"]] == [
+            "prepare_baseline",
+            "fixed_packet",
+            *discovery,
+        ]
+        assert [cmd.get("reuse_plan_from") for cmd in trial["commands"]] == [
+            None,
+            None,
+            "fixed_packet",
+            "fixed_packet",
+        ]
+    assert stat.S_IMODE((directory / "receipts").stat().st_mode) == 0o700
+    with pytest.raises(FileExistsError):
+        materialize(raw, directory)
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"purpose": "decision"}, "frozen reference digest"),
+        ({"purpose": "draft"}, "calibration"),
+        ({"total_searches": 1}, "follow-up allowance"),
+        ({"source_cutoff": "2026-11-01T00:00:00"}, "timezone"),
+    ],
+)
+def test_refuses_invalid_order_before_creating_custody(
+    order, tmp_path, changes, message
+):
+    directory = tmp_path / "run"
+    with pytest.raises(ValidationError, match=message):
+        materialize(encoded(order | changes), directory)
+    assert not directory.exists()
+
+
+def test_refuses_reference_labels_and_repeated_case_ids(order, tmp_path):
+    case = order["cases"][0]
+    order["cases"] = [case | {"expected_verdict": "contradicted"}]
+    with pytest.raises(ValidationError, match="expected_verdict"):
+        materialize(encoded(order), tmp_path / "labeled")
+    order["cases"] = [case, case]
+    with pytest.raises(ValidationError, match="case identities must be unique"):
+        materialize(encoded(order), tmp_path / "duplicate")
+
+
+def test_reader_binds_manifest_revision_and_allocation_bytes(order, tmp_path):
+    directory = tmp_path / "run"
+    materialize(encoded(order), directory)
+    manifest_digest = hashlib.sha256(
+        (directory / "launch.json").read_bytes()
+    ).hexdigest()
+    accepted = {
+        "manifest_sha256": manifest_digest,
+        "candidate_revision": order["candidate_revision"],
+        "trial_id": "m13-000000000001-02",
+        "step_number": 3,
+    }
+    data, step = read_launch_step(directory, **accepted)
+    assert step.mode == "targeted_followup"
+    assert step.reuse_plan_from == "fixed_packet"
+    assert BaselineAllocation.model_validate_json(data).objective == "What changed?"
+    for change, message in [
+        ({"manifest_sha256": "a" * 64}, "approved bytes"),
+        ({"candidate_revision": "c" * 40}, "approved candidate revision"),
+        ({"trial_id": "../prompt"}, "unknown trial identity"),
+        ({"trial_id": "m13-000000000003-01"}, "missing or duplicated"),
+        ({"step_number": 0}, "range 1..4"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            read_launch_step(directory, **(accepted | change))
+    (directory / "cases" / "m13-000000000001-02.json").write_bytes(data + b" ")
+    with pytest.raises(ValueError, match="allocation differs"):
+        read_launch_step(directory, **accepted)
+
+
+def test_cli_checks_candidate_and_reserves_one_private_dispatch(
+    order, tmp_path, monkeypatch, capsys
+):
+    for name in (
+        "httpx",
+        "httpcore",
+        "agent.llm",
+        "agent.research.discovery",
+        "agent.scraper_client",
+        "agent.searxng_client",
+    ):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "disabled", logger.disabled)
+    checkout = tmp_path / "candidate"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=checkout, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init")
+    tracked = checkout / "tracked"
+    tracked.write_text("candidate")
+    git("add", "tracked")
+    git(
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    order["candidate_revision"] = git("rev-parse", "HEAD")
+    directory = tmp_path / "run"
+    materialize(encoded(order), directory)
+    manifest_digest = hashlib.sha256(
+        (directory / "launch.json").read_bytes()
+    ).hexdigest()
+    monkeypatch.setattr(run_m13_claim_shadow, "ROOT", checkout)
+    for name in ("BASELINE_URL", "SEARCH_URL", "SCRAPER_URL"):
+        monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", "http://fixture.invalid")
+    monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_MODEL", "fixture")
+    expected_argv = [
+        "run_m13_claim_shadow.py",
+        "--launch-dir",
+        str(directory),
+        "--launch-sha256",
+        manifest_digest,
+        "--trial",
+        "m13-000000000001-01",
+        "--step",
+        "1",
+    ]
+    monkeypatch.setattr(sys, "argv", expected_argv)
+    observed = []
+
+    async def baseline(allocation, providers):
+        observed.append((allocation.objective, providers.llm_model))
+        return BaselinePreparation(
+            allocation=allocation, outcome="unavailable", elapsed_ms=1
+        )
+
+    monkeypatch.setattr(run_m13_claim_shadow, "prepare_shadow_baseline", baseline)
+    tracked.write_text("unexpected candidate change")
+    assert run_m13_claim_shadow.main() == 2
+    assert not observed
+    git("restore", "tracked")
+    assert run_m13_claim_shadow.main() == 0
+    assert "unavailable" in capsys.readouterr().out
+    assert run_m13_claim_shadow.main() == 2
+    assert observed == [("What changed?", "fixture")]
+    assert len(list((directory / "receipts").iterdir())) == 2
+    monkeypatch.setattr(sys, "argv", [*expected_argv, "--receipt-dir", str(tmp_path)])
+    with pytest.raises(SystemExit, match="2"):
+        run_m13_claim_shadow.main()
+
+
+@pytest.mark.parametrize(
+    "trial_id, first_arm",
+    [
+        ("m13-000000000001-01", "control"),
+        ("m13-000000000001-02", "treatment"),
+    ],
+)
+def test_deep_pair_binds_revisions_and_times_terminal_jobs(
+    order, tmp_path, trial_id, first_arm
+):
+    directory = tmp_path / "deep"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    submitted = []
+    request_ids = {
+        "control": "21ba7188-4f80-4d7a-9267-943703017d9c",
+        "treatment": "55ea8285-e217-4cc1-87bd-83837423be82",
+    }
+    routes = {
+        "control": order["baseline_revision"],
+        "treatment": order["candidate_revision"],
+    }
+
+    def handler(request):
+        arm = request.url.host
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"runtime": {"revision": routes[arm]}})
+        if request.method == "POST":
+            assert request.url.path == "/v2/agent"
+            assert json.loads(request.content) == {
+                "prompt": "What changed?",
+                "search_type": "deep",
+                "stream": False,
+                "force_fresh": True,
+                "max_credits": order["total_credits"],
+            }
+            submitted.append(arm)
+            return httpx.Response(200, json={"success": True, "id": request_ids[arm]})
+        assert request.url.path == f"/v2/agent/{request_ids[arm]}"
+        return httpx.Response(
+            200, json={"status": "completed", "data": {"result": arm}}
+        )
+
+    transport = httpx.MockTransport(handler)
+    with (
+        httpx.Client(base_url="http://control", transport=transport) as control,
+        httpx.Client(base_url="http://treatment", transport=transport) as treatment,
+    ):
+        routes["treatment"] = "e" * 40
+        with pytest.raises(ValueError, match="allocated revision"):
+            run_pair(directory, digest, trial_id, control, treatment)
+        assert submitted == []
+        routes["treatment"] = order["candidate_revision"]
+        run_pair(directory, digest, trial_id, control, treatment)
+        with pytest.raises(FileExistsError):
+            run_pair(directory, digest, trial_id, control, treatment)
+
+    assert len(submitted) == 2 and submitted[0] == first_arm
+    results = directory / "receipts" / f"deep-{trial_id}"
+    assert json.loads((results / "assignment.json").read_bytes())["order"] == submitted
+    assert (results / "verified.json").exists()
+    for arm, job_id in request_ids.items():
+        receipt = results / f"{arm}.json"
+        record = json.loads(receipt.read_bytes())
+        assert record["job_id"] == job_id
+        assert record["elapsed_ms"] >= 0
+        assert record["terminal_response"]["data"]["result"] == arm
+        assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
+
+
+def test_deep_pair_records_missing_admission_without_a_second_dispatch(order, tmp_path):
+    directory = tmp_path / "failures"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    requests = []
+
+    def handler(revision, request):
+        requests.append((revision, request.method, request.url.path))
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"runtime": {"revision": revision}})
+        if revision == order["baseline_revision"]:
+            raise httpx.ReadTimeout("simulated unknown POST outcome", request=request)
+        assert request.method == "POST"
+        return httpx.Response(503, json={"success": False})
+
+    with (
+        httpx.Client(
+            base_url="http://control",
+            transport=httpx.MockTransport(
+                lambda request: handler(order["baseline_revision"], request)
+            ),
+        ) as control,
+        httpx.Client(
+            base_url="http://treatment",
+            transport=httpx.MockTransport(
+                lambda request: handler(order["candidate_revision"], request)
+            ),
+        ) as treatment,
+    ):
+        run_pair(directory, digest, "m13-000000000001-01", control, treatment)
+    assert [path for _, method, path in requests if method == "POST"] == [
+        "/v2/agent",
+        "/v2/agent",
+    ]
+    folder = directory / "receipts" / "deep-m13-000000000001-01"
+    assert json.loads((folder / "control.json").read_bytes())["status"] == "deadline"
+    assert (
+        json.loads((folder / "treatment.json").read_bytes())["status"]
+        == "submission_unconfirmed"
+    )
+
+
+def test_container_candidate_requires_embedded_revision(order, tmp_path, monkeypatch):
+    from scripts import serve_m13_candidate
+
+    directory = tmp_path / "container"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    monkeypatch.setenv("API_KEY", "disposable-api-fixture")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "serve_m13_candidate.py",
+            "--image",
+            "--launch-dir",
+            str(directory),
+            "--launch-sha256",
+            digest,
+            "--trial",
+            "m13-000000000001-01",
+            "--port",
+            "19080",
+            "--bind-host",
+            "0.0.0.0",
+        ],
+    )
+    monkeypatch.delenv("GROKTOCRAWL_REVISION", raising=False)
+    with pytest.raises(SystemExit, match="2"):
+        serve_m13_candidate.main()
+
+    # Once a revision is present, the approved manifest must still match it.
+    monkeypatch.setenv("GROKTOCRAWL_REVISION", order["baseline_revision"])
+    with pytest.raises(ValueError, match="approved candidate revision"):
+        serve_m13_candidate.main()

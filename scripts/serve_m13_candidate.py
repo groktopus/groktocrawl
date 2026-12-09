@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Serve one sealed combined benchmark trial through the normal job routes."""
+
+import argparse
+import asyncio
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "agent-svc"), str(ROOT)]
+
+from agent.experimental.source_scope import SourceScope
+from agent.llm import ProviderCall, collect_provider_calls
+from agent.outputs.service import defer_source_capture
+from agent.research.claim_baseline import BaselineAllocation
+from agent.research.claim_report import render_claim_findings
+from agent.research.claim_retrieval import FirstPassSnapshot
+from agent.research.claim_shadow import ShadowJob, ShadowRun, run_shadow_challenge
+from agent.research.claim_shadow_store import write_shadow_receipt
+
+from scripts.prepare_m13_work_order import read_launch_step, source_revision
+from scripts.run_m13_claim_shadow import open_shadow_adapters
+from scripts.run_m13_deep_pair import deep_request, write_receipt
+
+Research = Callable[..., Awaitable[dict[str, Any]]]
+
+
+def restrict_http(app: FastAPI, allocation: BaselineAllocation) -> None:
+    expected = deep_request(allocation.objective, allocation.total_credits)
+
+    @app.middleware("http")
+    async def only_frozen_trial(request: Request, call_next):
+        path = request.url.path
+        if request.method == "GET" and (
+            path == "/health" or re.fullmatch(r"/v2/agent/[0-9a-f-]{36}", path)
+        ):
+            return await call_next(request)
+        if request.method == "POST" and path == "/v2/agent":
+            try:
+                body = await request.json()
+            except ValueError:
+                return JSONResponse({"error": "Malformed benchmark request"}, 400)
+            if body == expected:
+                return await call_next(request)
+            return JSONResponse({"error": "Request differs from frozen trial"}, 422)
+        return JSONResponse({"error": "Outside the benchmark surface"}, 404)
+
+
+def combined_research(
+    ordinary: Research, allocation: BaselineAllocation, receipt_dir: Path
+) -> Research:
+    followup = allocation.followup
+    first_searches = allocation.total_searches - followup.search_queries
+    first_credits = allocation.total_credits - max(
+        followup.fetch_attempts, followup.scrape_credits
+    )
+    if min(first_searches, first_credits) < 1 or followup.model_attempts > 3:
+        raise ValueError(
+            "combined job requires an ordinary allocation and at most three challenge calls"
+        )
+
+    async def run(**kwargs) -> dict[str, Any]:
+        if (
+            kwargs["prompt"] != allocation.objective
+            or kwargs["search_type"] != "deep"
+            or kwargs["max_credits"] != allocation.total_credits
+        ):
+            raise ValueError("worker received an unallocated trial")
+        receipt_dir.mkdir(mode=0o700, exist_ok=False)
+        fd = os.open(receipt_dir.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        deadline = time.monotonic() + allocation.deadline_ms / 1000
+        checked: ShadowRun | None = None
+        calls: list[ProviderCall] = []
+        outcome = "failed"
+
+        async def challenge(snapshot: FirstPassSnapshot) -> None:
+            nonlocal checked
+            if not snapshot.captures:
+                return
+            remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            job = ShadowJob(
+                objective=allocation.objective,
+                scope_id=allocation.scope_id,
+                research_id=allocation.research_id,
+                policy_version=allocation.policy_version,
+                source_scope=SourceScope(),
+                baseline_captures=snapshot.captures,
+                budget=followup.model_copy(
+                    update={"elapsed_ms": min(followup.elapsed_ms, remaining_ms)}
+                ),
+                arm="targeted_followup",
+            )
+            async with open_shadow_adapters() as adapters:
+                result = await run_shadow_challenge(job, adapters)
+            write_shadow_receipt(receipt_dir, job, result)
+            checked = result
+
+        try:
+            async with asyncio.timeout_at(
+                asyncio.get_running_loop().time() + allocation.deadline_ms / 1000
+            ):
+                with defer_source_capture(), collect_provider_calls() as calls:
+                    ordinary_limit = kwargs.get("max_searches_per_request", 0)
+                    kwargs.update(
+                        max_searches_per_request=min(first_searches, ordinary_limit)
+                        if ordinary_limit
+                        else first_searches,
+                        max_credits=first_credits,
+                        first_pass_observer=challenge,
+                    )
+                    result = await ordinary(**kwargs)
+            if (
+                checked is None
+                or checked.outcome != "complete"
+                or not checked.assessments
+                or any(
+                    item.attempt.status != "assessed" for item in checked.assessments
+                )
+            ):
+                raise RuntimeError("Unassessed combined benchmark job")
+            synthesis = result.get("result")
+            if not isinstance(synthesis, str) or not synthesis.strip():
+                raise ValueError(
+                    "Combined benchmark requires a completed Markdown synthesis"
+                )
+            report = render_claim_findings(
+                tuple(item.finding for item in checked.assessments)
+            )
+            outcome = "complete"
+            return {
+                **result,
+                "result": (
+                    f"{report}\n## Preliminary synthesis\n\n"
+                    "The claim checks above take precedence wherever they disagree "
+                    "with this preliminary synthesis.\n\n"
+                    f"{synthesis}"
+                ),
+            }
+        finally:
+            write_receipt(
+                receipt_dir / "provider-calls.json",
+                {
+                    "research_id": allocation.research_id,
+                    "outcome": outcome,
+                    "calls": [asdict(call) for call in calls],
+                },
+            )
+
+    return run
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launch-dir", required=True, type=Path)
+    parser.add_argument("--launch-sha256", required=True)
+    parser.add_argument("--trial", required=True)
+    parser.add_argument("--port", required=True, type=int)
+    parser.add_argument(
+        "--bind-host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1"
+    )
+    parser.add_argument(
+        "--image",
+        action="store_true",
+        help="Use the source revision embedded in the verified disposable image",
+    )
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("the disposable API requires a valid port")
+    if not os.environ.get("API_KEY"):
+        parser.error("set the disposable API credential")
+    try:
+        revision = source_revision(ROOT, image=args.image)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+    raw, _ = read_launch_step(
+        args.launch_dir,
+        manifest_sha256=args.launch_sha256,
+        candidate_revision=revision,
+        trial_id=args.trial,
+        step_number=1,
+    )
+    allocation = BaselineAllocation.model_validate_json(raw)
+    os.environ["GROKTOCRAWL_REVISION"] = revision
+    from agent import worker
+    from agent.app import app
+
+    if app.state.output_service is not None:
+        parser.error(
+            "the disposable benchmark cannot have output destinations configured"
+        )
+    # This standalone process owns the replacement. The normal app factory
+    # and production entry point do not install it.
+    candidate = combined_research(
+        worker.run_research,
+        allocation,
+        args.launch_dir / "receipts" / f"combined-{args.trial}",
+    )
+    worker.run_research = candidate
+    restrict_http(app, allocation)
+    uvicorn.run(app, host=args.bind_host, port=args.port, access_log=False)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

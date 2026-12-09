@@ -74,6 +74,7 @@ class ShadowRun:
     model_attempts_reserved: int = 0
     elapsed_ms: int = 0
     used_shared_plan: bool = False
+    prepared_packets: list[ChallengePacket] = field(default_factory=list)
 
 
 def _validate_baseline(job: ShadowJob) -> None:
@@ -100,6 +101,7 @@ async def run_shadow_challenge(
     adapters: ShadowAdapters,
     *,
     shared_plan: ClaimPlanResult | None = None,
+    prepare_only: bool = False,
 ) -> ShadowRun:
     """Compose all shadow stages under one absolute deadline and call allowance.
 
@@ -108,6 +110,8 @@ async def run_shadow_challenge(
     supplied search/fetch adapters must already be approved for the experiment.
     The result belongs to the isolated evidence harness, including partial work.
     """
+    if prepare_only and (job.arm != "fixed_packet" or shared_plan is not None):
+        raise ValueError("only the original fixed-packet arm can prepare packets")
     result = ShadowRun(arm=job.arm, used_shared_plan=shared_plan is not None)
     if job.source_scope.constrained:
         result.outcome = "scope"
@@ -222,6 +226,9 @@ async def run_shadow_challenge(
                     evidence=evidence,
                 )
                 result.model_attempts_reserved += 1
+                if prepare_only:
+                    result.prepared_packets.append(packet)
+                    continue
                 attempt = await verify_challenge(
                     adapters.verifier,
                     packet,
@@ -235,4 +242,49 @@ async def run_shadow_challenge(
         result.outcome = "deadline"
     finally:
         result.elapsed_ms = int((time.monotonic() - started) * 1_000)
+    return result
+
+
+async def assess_prepared_fixed_packets(
+    job: ShadowJob, prepared: ShadowRun, adapters: ShadowAdapters
+) -> ShadowRun:
+    """Assess the sealed inputs without recomputing the plan or passages."""
+    if (
+        job.arm != "fixed_packet"
+        or prepared.arm != job.arm
+        or prepared.outcome != "complete"
+        or prepared.plan is None
+        or not prepared.prepared_packets
+    ):
+        raise ValueError("fixed treatment requires a complete packet preparation")
+    result = ShadowRun(arm=job.arm, plan=prepared.plan)
+    generator = prepared.plan.resolved_model
+    generators = frozenset({generator}) if generator else frozenset()
+    time_left = max(0, job.budget.elapsed_ms - prepared.elapsed_ms)
+    if not time_left:
+        result.outcome = "deadline"
+        return result
+    started = time.monotonic()
+    planner_attempts = prepared.model_attempts_reserved - len(prepared.prepared_packets)
+    result.model_attempts_reserved = planner_attempts
+    try:
+        async with asyncio.timeout(time_left / 1000):
+            for packet in prepared.prepared_packets:
+                raise_if_cancelled()
+                result.model_attempts_reserved += 1
+                attempt = await verify_challenge(
+                    adapters.verifier,
+                    packet,
+                    route=adapters.verifier_route,
+                    generator_models=generators,
+                )
+                result.assessments.append(
+                    ShadowAssessment(packet, attempt, assess_claim(packet, attempt))
+                )
+    except TimeoutError:
+        result.outcome = "deadline"
+    finally:
+        result.elapsed_ms = prepared.elapsed_ms + int(
+            (time.monotonic() - started) * 1000
+        )
     return result

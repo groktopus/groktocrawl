@@ -48,6 +48,8 @@ class ScraperClient:
         scrape_options: dict | None = None,
         lightweight_only: bool = False,
         contents: dict | None = None,
+        *,
+        include_error_details: bool = True,
     ) -> dict:
         """Scrape a URL via the scraper service.
 
@@ -69,6 +71,9 @@ class ScraperClient:
         When ``scrape_options`` is set, it is forwarded as-is to the
         scraper-svc ``/scrape`` endpoint so that per-page extraction
         options (formats, content filtering, viewport, etc.) are applied.
+
+        Set ``include_error_details`` to false for isolated fetches whose URL
+        and transport error text should stay out of ordinary diagnostics.
         """
         raise_if_cancelled()
         resource_class = "browser" if force_browser else "lightweight_fetch"
@@ -130,18 +135,24 @@ class ScraperClient:
             raise
         except httpx.TimeoutException:
             elapsed = time.monotonic() - start
-            logger.warning("Scraper timed out for %s", url)
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]
             ).observe({"tier": "timeout"}, elapsed)
-            return {"success": False, "error": f"Scraper timed out for {url}"}
+            if include_error_details:
+                logger.warning("Scraper timed out for %s", url)
+                return {"success": False, "error": f"Scraper timed out for {url}"}
+            logger.warning("Isolated scraper request timed out")
+            return {"success": False, "error": "Scraper request timed out"}
         except Exception as e:
             elapsed = time.monotonic() - start
-            logger.error("Scraper client error for %s: %s", url, e)
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]
             ).observe({"tier": "error"}, elapsed)
-            return {"success": False, "error": str(e)}
+            if include_error_details:
+                logger.error("Scraper client error for %s: %s", url, e)
+                return {"success": False, "error": str(e)}
+            logger.error("Isolated scraper request failed (%s)", type(e).__name__)
+            return {"success": False, "error": "Scraper request failed"}
         finally:
             self._admission.release(resource_class, weight=weight)
 

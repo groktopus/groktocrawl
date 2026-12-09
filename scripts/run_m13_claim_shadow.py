@@ -5,8 +5,9 @@ import argparse
 import asyncio
 import logging
 import os
+import subprocess
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,7 +23,12 @@ from agent.research.claim_baseline import (
     BaselineProviders,
     prepare_shadow_baseline,
 )
-from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
+from agent.research.claim_shadow import (
+    ShadowAdapters,
+    ShadowJob,
+    assess_prepared_fixed_packets,
+    run_shadow_challenge,
+)
 from agent.research.claim_shadow_store import (
     read_baseline_preparation,
     read_shadow_receipt,
@@ -34,6 +40,9 @@ from agent.research.claim_shadow_store import (
 from agent.research.claim_verifier import VerifierRoute
 from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
+
+from scripts.m13_fixed_control import run_fixed_control
+from scripts.prepare_m13_work_order import read_launch_step, source_revision
 
 _MAX_CASE_BYTES = 20 * 1024 * 1024
 
@@ -65,8 +74,85 @@ def _read_case(path: Path) -> bytes:
     return raw
 
 
+@asynccontextmanager
+async def open_shadow_adapters():
+    route = VerifierRoute(
+        name=_required("VERIFIER_ROUTE"),
+        expected_model=_required("VERIFIER_RESOLVED_MODEL"),
+    )
+    async with AsyncExitStack() as clients:
+        planner = _model("PLANNER")
+        clients.push_async_callback(planner.close)
+        verifier = _model("VERIFIER")
+        clients.push_async_callback(verifier.close)
+        search_client = SearXNGClient(_endpoint("SEARCH_URL"))
+        clients.push_async_callback(search_client.close)
+        scraper_client = ScraperClient(_endpoint("SCRAPER_URL"))
+        clients.push_async_callback(scraper_client.close)
+
+        async def search(query: str, limit: int):
+            return await search_client.search(
+                query, limit=limit, raise_on_rate_limit=True
+            )
+
+        async def fetch(url: str):
+            return await scraper_client.scrape(
+                url, lightweight_only=True, include_error_details=False
+            )
+
+        yield ShadowAdapters(planner, verifier, route, search, fetch)
+
+
 async def _run(args: argparse.Namespace) -> str:
-    raw = _read_case(args.case)
+    fixed_control_first = None
+    if args.launch_dir is None:
+        raw = _read_case(args.case)
+    else:
+        revision = source_revision(ROOT, image=args.image)
+        raw, step = read_launch_step(
+            args.launch_dir,
+            manifest_sha256=args.launch_sha256,
+            candidate_revision=revision,
+            trial_id=args.trial,
+            step_number=args.step,
+        )
+        args.receipt_dir = args.launch_dir / "receipts"
+        args.prepare_baseline = step.mode == "prepare_baseline"
+        args.prepared_arm = None if args.prepare_baseline else step.mode
+        args.reuse_plan_from = step.reuse_plan_from
+        fixed_control_first = step.fixed_control_first
+
+    if args.fixed_control:
+        if fixed_control_first is None:
+            raise ValueError("fixed-packet arm order is missing from the launch")
+        allocation = BaselineAllocation.model_validate_json(raw)
+        fixed = read_shadow_receipt(
+            args.receipt_dir,
+            scope_id=allocation.scope_id,
+            research_id=allocation.research_id,
+            arm="fixed_packet",
+            preparation=True,
+        )
+        if (
+            fixed.job.objective != allocation.objective
+            or fixed.job.policy_version != allocation.policy_version
+        ):
+            raise ValueError("fixed packet does not match the frozen trial")
+        if not fixed_control_first:
+            read_shadow_receipt(
+                args.receipt_dir,
+                scope_id=allocation.scope_id,
+                research_id=allocation.research_id,
+                arm="fixed_packet",
+            )
+        llm = _model("BASELINE")
+        try:
+            return await run_fixed_control(
+                fixed, llm, args.receipt_dir / f"fixed-control-{args.trial}"
+            )
+        finally:
+            await llm.close()
+
     if args.prepare_baseline:
         allocation = BaselineAllocation.model_validate_json(raw)
         providers = BaselineProviders(
@@ -88,10 +174,6 @@ async def _run(args: argparse.Namespace) -> str:
         job = replace(prepared.ordinary_job, arm=args.prepared_arm)
     else:
         job = TypeAdapter(ShadowJob).validate_json(raw)
-    route = VerifierRoute(
-        name=_required("VERIFIER_ROUTE"),
-        expected_model=_required("VERIFIER_RESOLVED_MODEL"),
-    )
     shared_plan = None
     if args.reuse_plan_from:
         shared = read_shadow_receipt(
@@ -99,48 +181,73 @@ async def _run(args: argparse.Namespace) -> str:
             scope_id=job.scope_id,
             research_id=job.research_id,
             arm=args.reuse_plan_from,
+            preparation=args.launch_dir is not None,
         )
         if shared.result.plan is None:
             raise ValueError("selected receipt has no plan")
         shared_plan = shared.result.plan
 
-    async with AsyncExitStack() as clients:
-        planner = _model("PLANNER")
-        clients.push_async_callback(planner.close)
-        verifier = _model("VERIFIER")
-        clients.push_async_callback(verifier.close)
-        search_client = SearXNGClient(_endpoint("SEARCH_URL"))
-        clients.push_async_callback(search_client.close)
-        scraper_client = ScraperClient(_endpoint("SCRAPER_URL"))
-        clients.push_async_callback(scraper_client.close)
-
-        async def search(query: str, limit: int):
-            return await search_client.search(
-                query, limit=limit, raise_on_rate_limit=True
+    async with open_shadow_adapters() as adapters:
+        # An ambiguous dispatch keeps its reservation across retries.
+        if (
+            args.launch_dir is not None
+            and job.arm == "fixed_packet"
+            and not args.prepare_fixed
+        ):
+            if fixed_control_first is None:
+                raise ValueError("fixed-packet arm order is missing from the launch")
+            control = args.receipt_dir / f"fixed-control-{args.trial}" / "control.json"
+            if fixed_control_first and not control.is_file():
+                raise ValueError(
+                    "the frozen schedule requires the control receipt first"
+                )
+            prepared = read_shadow_receipt(
+                args.receipt_dir,
+                scope_id=job.scope_id,
+                research_id=job.research_id,
+                arm="fixed_packet",
+                preparation=True,
             )
-
-        async def fetch(url: str):
-            return await scraper_client.scrape(url, lightweight_only=True)
-
-        # Never dispatch twice for an identity, including after an interrupted
-        # or ambiguous run. A new arm or trial must have its own allocation.
-        reserve_shadow_dispatch(args.receipt_dir, job)
-        result = await run_shadow_challenge(
-            job,
-            ShadowAdapters(planner, verifier, route, search, fetch),
-            shared_plan=shared_plan,
+            if prepared.job != job:
+                raise ValueError("prepared packets do not match the frozen trial")
+            reserve_shadow_dispatch(args.receipt_dir, job)
+            result = await assess_prepared_fixed_packets(job, prepared.result, adapters)
+        else:
+            reserve_shadow_dispatch(
+                args.receipt_dir, job, preparation=args.prepare_fixed
+            )
+            result = await run_shadow_challenge(
+                job,
+                adapters,
+                shared_plan=shared_plan,
+                prepare_only=args.prepare_fixed,
+            )
+        write_shadow_receipt(
+            args.receipt_dir, job, result, preparation=args.prepare_fixed
         )
-        write_shadow_receipt(args.receipt_dir, job, result)
     return result.outcome
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--case", required=True, type=Path, help="Approved JSON trial input"
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--case", type=Path, help="Approved JSON trial input")
+    inputs.add_argument(
+        "--launch-dir", type=Path, help="Private materialized trial directory"
     )
+    parser.add_argument("--launch-sha256")
+    parser.add_argument("--trial")
+    parser.add_argument("--step", type=int)
     parser.add_argument(
-        "--receipt-dir", required=True, type=Path, help="Owner-private trial directory"
+        "--image",
+        action="store_true",
+        help="Use the source revision embedded in the verified disposable image",
+    )
+    fixed_mode = parser.add_mutually_exclusive_group()
+    fixed_mode.add_argument("--fixed-control", action="store_true")
+    fixed_mode.add_argument("--prepare-fixed", action="store_true")
+    parser.add_argument(
+        "--receipt-dir", type=Path, help="Owner-private trial directory"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-baseline", action="store_true")
@@ -153,8 +260,26 @@ def main() -> int:
         choices=("fixed_packet", "ordinary_followup", "targeted_followup"),
     )
     args = parser.parse_args()
+    if args.image and args.launch_dir is None:
+        parser.error("--image requires an approved launch")
+    if (args.fixed_control or args.prepare_fixed) and (
+        args.launch_dir is None or args.step != 2
+    ):
+        parser.error("fixed-packet preparation and control require approved step 2")
     if args.prepare_baseline and args.reuse_plan_from:
         parser.error("--reuse-plan-from applies only to a shadow arm")
+    launch_parameters = (args.launch_sha256, args.trial, args.step)
+    if args.launch_dir is not None:
+        if not all(value is not None for value in launch_parameters):
+            parser.error("--launch-dir requires --launch-sha256, --trial and --step")
+        if args.receipt_dir is not None:
+            parser.error("the approved launch owns its receipt directory")
+        if args.prepare_baseline or args.prepared_arm or args.reuse_plan_from:
+            parser.error("the approved launch selects the arm and shared plan")
+    elif any(value is not None for value in launch_parameters):
+        parser.error("launch selection requires --launch-dir")
+    elif args.receipt_dir is None:
+        parser.error("--case requires --receipt-dir")
 
     # These clients log ordinary URL and failure diagnostics. In this dedicated
     # process suppress raw transport diagnostics and emit only bounded status.
@@ -169,7 +294,7 @@ def main() -> int:
         logging.getLogger(name).disabled = True
     try:
         outcome = asyncio.run(_run(args))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.stderr.write(
             f"Shadow trial could not be recorded ({type(error).__name__}).\n"
         )

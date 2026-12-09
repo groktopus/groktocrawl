@@ -45,9 +45,13 @@ the decision set.
 Establish reference judgments independently of the candidate and identify
 decisive passages, acceptable narrowed wording and origin relationships in
 advance. Store the labels outside the candidate's input and tool reach. Use
-blinded paired assessment of rendered reports, have a second reviewer assess
-critical cases and disagreements, and preserve original scores and adjudicated
-outcomes. A shared origin contributes only once to independent source counts.
+blinded paired assessment of rendered reports. Preserve the original scores
+and adjudicated outcomes. Review critical cases and disagreements in a second
+recorded pass. When the maintainer authorizes a single reviewer, record that
+decision, keep the same review artifacts, and disclose the single-reviewer
+limitation with the results. Freeze reference judgments before the reviewer
+sees candidate outputs. A shared origin contributes only once to independent
+source counts.
 For live sources, grade against the recorded evaluation cutoff. Record verified
 availability changes with reasons.
 
@@ -150,8 +154,146 @@ uv run --no-sync python scripts/run_m13_claim_shadow.py \
   --reuse-plan-from ordinary_followup
 ```
 
-Use the same prepared receipt for the matched arms. Alternate which arm
-creates the shared plan in the frozen work order. A preparation with no
+Use the same prepared receipt and planner result for the matched arms.
+Alternate their execution order across trials. A preparation with no
 eligible first-pass captures is retained as an unavailable trial. This
 command exercises the research loop directly. Separately qualify the combined
 job at the public create-and-poll boundary.
+
+## Materializing the isolated work order
+
+Use a private `m13-shadow-work-order/1` JSON document. Supply `purpose`
+(`calibration` or `decision`), `scope_id`, `policy_version`,
+`source_cutoff`, `isolation_receipt_digest`, `baseline_revision`,
+`candidate_revision`, `total_searches`, `total_credits`, `deadline_ms`,
+and the `followup` caps (`search_queries`, `fetch_attempts`, `scrape_credits`,
+`model_attempts`, `elapsed_ms`). Each `cases` item has an opaque
+`case_id` (`m13-` followed by twelve lowercase hex digits), a `question`,
+and `repetitions`. Decision allocations also require a
+`reference_freeze_digest` and at least 36 distinct cases. Keep reference
+judgments in separate custody. Verify the isolation and reference digests
+against the approved records before dispatching a decision allocation.
+
+```bash
+uv run --no-sync python scripts/prepare_m13_work_order.py \
+  --work-order approved-work-order.json --launch-dir private-launch
+shasum -a 256 private-launch/launch.json
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --step 1
+```
+
+The materializer makes no provider calls. Record the manifest digest in the
+approved run record and use it for each invocation. Run the listed steps in
+order. At step 2, first use `--prepare-fixed` to save the common plan and
+serialized packets without asking either model for a verdict. Then call step 2
+with and without `--fixed-control` in the order declared by
+`fixed_control_first`. Both arms read the saved packets. The two discovery
+arms also alternate order and reuse the saved plan. The command binds the candidate checkout and
+case bytes and stores all receipts under the private launch directory. Keep
+the original directory across interruptions so the dispatch records survive.
+The incumbent commit identifies the separate deep-job comparator. This launch
+collects the common first pass from the verified candidate checkout's ordinary
+path. Run and qualify the incumbent and candidate deep jobs separately at the
+create-and-poll boundary.
+
+## Measuring the paired HTTP jobs
+
+Give the disposable incumbent and combined candidate distinct loopback ports and
+enforce namespace, egress and storage isolation before issuing a job. Set their
+individual API authentication in `GROKTOCRAWL_M13_CONTROL_API_KEY` and
+`GROKTOCRAWL_M13_TREATMENT_API_KEY`. Configure both jobs to the admitted model,
+search policy, deadline and ceilings. The combined candidate must already
+activate the experimental composition in its disposable instance.
+
+```bash
+uv run --no-sync python -m scripts.run_m13_deep_pair \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --control-port 18080 --treatment-port 19080
+```
+
+The command checks both reported revisions, submits each allocated deep job
+once in counterbalanced order, and saves the admission, terminal response and
+create-to-poll time privately. A retained reservation prevents redispatch when
+a job may already have started. Reconcile incomplete admissions against the
+disposable job stores. Confirm image and configuration digests outside the
+process. Collect provider usage, egress and side-effect evidence separately
+before grading the sealed pairs.
+
+### Starting the combined candidate
+
+Start the candidate against the disposable Valkey, search, scraper and model
+services defined in the isolation receipt. Set a trial-specific `API_KEY`,
+disable output destinations, and configure the provider routes described above.
+Give ordinary research and the challenge separate shares of the common search,
+scrape and elapsed-time ceilings. Allow one challenge planner call and at most
+two verifier calls.
+
+```bash
+uv run --no-sync python -m scripts.serve_m13_candidate \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --port 19080
+```
+
+This standalone loopback process serves the sealed request through the normal
+create-and-poll job coordinator. The candidate uses the retained first pass for
+targeted retrieval and places its checks ahead of the preliminary synthesis.
+An unassessed candidate job fails without publishing a checked answer. The
+private `combined-<trial>` directory retains the challenge packet, assessment
+and provider-call receipts. Keep it across interruptions. Start the untouched
+incumbent separately and use the paired collector to run the assigned order.
+
+### Recording model costs for the two HTTP arms
+
+Use one fresh owner-private meter ledger per attempted arm. Configure the
+meter process with `GROKTOCRAWL_M13_PROVIDER_URL`,
+`GROKTOCRAWL_M13_PROVIDER_KEY`, and a distinct disposable
+`GROKTOCRAWL_M13_METER_KEY`. Give the benchmark worker the disposable key and
+the meter's loopback base URL ending in `/v1`. Apply the same route and
+network path to each arm. Freeze the admitted model names and call ceiling
+with the trial allocation.
+
+```bash
+mkdir -m 700 private-ledger
+uv run --no-sync python -m scripts.run_m13_provider_meter serve \
+  --ledger private-ledger --port 19101 --model "$ADMITTED_MODEL" \
+  --max-calls "$APPROVED_CALLS"
+
+uv run --no-sync python -m scripts.run_m13_provider_meter summarize \
+  --ledger private-ledger
+```
+
+The ledger binds dispatch attempts to gateway call IDs, reported costs and
+token totals. It stores no request or response bodies. A missing or duplicate
+charge receipt leaves the model cost unknown. Reconcile the reported model
+charges with the frozen provider configuration and include any separately
+charged search or acquisition in the paired serving-cost evidence. Retain
+incomplete attempts and their receipts for the dossier.
+
+### Running in private containers
+
+Build `deploy/m13-benchmark/Dockerfile` from a Git archive of the exact
+candidate. Pass the candidate commit and tree as `M13_REVISION` and
+`M13_SOURCE_TREE`. Pass the pinned agent image as `BASE_IMAGE` after checking
+that its dependency inputs match the candidate. Record the resulting image
+digest and verify its revision label against the work order.
+
+Use `--image --bind-host 0.0.0.0` for the candidate inside its arm's private
+network. Set the model meter to bind inside that network as well. Keep worker
+ports unpublished. The Docker host can reach the worker at its private
+address, so a collector on another machine can use an SSH local forward
+bound to loopback. Mount the materialized launch and private receipt
+directory for the allocated trial. Keep the provider credential in the meter
+process and use a separate disposable credential between the worker and meter.
+
+For the fixed-packet interpretation control, first retain step 2's exact
+verifier packets, then invoke the same step with `--fixed-control`. The
+incumbent synthesis route receives the exact claim, obligation and passages
+that the verifier saw. Its private receipt binds the ordered packet digests
+and records the output and usage for independent grading. This control has
+no search or fetch dispatch and cannot access the verifier verdict or frozen
+reference judgments.
+
+Use `--image` on `scripts.run_m13_claim_shadow` for the component trials in
+the same verified container. The embedded revision must match the launch
+manifest, including when running the fixed-packet incumbent control.

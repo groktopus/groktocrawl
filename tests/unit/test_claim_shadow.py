@@ -3,15 +3,25 @@ import json
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from agent.experimental.knowledge import text_digest
 from agent.experimental.source_scope import SourceScope
 from agent.llm import LLMClient, LLMCompletion
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_retrieval import FollowupCapture
-from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
+from agent.research.claim_shadow import (
+    ShadowAdapters,
+    ShadowJob,
+    assess_prepared_fixed_packets,
+    run_shadow_challenge,
+)
+from agent.research.claim_shadow_store import read_shadow_receipt, write_shadow_receipt
 from agent.research.claim_verifier import VerifierRoute
 from agent.searxng_client import SearchHealth
+
+from scripts.m13_fixed_control import run_fixed_control
+from scripts.run_m13_claim_shadow import open_shadow_adapters
 
 PREVIEW_NOTE = "Version 2 remains in preview and is limited to selected tenants."
 BASELINE = "The vendor's announcement says Version 2 is available."
@@ -141,6 +151,96 @@ async def test_paired_shadow_arms_share_input_and_detect_a_targeted_contradictio
     assert ordinary.assessments[0].finding.disposition == "unresolved"
     adapters.planner.generate_with_provenance.assert_awaited_once()
     assert job.baseline_captures[0].discovered_urls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("markdown", "fetch_outcome", "disposition"),
+    [
+        (
+            "The July notice corrects the June announcement: access is limited to selected tenants until September.",
+            "captured",
+            "contradicted",
+        ),
+        (BASELINE, "reused", "unresolved"),
+    ],
+)
+async def test_date_scope_correction_distinguishes_new_and_duplicate_evidence(
+    job, adapters, markdown, fetch_outcome, disposition
+):
+    note_url = "https://example.test/release-notes"
+    dated_proposal = PROPOSAL | {
+        "obligation": PROPOSAL["obligation"]
+        | {"temporal_scope": "July after the June announcement"},
+    }
+    adapters.planner.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-proposals/1",
+                "proposals": [dated_proposal],
+            }
+        ),
+        resolved_model="planner-actual",
+    )
+    adapters.fetch.return_value = {"success": True, "data": {"markdown": markdown}}
+    adapters.fetch.side_effect = None
+
+    result = await run_shadow_challenge(job, adapters)
+
+    assert result.followup.fetch_outcomes == {note_url: fetch_outcome}
+    assert result.followup.fetch_attempts == result.followup.credits_used == 1
+    (assessment,) = result.assessments
+    assert assessment.finding.disposition == disposition
+    assert (
+        assessment.packet.proposal.obligation.temporal_scope
+        == "July after the June announcement"
+    )
+    if disposition == "contradicted":
+        (passage,) = assessment.finding.passages
+        assert passage.quote == markdown
+        (capture,) = result.followup.captures
+        assert passage.content_ref.snapshot_id == capture.snapshot_id
+        assert capture.text[passage.start : passage.end] == markdown
+    else:
+        assert not result.followup.captures
+        assert not assessment.finding.passages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exception", "expected"),
+    [
+        (httpx.ReadTimeout, "Scraper request timed out"),
+        (httpx.ConnectError, "Scraper request failed"),
+    ],
+)
+async def test_shadow_fetch_failure_omits_source_details(
+    exception, expected, monkeypatch, caplog
+):
+    for name, value in {
+        "VERIFIER_ROUTE": "fixture",
+        "VERIFIER_RESOLVED_MODEL": "fixture-review",
+        "VERIFIER_URL": "http://verifier.test/v1",
+        "VERIFIER_MODEL": "fixture-review",
+        "PLANNER_URL": "http://planner.test/v1",
+        "PLANNER_MODEL": "fixture-planner",
+        "SEARCH_URL": "http://search.test",
+        "SCRAPER_URL": "http://scraper.test",
+    }.items():
+        monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", value)
+    shadow_url = "https://fixture.test/shadow-only-marker"
+
+    async def post(_client, _url, *, json):
+        assert json == {"url": shadow_url, "lightweight_only": True}
+        raise exception(f"Fixture transport failed while fetching {shadow_url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    async with open_shadow_adapters() as scoped_adapters:
+        result = await scoped_adapters.fetch(shadow_url)
+
+    assert result == {"success": False, "error": expected}
+    assert "Isolated scraper request" in caplog.text
+    assert shadow_url not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -496,3 +596,43 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
     )
     assert receipt.result.assessments[0].finding.disposition == "contradicted"
     assert receipt.result.assessments[0].attempt.output_tokens == 5
+
+
+@pytest.mark.asyncio
+async def test_fixed_control_receives_exact_treatment_packet_and_cannot_redispatch(
+    job, adapters, tmp_path
+):
+    fixed_job = replace(job, arm="fixed_packet")
+    prepared = await run_shadow_challenge(fixed_job, adapters, prepare_only=True)
+    adapters.verifier.generate_with_provenance.assert_not_awaited()
+    bundle_path = write_shadow_receipt(tmp_path, fixed_job, prepared, preparation=True)
+    assert bundle_path.is_file()
+    bundle = read_shadow_receipt(
+        tmp_path,
+        scope_id=fixed_job.scope_id,
+        research_id=fixed_job.research_id,
+        arm="fixed_packet",
+        preparation=True,
+    )
+    incumbent = AsyncMock(spec=LLMClient)
+    incumbent.generate_with_provenance.return_value = LLMCompletion(
+        "The supplied announcement does not establish general availability.",
+        resolved_model="incumbent",
+    )
+
+    directory = tmp_path / "control"
+    assert await run_fixed_control(bundle, incumbent, directory) == "complete"
+    treatment = await assess_prepared_fixed_packets(fixed_job, bundle.result, adapters)
+    adapters.planner.generate_with_provenance.assert_awaited_once()
+    sent = incumbent.generate_with_provenance.call_args.kwargs["user_prompt"]
+    assert (
+        sent
+        == adapters.verifier.generate_with_provenance.call_args.kwargs["user_prompt"]
+    )
+    assert set(json.loads(sent)) == {"claim", "obligation", "evidence"}
+    receipt = json.loads((directory / "control.json").read_bytes())
+    assert receipt["packet_digests"] == [treatment.assessments[0].packet.input_digest()]
+    assert receipt["assessments"][0]["reported_model"] == "incumbent"
+    with pytest.raises(FileExistsError):
+        await run_fixed_control(bundle, incumbent, directory)
+    incumbent.generate_with_provenance.assert_awaited_once()
