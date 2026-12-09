@@ -220,7 +220,14 @@ async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
             "origin_id": "release-publisher",
         }
     ]
+    properties = llm.generate_with_provenance.call_args.kwargs["schema"]["properties"]
+    assert "Copy every item" in properties["evidence_span_ids"]["description"]
+    assert (
+        "subset of evidence_span_ids"
+        in properties["contradiction_span_ids"]["description"]
+    )
     assert receipt.input_digest == packet.input_digest()
+    assert receipt.prompt_version == "claim-challenge-verifier/2"
     assert receipt.status == "assessed"
     assert receipt.resolved_model == "actual-verifier"
     assert receipt.assessment is not None and receipt.assessment.verdict == "supported"
@@ -249,6 +256,28 @@ async def test_verifier_cannot_promote_invalid_or_fallback_results(
     )
     assert receipt.status == expected
     assert receipt.resolved_model == model
+    assert receipt.assessment is None
+
+
+@pytest.mark.asyncio
+async def test_verifier_rejects_contradiction_omitted_from_cited_evidence(packet):
+    llm = _verifier(packet, verdict="contradicted")
+    original = llm.generate_with_provenance.return_value
+    body = json.loads(original.content)
+    body["contradiction_span_ids"] = body["evidence_span_ids"]
+    body["evidence_span_ids"] = []
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(body), resolved_model="actual-verifier"
+    )
+
+    receipt = await verify_challenge(
+        llm,
+        packet,
+        route=VerifierRoute(name="independent-route", expected_model="actual-verifier"),
+        generator_models=frozenset({"generator-model"}),
+    )
+
+    assert receipt.status == "invalid_output"
     assert receipt.assessment is None
 
 
