@@ -76,3 +76,11 @@ jobs:
           path: m13-container-isolation-calibration.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Retain sanitized synthetic rollback evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: m13-hosted-synthetic-agent-rollback
+          path: m13-synthetic-agent-rollback.json
+          if-no-files-found: error
+          retention-days: 14

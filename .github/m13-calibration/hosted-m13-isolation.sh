@@ -228,3 +228,98 @@ jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg
     direct_fixture_network_denied:true,worker_published_ports:0,combined_pair_completed:true,
     identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,held_out_cases:0,paid_calls:0}' \
   > m13-container-isolation-calibration.json
+
+# Rehearse the agent image switch on the disposable control store. Keep the
+# rest of the fixture topology intact and use only its ordinary research path.
+rollback_revision=729d34d360d819b29a633389e0067e34b2dfe7ce
+rollback_image=ghcr.io/groktopus/groktocrawl-agent@sha256:b11582dddd588ad0428ce340dacb146640ddf020ba4b0648f9c72ecb31968c25
+docker pull "$rollback_image"
+test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$rollback_image")" = "$rollback_revision"
+
+cat > "$scratch/rollback.py" <<'PYCODE'
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+import httpx
+
+from scripts.run_m13_deep_pair import deep_request
+
+address, revision, phase = sys.argv[1:]
+proof = Path("/proof")
+previous = json.loads((proof / "launch/receipts/deep-m13-000000000001-01/control.json").read_bytes())
+expected = previous["terminal_response"]["data"]["result"]
+assert isinstance(expected, str) and expected.strip()
+
+with httpx.Client(
+    base_url=f"http://{address}:8080",
+    headers={"Authorization": "Bearer synthetic-api-fixture"},
+    timeout=2.0,
+    trust_env=False,
+) as api:
+    for attempt in range(100):
+        try:
+            response = api.get("/health").raise_for_status().json()
+            if response["runtime"]["revision"] == revision:
+                break
+        except (httpx.HTTPError, KeyError):
+            pass
+        if attempt == 99:
+            raise RuntimeError("ordinary app did not reach the pinned revision")
+        time.sleep(0.2)
+
+    def terminal(job_id):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            job = api.get(f"/v2/agent/{job_id}").raise_for_status().json()
+            if job["status"] == "completed":
+                return job["data"]["result"]
+            if job["status"] != "processing":
+                raise RuntimeError(f"ordinary fixture reached {job['status']}")
+            time.sleep(0.15)
+        raise TimeoutError("ordinary fixture did not complete")
+
+    assert terminal(previous["job_id"]) == expected
+    new_receipt = proof / "ordinary-upgrade.json"
+    if phase == "rollback":
+        upgraded = json.loads(new_receipt.read_bytes())
+        assert upgraded["result_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
+        assert terminal(upgraded["job_id"]) == expected
+    fresh = api.post(
+        "/v2/agent",
+        json=deep_request("Is the synthetic Aurora library release generally available?", 4),
+    ).raise_for_status().json()
+    assert fresh["success"] is True
+    result = terminal(fresh["id"])
+    assert result == expected and "## Claim checks" not in result
+    if phase == "upgrade":
+        new_receipt.write_text(json.dumps({
+            "job_id": fresh["id"], "result_sha256": hashlib.sha256(result.encode()).hexdigest(),
+        }))
+PYCODE
+
+docker rm -f m13-control >/dev/null
+docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
+  --security-opt no-new-privileges --env-file "$scratch/control.env" "$image" \
+  python -m uvicorn agent.app:app --host 0.0.0.0 --port 8080 >/dev/null
+docker run --rm --network host --user "$keeper" --cap-drop ALL \
+  --mount "type=bind,src=$scratch,dst=/proof" --entrypoint python "$image" \
+  /proof/rollback.py "$(ip m13-control)" "$CANDIDATE_REVISION" upgrade
+
+rollback_start="$(date +%s)"
+docker rm -f m13-control >/dev/null
+docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
+  --security-opt no-new-privileges --env-file "$scratch/control.env" "$rollback_image" >/dev/null
+docker run --rm --network host --user "$keeper" --cap-drop ALL \
+  --mount "type=bind,src=$scratch,dst=/proof,readonly" --entrypoint python "$image" \
+  /proof/rollback.py "$(ip m13-control)" "$rollback_revision" rollback
+elapsed_seconds=$(($(date +%s) - rollback_start))
+jq -n --arg candidate "$CANDIDATE_REVISION" --arg rollback "$rollback_revision" \
+  --arg image "$rollback_image" --argjson elapsed "$elapsed_seconds" '
+  {schema_version:"m13-synthetic-agent-rollback/1", candidate_revision:$candidate,
+   rollback_revision:$rollback, rollback_image:$image, elapsed_seconds:$elapsed,
+   same_disposable_valkey:true, old_and_new_reports_read_after_rollback:true,
+   new_standard_job_matches_baseline:true, paid_calls:0, held_out_cases:0}' \
+  > m13-synthetic-agent-rollback.json
