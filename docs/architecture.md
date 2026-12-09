@@ -95,6 +95,14 @@ contract](specs/pagewise-pdf-extraction.md) and [rollout runbook](runbooks/pagew
 These are target contracts until the implementation and production verification
 are recorded; the current synchronous parse route alone is not resumable.
 
+## Proposed output destinations
+
+[ADR-0085](adr/0085-add-opt-in-output-destination-adapters.md) proposes an opt-in
+dispatcher for published syntheses and extracted pages. Its diagram shows the
+handoff from scheduled research or direct collection to a LightRAG adapter.
+The [output destination specification](specs/output-destinations.spec.md)
+defines the proposed routing and delivery behavior.
+
 ## Scraping pipeline
 
 ```mermaid

@@ -29,6 +29,7 @@ from ..experimental.artifact_authority import (
 )
 from ..experimental.client_protocol import ProtocolEvent, ProtocolState, replay_after
 from ..experimental.consolidated_example import example_journey
+from ..experimental.consolidated_journey import JourneyResult
 from ..experimental.durable_research import (
     DurableConflictError,
     DurableResearchError,
@@ -53,6 +54,7 @@ from ..experimental.source_scope import (
 )
 from ..experimental.source_store import StorageConflictError
 from ..llm import _token_budget_params
+from ..outputs.service import capture_synthesis, routing_snapshot
 from ..session_scope import request_scope
 
 router = APIRouter()
@@ -109,6 +111,7 @@ class _RunRecord:
     notification: dict[str, Any] | None = None
     webhook_requested: bool = False
     execution_mode: str = "fixture"
+    output_routing: dict[str, Any] | None = None
     app: Any = None
 
 
@@ -558,6 +561,7 @@ def _restore_durable_record(durable: DurableRun) -> _RunRecord:
         error=terminal.get("error"),
         notification=durable.notification,
         webhook_requested=isinstance(payload.get("webhook"), str),
+        output_routing=payload.get("output_routing"),
     )
 
 
@@ -708,6 +712,17 @@ async def _renew_owner(record: _RunRecord, worker: asyncio.Task[Any]) -> None:
 
 
 async def _execute_run(record: _RunRecord) -> None:
+    output_service = getattr(getattr(record.app, "state", None), "output_service", None)
+    if output_service is not None and record.execution_mode == "live":
+        with output_service.bind(output_service.restore(record.output_routing)):
+            await _execute_bound_run(record)
+            if record.state == "completed" and record.journey is not None:
+                await _export_published_reports(record, record.journey)
+        return
+    await _execute_bound_run(record)
+
+
+async def _execute_bound_run(record: _RunRecord) -> None:
     renewal = None
     try:
         async with record.lock, _execution_lock(record):
@@ -981,6 +996,38 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
         _event(record, "done", "completed", result=record.result)
 
 
+async def _export_published_reports(record: _RunRecord, result: JourneyResult) -> None:
+    context = json.loads(result.knowledge_bytes)["context"]
+    snapshots = {item["snapshot_id"]: item for item in context["snapshots"]}
+    evidence = {
+        item["evidence_id"]: item["snapshot_id"] for item in context["evidence"]
+    }
+    async with asyncio.TaskGroup() as tasks:
+        for report in result.reports:
+            cited_snapshots = dict.fromkeys(
+                evidence[evidence_id]
+                for statement in report.artifact.statements
+                for evidence_id in statement.evidence_ids
+            )
+            tasks.create_task(
+                capture_synthesis(
+                    {
+                        "result": report.body.decode("utf-8"),
+                        "citations": [
+                            {
+                                "snapshot_id": snapshot_id,
+                                "url": snapshots[snapshot_id]["canonical_url"],
+                                "sha256": snapshots[snapshot_id]["content_digest"],
+                            }
+                            for snapshot_id in cited_snapshots
+                        ],
+                    },
+                    publication_id=report.artifact.artifact_id,
+                    run_id=record.run_id,
+                )
+            )
+
+
 def capability_document() -> dict[str, Any]:
     """Return the honest capability boundary for the current W6 slice."""
     runs_available = is_enabled("experimental_research_runs")
@@ -1163,6 +1210,7 @@ async def admit_research_run(
         admitted_input += json.dumps(
             [asdict(source) for source in selected_sources], sort_keys=True
         ).encode()
+    output_routing = routing_snapshot() if not fixture else None
     digest = hashlib.sha256(admitted_input).hexdigest()
     existing = _IDEMPOTENCY.get((scope, key)) if durable is None else None
     if durable is not None:
@@ -1194,6 +1242,8 @@ async def admit_research_run(
             "webhook": payload.webhook,
             "events": [accepted_event.model_dump(mode="json")],
         }
+        if output_routing is not None:
+            admitted_payload["output_routing"] = output_routing
         if payload.source_scope is not None:
             # The durable claim script round-trips the payload through Lua
             # cjson, which encodes an empty array as {}. Persist only populated

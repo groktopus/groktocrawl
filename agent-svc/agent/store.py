@@ -177,6 +177,11 @@ class JobStore:
 
     def create_job(self, kind: str = "agent", payload: dict | None = None) -> str:
         """Create a new job and return its ID."""
+        from .outputs.service import routing_snapshot
+
+        output_routing = routing_snapshot()
+        if output_routing is not None:
+            payload = {**(payload or {}), "output_routing": output_routing}
         job_id = str(uuid.uuid4())
         meta = {
             "id": job_id,

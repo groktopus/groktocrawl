@@ -92,6 +92,7 @@ Research-memory artifacts remain in Valkey; its vector index defaults to Qdrant 
 ## Documentation
 
 - [API guide](docs/guides/api.md) — authentication, jobs, SSE, webhooks, examples, and compatibility.
+- [Output destinations](docs/guides/output-destinations.md) — send scheduled reports and extracted pages to LightRAG.
 - [CLI guide](docs/guides/cli.md) — commands, global flags, and streaming/JSON output.
 - [Deployment and configuration](docs/guides/deployment.md) — services, profiles, configuration, security, and operations.
 - [Feature guides](docs/guides/features.md) — scraping, crawl, search, research, sessions, browser, monitors, parse, portal, and MCP.

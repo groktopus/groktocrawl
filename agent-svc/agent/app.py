@@ -198,6 +198,15 @@ def create_app() -> FastAPI:
 
     # ── App state ───────────────────────────────────────────────
     app.state.redis = conn
+    output_config = os.environ.get("GROKTOCRAWL_OUTPUTS_JSON", "")
+    app.state.output_service = None
+    if output_config:
+        from .outputs.service import OutputRoutingMiddleware, OutputService
+
+        output_service = OutputService(redis_url, output_config)
+        if output_service.destinations:
+            app.state.output_service = output_service
+            app.add_middleware(OutputRoutingMiddleware, service=output_service)
     app.state.job_store = store
     app.state.scraper_client = scraper_client
     app.state.searxng_client = searxng_client
@@ -399,6 +408,11 @@ def create_app() -> FastAPI:
         from .job_execution import recover_legacy_jobs
         from .routes.experimental_research import recover_research_runs
 
+        if app.state.output_service is not None:
+            app.state.task_tracker.create_background_task(
+                app.state.output_service.run(app.state.task_tracker.shutdown_event)
+            )
+
         if is_enabled("experimental_research_runs") and is_enabled(
             "experimental_research_durable"
         ):
@@ -432,6 +446,8 @@ def create_app() -> FastAPI:
         await app.state.task_tracker.shutdown(grace_period=5.0)
         await stop_research_runs(app)
         await stop_legacy_jobs(app)
+        if app.state.output_service is not None:
+            await app.state.output_service.redis.aclose()
         await app.state.research_memory.close()
         await app.state.scraper_client.close()
         await app.state.searxng_client.close()

@@ -183,7 +183,7 @@ def test_runtime_container_tests_use_hash_locked_fast_test_requirements(filename
     runtime = workflow["jobs"]["integration-tests"]
     steps = {step.get("name"): step.get("run", "") for step in runtime["steps"]}
     export_command = (
-        "uv export --locked --only-group fast-tests --no-dev --no-emit-project "
+        "uv export --locked --group fast-tests --no-dev --no-emit-project "
         "--no-emit-workspace --no-header --format requirements.txt "
         "--output-file runtime-test-requirements.txt"
     )

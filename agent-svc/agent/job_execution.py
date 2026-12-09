@@ -330,7 +330,15 @@ class JobExecutionCoordinator:
                         f"Queued job cannot be reconstructed safely ({type(exc).__name__}); submit it again explicitly.",
                     )
                     continue
-                self.submit(job_id, coro)
+                output_service = getattr(self.app.state, "output_service", None)
+                if output_service is None:
+                    self.submit(job_id, coro)
+                else:
+                    payload = record.get("payload") or {}
+                    with output_service.bind(
+                        output_service.restore(payload.get("output_routing"))
+                    ):
+                        self.submit(job_id, coro)
                 continue
             if execution.get("state") == "running":
                 expires = execution.get("lease_expires_at") or 0
