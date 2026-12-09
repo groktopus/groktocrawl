@@ -143,8 +143,42 @@ uv run --no-sync python scripts/run_m13_claim_shadow.py \
   --reuse-plan-from ordinary_followup
 ```
 
-Use the same prepared receipt for the matched arms. Alternate which arm
-creates the shared plan in the frozen work order. A preparation with no
+Use the same prepared receipt and planner result for the matched arms.
+Alternate their execution order across trials. A preparation with no
 eligible first-pass captures is retained as an unavailable trial. This
 command exercises the research loop directly. Separately qualify the combined
 job at the public create-and-poll boundary.
+
+## Materializing the isolated work order
+
+Use a private `m13-shadow-work-order/1` JSON document. Supply `purpose`
+(`calibration` or `decision`), `scope_id`, `policy_version`,
+`source_cutoff`, `isolation_receipt_digest`, `baseline_revision`,
+`candidate_revision`, `total_searches`, `total_credits`, `deadline_ms`,
+and the `followup` caps (`search_queries`, `fetch_attempts`, `scrape_credits`,
+`model_attempts`, `elapsed_ms`). Each `cases` item has an opaque
+`case_id` (`m13-` followed by twelve lowercase hex digits), a `question`,
+and `repetitions`. Decision allocations also require a
+`reference_freeze_digest` and at least 36 distinct cases. Keep reference
+judgments in separate custody. Verify the isolation and reference digests
+against the approved records before dispatching a decision allocation.
+
+```bash
+uv run --no-sync python scripts/prepare_m13_work_order.py \
+  --work-order approved-work-order.json --launch-dir private-launch
+shasum -a 256 private-launch/launch.json
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --step 1
+```
+
+The materializer makes no provider calls. Record the manifest digest in the
+approved run record and use it for each invocation. Run the listed steps in
+order. The fixed-packet arm produces the shared plan for both discovery arms,
+whose order alternates by trial. The command binds the candidate checkout and
+case bytes and stores all receipts under the private launch directory. Keep
+the original directory across interruptions so the dispatch records survive.
+The incumbent commit identifies the separate deep-job comparator. This launch
+collects the common first pass from the verified candidate checkout's ordinary
+path. Run and qualify the incumbent and candidate deep jobs separately at the
+create-and-poll boundary.

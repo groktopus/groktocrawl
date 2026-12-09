@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import logging
 import os
+import subprocess
 import sys
 from contextlib import AsyncExitStack
 from dataclasses import replace
@@ -34,6 +35,8 @@ from agent.research.claim_shadow_store import (
 from agent.research.claim_verifier import VerifierRoute
 from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
+
+from scripts.prepare_m13_work_order import read_launch_step
 
 _MAX_CASE_BYTES = 20 * 1024 * 1024
 
@@ -66,7 +69,33 @@ def _read_case(path: Path) -> bytes:
 
 
 async def _run(args: argparse.Namespace) -> str:
-    raw = _read_case(args.case)
+    if args.launch_dir is None:
+        raw = _read_case(args.case)
+    else:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        clean = subprocess.run(
+            ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=ROOT, check=False
+        )
+        if clean.returncode:
+            raise ValueError("approved launch requires an unchanged candidate checkout")
+        raw, step = read_launch_step(
+            args.launch_dir,
+            manifest_sha256=args.launch_sha256,
+            candidate_revision=revision,
+            trial_id=args.trial,
+            step_number=args.step,
+        )
+        args.receipt_dir = args.launch_dir / "receipts"
+        args.prepare_baseline = step.mode == "prepare_baseline"
+        args.prepared_arm = None if args.prepare_baseline else step.mode
+        args.reuse_plan_from = step.reuse_plan_from
+
     if args.prepare_baseline:
         allocation = BaselineAllocation.model_validate_json(raw)
         providers = BaselineProviders(
@@ -136,11 +165,16 @@ async def _run(args: argparse.Namespace) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--case", required=True, type=Path, help="Approved JSON trial input"
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("--case", type=Path, help="Approved JSON trial input")
+    inputs.add_argument(
+        "--launch-dir", type=Path, help="Private materialized trial directory"
     )
+    parser.add_argument("--launch-sha256")
+    parser.add_argument("--trial")
+    parser.add_argument("--step", type=int)
     parser.add_argument(
-        "--receipt-dir", required=True, type=Path, help="Owner-private trial directory"
+        "--receipt-dir", type=Path, help="Owner-private trial directory"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-baseline", action="store_true")
@@ -155,6 +189,18 @@ def main() -> int:
     args = parser.parse_args()
     if args.prepare_baseline and args.reuse_plan_from:
         parser.error("--reuse-plan-from applies only to a shadow arm")
+    launch_parameters = (args.launch_sha256, args.trial, args.step)
+    if args.launch_dir is not None:
+        if not all(value is not None for value in launch_parameters):
+            parser.error("--launch-dir requires --launch-sha256, --trial and --step")
+        if args.receipt_dir is not None:
+            parser.error("the approved launch owns its receipt directory")
+        if args.prepare_baseline or args.prepared_arm or args.reuse_plan_from:
+            parser.error("the approved launch selects the arm and shared plan")
+    elif any(value is not None for value in launch_parameters):
+        parser.error("launch selection requires --launch-dir")
+    elif args.receipt_dir is None:
+        parser.error("--case requires --receipt-dir")
 
     # These clients log ordinary URL and failure diagnostics. In this dedicated
     # process suppress raw transport diagnostics and emit only bounded status.
@@ -169,7 +215,7 @@ def main() -> int:
         logging.getLogger(name).disabled = True
     try:
         outcome = asyncio.run(_run(args))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.stderr.write(
             f"Shadow trial could not be recorded ({type(error).__name__}).\n"
         )

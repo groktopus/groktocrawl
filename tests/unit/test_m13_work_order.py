@@ -1,0 +1,229 @@
+import hashlib
+import json
+import logging
+import stat
+import subprocess
+import sys
+
+import pytest
+from agent.research.claim_baseline import BaselineAllocation, BaselinePreparation
+from pydantic import ValidationError
+
+from scripts import run_m13_claim_shadow
+from scripts.prepare_m13_work_order import materialize, read_launch_step
+
+
+@pytest.fixture
+def order():
+    return {
+        "schema_version": "m13-shadow-work-order/1",
+        "purpose": "calibration",
+        "scope_id": "fixture",
+        "policy_version": "fixture-v1",
+        "baseline_revision": "a" * 40,
+        "candidate_revision": "b" * 40,
+        "source_cutoff": "2026-11-01T00:00:00Z",
+        "isolation_receipt_digest": "c" * 64,
+        "total_searches": 4,
+        "total_credits": 3,
+        "deadline_ms": 4000,
+        "followup": {
+            "search_queries": 2,
+            "fetch_attempts": 2,
+            "scrape_credits": 2,
+            "model_attempts": 2,
+            "elapsed_ms": 2000,
+        },
+        "cases": [
+            {
+                "case_id": "m13-000000000001",
+                "question": "What changed?",
+                "repetitions": 2,
+            },
+            {"case_id": "m13-000000000002", "question": "When?", "repetitions": 1},
+        ],
+    }
+
+
+def encoded(order):
+    return json.dumps(order).encode()
+
+
+def test_materializes_reproducible_private_prompt_only_trials(order, tmp_path):
+    raw = encoded(order)
+    directory = tmp_path / "run"
+    manifest = materialize(raw, directory)
+    matching = tmp_path / "matching"
+    assert materialize(raw, matching) == manifest
+    assert manifest["work_order_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert (directory / "launch.json").read_bytes() == (
+        matching / "launch.json"
+    ).read_bytes()
+    assert len({trial["research_id"] for trial in manifest["trials"]}) == 3
+    expected_orders = [
+        ["ordinary_followup", "targeted_followup"],
+        ["targeted_followup", "ordinary_followup"],
+        ["ordinary_followup", "targeted_followup"],
+    ]
+    for trial, discovery in zip(manifest["trials"], expected_orders, strict=True):
+        allocation_path = directory / trial["allocation_path"]
+        data = allocation_path.read_bytes()
+        assert trial["allocation_sha256"] == hashlib.sha256(data).hexdigest()
+        assert stat.S_IMODE(allocation_path.stat().st_mode) == 0o600
+        allocation = BaselineAllocation.model_validate_json(data)
+        assert allocation.research_id == trial["research_id"]
+        assert [cmd["mode"] for cmd in trial["commands"]] == [
+            "prepare_baseline",
+            "fixed_packet",
+            *discovery,
+        ]
+        assert [cmd.get("reuse_plan_from") for cmd in trial["commands"]] == [
+            None,
+            None,
+            "fixed_packet",
+            "fixed_packet",
+        ]
+    assert stat.S_IMODE((directory / "receipts").stat().st_mode) == 0o700
+    with pytest.raises(FileExistsError):
+        materialize(raw, directory)
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        ({"purpose": "decision"}, "frozen reference digest"),
+        ({"purpose": "draft"}, "calibration"),
+        ({"total_searches": 1}, "follow-up allowance"),
+        ({"source_cutoff": "2026-11-01T00:00:00"}, "timezone"),
+    ],
+)
+def test_refuses_invalid_order_before_creating_custody(
+    order, tmp_path, changes, message
+):
+    directory = tmp_path / "run"
+    with pytest.raises(ValidationError, match=message):
+        materialize(encoded(order | changes), directory)
+    assert not directory.exists()
+
+
+def test_refuses_reference_labels_and_repeated_case_ids(order, tmp_path):
+    case = order["cases"][0]
+    order["cases"] = [case | {"expected_verdict": "contradicted"}]
+    with pytest.raises(ValidationError, match="expected_verdict"):
+        materialize(encoded(order), tmp_path / "labeled")
+    order["cases"] = [case, case]
+    with pytest.raises(ValidationError, match="case identities must be unique"):
+        materialize(encoded(order), tmp_path / "duplicate")
+
+
+def test_reader_binds_manifest_revision_and_allocation_bytes(order, tmp_path):
+    directory = tmp_path / "run"
+    materialize(encoded(order), directory)
+    manifest_digest = hashlib.sha256(
+        (directory / "launch.json").read_bytes()
+    ).hexdigest()
+    accepted = {
+        "manifest_sha256": manifest_digest,
+        "candidate_revision": order["candidate_revision"],
+        "trial_id": "m13-000000000001-02",
+        "step_number": 3,
+    }
+    data, step = read_launch_step(directory, **accepted)
+    assert step.mode == "targeted_followup"
+    assert step.reuse_plan_from == "fixed_packet"
+    assert BaselineAllocation.model_validate_json(data).objective == "What changed?"
+    for change, message in [
+        ({"manifest_sha256": "a" * 64}, "approved bytes"),
+        ({"candidate_revision": "c" * 40}, "approved candidate revision"),
+        ({"trial_id": "../prompt"}, "unknown trial identity"),
+        ({"trial_id": "m13-000000000003-01"}, "missing or duplicated"),
+        ({"step_number": 0}, "range 1..4"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            read_launch_step(directory, **(accepted | change))
+    (directory / "cases" / "m13-000000000001-02.json").write_bytes(data + b" ")
+    with pytest.raises(ValueError, match="allocation differs"):
+        read_launch_step(directory, **accepted)
+
+
+def test_cli_checks_candidate_and_reserves_one_private_dispatch(
+    order, tmp_path, monkeypatch, capsys
+):
+    for name in (
+        "httpx",
+        "httpcore",
+        "agent.llm",
+        "agent.research.discovery",
+        "agent.scraper_client",
+        "agent.searxng_client",
+    ):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "disabled", logger.disabled)
+    checkout = tmp_path / "candidate"
+    checkout.mkdir()
+
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=checkout, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init")
+    tracked = checkout / "tracked"
+    tracked.write_text("candidate")
+    git("add", "tracked")
+    git(
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "commit",
+        "-m",
+        "fixture",
+    )
+    order["candidate_revision"] = git("rev-parse", "HEAD")
+    directory = tmp_path / "run"
+    materialize(encoded(order), directory)
+    manifest_digest = hashlib.sha256(
+        (directory / "launch.json").read_bytes()
+    ).hexdigest()
+    monkeypatch.setattr(run_m13_claim_shadow, "ROOT", checkout)
+    for name in ("BASELINE_URL", "SEARCH_URL", "SCRAPER_URL"):
+        monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", "http://fixture.invalid")
+    monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_MODEL", "fixture")
+    expected_argv = [
+        "run_m13_claim_shadow.py",
+        "--launch-dir",
+        str(directory),
+        "--launch-sha256",
+        manifest_digest,
+        "--trial",
+        "m13-000000000001-01",
+        "--step",
+        "1",
+    ]
+    monkeypatch.setattr(sys, "argv", expected_argv)
+    observed = []
+
+    async def baseline(allocation, providers):
+        observed.append((allocation.objective, providers.llm_model))
+        return BaselinePreparation(
+            allocation=allocation, outcome="unavailable", elapsed_ms=1
+        )
+
+    monkeypatch.setattr(run_m13_claim_shadow, "prepare_shadow_baseline", baseline)
+    tracked.write_text("unexpected candidate change")
+    assert run_m13_claim_shadow.main() == 2
+    assert not observed
+    git("restore", "tracked")
+    assert run_m13_claim_shadow.main() == 0
+    assert "unavailable" in capsys.readouterr().out
+    assert run_m13_claim_shadow.main() == 2
+    assert observed == [("What changed?", "fixture")]
+    assert len(list((directory / "receipts").iterdir())) == 2
+    monkeypatch.setattr(sys, "argv", [*expected_argv, "--receipt-dir", str(tmp_path)])
+    with pytest.raises(SystemExit, match="2"):
+        run_m13_claim_shadow.main()
