@@ -104,6 +104,41 @@ async def exercise():
 asyncio.run(exercise())
 """
 
+SEARCH_ADMISSION = """
+import asyncio
+import json
+import os
+import sys
+
+import httpx
+from slopsearx.config import load_config
+
+expected = json.load(sys.stdin)
+settings = load_config()
+engine = settings.engines["brave"]
+if (settings.default_engines != ["brave"] or not engine.enabled
+        or engine.base_url != expected["url"]
+        or engine.api_key != os.environ["ENGINE_BRAVE_API_KEY"]):
+    raise SystemExit("PINNED_SEARCH_CONFIG_MISMATCH")
+
+async def inspect():
+    try:
+        async with httpx.AsyncClient(timeout=8, trust_env=False) as client:
+            reply = await client.get(
+                engine.base_url,
+                headers={"X-Subscription-Token": os.environ["ENGINE_BRAVE_API_KEY"]},
+            )
+    except httpx.TimeoutException:
+        raise SystemExit("PINNED_SEARCH_TO_METER_TIMEOUT")
+    except httpx.HTTPError:
+        raise SystemExit("PINNED_SEARCH_TO_METER_HTTP_ERROR")
+    if reply.status_code != 400:
+        raise SystemExit("PINNED_SEARCH_TO_METER_ADMISSION_ERROR")
+
+asyncio.run(inspect())
+"""
+
+
 
 def summarize(image, module, volume, *, flags=()):
     answer = docker(
@@ -169,7 +204,7 @@ def run():
                 brave_volume,
             )
             worker = arm.acquisition(config)
-            targets = (arm.name("brave-meter"), "19102", arm.name("search"), "8080",
+            targets = (arm.name("store"), "6379", arm.name("brave-meter"), "19102", arm.name("search"), "8080",
                        arm.name("scraper"), "8001")
             if model_probe:
                 targets += (arm.name("model-meter"), "19101")
@@ -178,6 +213,13 @@ def run():
                 "--entrypoint", "python", image, "-c", READY, *targets,
             )
             try:
+                docker(
+                    "exec", "-i", arm.name("search"), "python", "-c", SEARCH_ADMISSION,
+                    stdin=json.dumps({"url": arm.brave_meter_url}).encode(),
+                    fixture_errors=("PINNED_SEARCH_CONFIG_MISMATCH", "PINNED_SEARCH_TO_METER_TIMEOUT",
+                                    "PINNED_SEARCH_TO_METER_HTTP_ERROR",
+                                    "PINNED_SEARCH_TO_METER_ADMISSION_ERROR"),
+                )
                 docker(
                     "run", "--rm", "-i", "--network", arm.private, *RESTRICTIONS,
                     "--env", "NO_PROXY=*", "--entrypoint", "python", image, "-c", PROBE,

@@ -83,7 +83,7 @@ def open_arm(stack, options, leaf, terminal):
     })
     wait_services(
         options["candidate"], arm.private,
-        {arm.name("model-meter"): 19101, arm.name("brave-meter"): 19102,
+        {arm.name("store"): 6379, arm.name("model-meter"): 19101, arm.name("brave-meter"): 19102,
          arm.name("search"): 8080, arm.name("scraper"): 8001},
     )
     return arm, settings

@@ -94,7 +94,7 @@ class Window:
         docker("exec", keeper, "chmod", "0700", "/proof")
         return volume, keeper
 
-    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None, hosts=()):
+    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None, hosts=(), user=None):
         name = self.reserve_container(leaf)
         # The worker receives only disposable service tokens and internal URLs.
         env_file = self.scratch / f"{name}.env"
@@ -105,10 +105,11 @@ class Window:
                 handle.write(f"{key}={value}\n")
         mount_args = tuple(part for mount in mounts for part in ("--mount", mount))
         host_args = tuple(part for host in hosts for part in ("--add-host", host))
+        user_args = ("--user", user) if user else ()
         try:
             docker(
                 "create", "--name", name, "--network", self.private,
-                *RESTRICTIONS, "--env-file", str(env_file), *mount_args, *host_args,
+                *RESTRICTIONS, "--env-file", str(env_file), *mount_args, *host_args, *user_args,
                 image, *args,
             )
         finally:
@@ -163,7 +164,8 @@ class Window:
         (local_cfg / "config.yaml").chmod(0o644)
         self.create_worker(
             "store", STORE, {"NO_PROXY": "*"},
-            args=("valkey-server", "--save", "", "--appendonly", "no"),
+            args=("valkey-server", "--save", "", "--appendonly", "no", "--dir", "/tmp"),
+            user="999:1000",
         )
         self.create_worker(
             "search", SEARCH,
