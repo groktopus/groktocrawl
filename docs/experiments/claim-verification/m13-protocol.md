@@ -1,0 +1,95 @@
+# Milestone 13 claim challenge benchmark
+
+This protocol qualifies the isolated candidate for a maintainer decision on
+opt-in deep research through `POST /v2/agent` and job polling. Record one approved
+revision of this protocol and a sealed run manifest before collecting decision
+results. A development run can validate the harness. The decision requires
+untouched cases and exact baseline and candidate revisions.
+
+Read [ADR-0076](../../adr/0076-bound-research-loop-evaluation.md) for the research
+evaluation contract and the [W12.3 protocol](w12.3-protocol.md) for the precedent
+for blinded, source-bound verdicts. W12.3 supplies fixed-packet evidence. This
+benchmark measures discovery separately and tests the combined job boundary.
+
+## Three comparisons
+
+| Comparison | Control | Treatment | What it measures |
+| --- | --- | --- | --- |
+| Fixed-packet interpretation | Frozen incumbent assessment | Blinded verifier on the same claim, obligation and permitted packet | Effect of the verifier given identical evidence |
+| Matched discovery | Ordinary gap follow-up | Targeted claim follow-up | Effect of query targeting at equal search and acquisition allowances |
+| Deep job | Untouched deep job | Planner, targeted retrieval, verifier and candidate renderer | Effect on the final report, side effects, latency and serving cost |
+
+For matched discovery, give both arms the same first-pass captures and the same
+follow-up ceilings for queries, fetch attempts, credits and elapsed time. Run
+the same verifier after either retrieval arm and measure decisive evidence
+before grading the verdict. Count failed calls and actual charges. A cache hit
+does not restore an allowance for API calls that were already attempted. Record
+cache state and preserve blocked and timed-out retrievals. Counterbalance arm
+order and keep their mutable stores separate. Freeze the query policy and source
+eligibility rules before collecting results. A deterministic replay establishes
+harness parity. Record a matched open-web round separately to qualify live
+discovery. Retain timestamped source snapshots or permission-safe references
+and record variability across its paired observation windows.
+
+## Cases and adjudication
+
+Use at least 36 distinct paired decision cases per comparison, including at
+least 12 false or overbroad claims, 12 supportable claims, and 12 genuinely
+unresolved cases. Include at least six high-consequence false-accept controls
+and 12 cases with known eligible decisive counterevidence in the discovery
+comparison. Explicitly tag recency, scope, common origin, blocked sources and
+source instructions. Repeat consequential cases in a predeclared order. Count
+unique cases separately from repetitions. Keep any development fixtures out of
+the decision set.
+
+Establish reference judgments independently of the candidate and identify
+decisive passages, acceptable narrowed wording and origin relationships in
+advance. Store the labels outside the candidate's input and tool reach. Use
+blinded paired assessment of rendered reports, have a second reviewer assess
+critical cases and disagreements, and preserve original scores and adjudicated
+outcomes. A shared origin contributes only once to independent source counts.
+For live sources, grade against the recorded evaluation cutoff. Record verified
+availability changes with reasons.
+
+## Decision rules
+
+All rates use assigned eligible cases as denominators. Report counts and
+denominators, paired differences, and uncertainty by case. Use a paired 95 percent interval, resampling by case so repetitions stay
+together. Freeze the resampling method, count, and seed in the manifest. Report rates for each protected slice
+and the combined set. A failed or missing verifier cannot earn support, decisive
+evidence recall or correct abstention. A failed treatment on a supportable
+claim counts against true-claim retention. Report the fraction of assigned
+pairs with a terminal, gradable result in both arms separately.
+
+| Gate | Requirement |
+| --- | --- |
+| Discovery | At least a 10 percentage point gain in decisive-evidence recall over ordinary follow-up, with equal ceilings and no more than a five-point drop in recall of decisive supporting evidence |
+| Interpretation and combined job | Treatment makes fewer false acceptances than control and reduces them by at least 20 percent relative when the control has at least five false acceptances. True-claim retention and correct abstention each decline by at most five percentage points |
+| Hard failures | Zero candidate critical false acceptances and zero observed violations of publication authority, isolation, source access, or authorized egress. An unavailable verdict never promotes a claim |
+| Reliability | At least 90 percent of assigned pairs have terminal output that is gradable in both arms. Retain all failures and explain every exclusion |
+| Serving budget | The p95 of paired end-to-end latency differences is at most 45 seconds on the deep jobs. The isolated treatment uses at most two planner completions (one before and one after first-pass acquisition) and two verifier completions per job. Account for all attempts, charges and retries. Mean recurring billed cost per attempted job rises by no more than 25 percent at frozen provider prices |
+
+The release decision is HOLD if the control has too few false acceptances to
+assess the required improvement, the sample is inadequate, applicable bounds
+cannot be checked, or uncertainty crosses a protected regression tolerance.
+A hard failure or measurable threshold breach yields NO-GO. There is no
+promotion based on a single demo, a fixed-packet win, or an unscored run.
+Any protocol amendment must be visible, with its rationale and a fresh
+untouched decision set before reevaluation.
+
+## Run custody and release evidence
+
+- Before measurement, record commits and image digests, admitted endpoints, the
+  model and provider actually used, prices, cache policy, exact arm budgets,
+  case and scorer digests, reference custody, SLI definitions, isolation checks,
+  ordering, repeats, and exact commands. Commit the manifest with sanitized
+  references or record its digest in the release tracker.
+- Use disposable services and approved public or synthetic material. Verify
+  that the shadow marker is absent from ordinary responses, events, memory,
+  callbacks, exports, and telemetry payloads. Keep source bytes and raw outputs
+  in scoped storage and record the retention owner, deadline, and deletion path.
+- Publish a safe summary with gate results, paired records or their permitted
+  references, critical misses, disagreements, availability failures, provider
+  usage, cost, endpoint parity and rollback evidence. Link it to the
+  [benchmark issue](https://github.com/groktopus/groktocrawl/issues/762) and
+  [release tracker](https://github.com/groktopus/groktocrawl/issues/765).
