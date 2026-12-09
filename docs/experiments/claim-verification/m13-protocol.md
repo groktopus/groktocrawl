@@ -232,3 +232,30 @@ An unassessed candidate job fails without publishing a checked answer. The
 private `combined-<trial>` directory retains the challenge packet, assessment
 and provider-call receipts. Keep it across interruptions. Start the untouched
 incumbent separately and use the paired collector to run the assigned order.
+
+### Recording model costs for the two HTTP arms
+
+Use one fresh owner-private meter ledger per attempted arm. Configure the
+meter process with `GROKTOCRAWL_M13_PROVIDER_URL`,
+`GROKTOCRAWL_M13_PROVIDER_KEY`, and a distinct disposable
+`GROKTOCRAWL_M13_METER_KEY`. Give the benchmark worker the disposable key and
+the meter's loopback base URL ending in `/v1`. Apply the same route and
+network path to each arm. Freeze the admitted model names and call ceiling
+with the trial allocation.
+
+```bash
+mkdir -m 700 private-ledger
+uv run --no-sync python -m scripts.run_m13_provider_meter serve \
+  --ledger private-ledger --port 19101 --model "$ADMITTED_MODEL" \
+  --max-calls "$APPROVED_CALLS"
+
+uv run --no-sync python -m scripts.run_m13_provider_meter summarize \
+  --ledger private-ledger
+```
+
+The ledger binds dispatch attempts to gateway call IDs, reported costs and
+token totals. It stores no request or response bodies. A missing or duplicate
+charge receipt leaves the model cost unknown. Reconcile the reported model
+charges with the frozen provider configuration and include any separately
+charged search or acquisition in the paired serving-cost evidence. Retain
+incomplete attempts and their receipts for the dossier.
