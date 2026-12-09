@@ -3,6 +3,7 @@ import json
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from agent.experimental.knowledge import text_digest
 from agent.experimental.source_scope import SourceScope
@@ -20,6 +21,7 @@ from agent.research.claim_verifier import VerifierRoute
 from agent.searxng_client import SearchHealth
 
 from scripts.m13_fixed_control import run_fixed_control
+from scripts.run_m13_claim_shadow import open_shadow_adapters
 
 PREVIEW_NOTE = "Version 2 remains in preview and is limited to selected tenants."
 BASELINE = "The vendor's announcement says Version 2 is available."
@@ -149,6 +151,43 @@ async def test_paired_shadow_arms_share_input_and_detect_a_targeted_contradictio
     assert ordinary.assessments[0].finding.disposition == "unresolved"
     adapters.planner.generate_with_provenance.assert_awaited_once()
     assert job.baseline_captures[0].discovered_urls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("exception", "expected"),
+    [
+        (httpx.ReadTimeout, "Scraper request timed out"),
+        (httpx.ConnectError, "Scraper request failed"),
+    ],
+)
+async def test_shadow_fetch_failure_omits_source_details(
+    exception, expected, monkeypatch, caplog
+):
+    for name, value in {
+        "VERIFIER_ROUTE": "fixture",
+        "VERIFIER_RESOLVED_MODEL": "fixture-review",
+        "VERIFIER_URL": "http://verifier.test/v1",
+        "VERIFIER_MODEL": "fixture-review",
+        "PLANNER_URL": "http://planner.test/v1",
+        "PLANNER_MODEL": "fixture-planner",
+        "SEARCH_URL": "http://search.test",
+        "SCRAPER_URL": "http://scraper.test",
+    }.items():
+        monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", value)
+    shadow_url = "https://fixture.test/shadow-only-marker"
+
+    async def post(_client, _url, *, json):
+        assert json == {"url": shadow_url, "lightweight_only": True}
+        raise exception(f"Fixture transport failed while fetching {shadow_url}")
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    async with open_shadow_adapters() as scoped_adapters:
+        result = await scoped_adapters.fetch(shadow_url)
+
+    assert result == {"success": False, "error": expected}
+    assert "Isolated scraper request" in caplog.text
+    assert shadow_url not in caplog.text
 
 
 @pytest.mark.asyncio

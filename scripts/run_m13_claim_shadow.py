@@ -96,7 +96,9 @@ async def open_shadow_adapters():
             )
 
         async def fetch(url: str):
-            return await scraper_client.scrape(url, lightweight_only=True)
+            return await scraper_client.scrape(
+                url, lightweight_only=True, include_error_details=False
+            )
 
         yield ShadowAdapters(planner, verifier, route, search, fetch)
 
