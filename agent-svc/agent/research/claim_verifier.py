@@ -11,7 +11,7 @@ from ..exceptions import RetryableRateLimitError
 from ..experimental.canonical import admit_canonical_json
 from ..experimental.knowledge import Digest, Identity, Text
 from ..experimental.knowledge_context import Count, StrictRecord
-from ..llm import LLMClient, ProviderOutputError
+from ..llm import LLMClient, LLMCompletion, ProviderOutputError
 from .claim_challenge import ChallengePacket
 
 _SCHEMA = "claim-challenge-verdict/1"
@@ -73,6 +73,8 @@ class VerifierAttempt(StrictRecord):
     route: Identity
     requested_model: Identity
     resolved_model: Identity | None
+    input_tokens: Count | None = None
+    output_tokens: Count | None = None
     elapsed_ms: Count
     status: VerifierStatus
     assessment: BlindedVerdict | None = None
@@ -99,14 +101,16 @@ async def verify_challenge(
 
     def receipt(
         status: VerifierStatus,
-        resolved_model: str | None = None,
+        completion: LLMCompletion | None = None,
         assessment: BlindedVerdict | None = None,
     ) -> VerifierAttempt:
         return VerifierAttempt(
             input_digest=input_digest,
             route=route.name,
             requested_model=llm.model,
-            resolved_model=resolved_model,
+            resolved_model=completion.resolved_model if completion else None,
+            input_tokens=completion.input_tokens if completion else None,
+            output_tokens=completion.output_tokens if completion else None,
             elapsed_ms=int((time.monotonic() - started) * 1_000),
             status=status,
             assessment=assessment,
@@ -154,7 +158,7 @@ async def verify_challenge(
         return receipt("provider_failure")
 
     if completion.resolved_model != route.expected_model:
-        return receipt("not_independent", completion.resolved_model)
+        return receipt("not_independent", completion)
 
     try:
         document = admit_canonical_json(
@@ -163,5 +167,5 @@ async def verify_challenge(
         verdict = BlindedVerdict.model_validate_json(document.data)
         verdict.validate_spans({p.passage_id for _, p in passages})
     except ValueError:
-        return receipt("invalid_output", completion.resolved_model)
-    return receipt("assessed", completion.resolved_model, verdict)
+        return receipt("invalid_output", completion)
+    return receipt("assessed", completion, verdict)

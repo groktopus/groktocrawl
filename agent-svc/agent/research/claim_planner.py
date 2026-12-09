@@ -9,7 +9,7 @@ from pydantic import Field
 from ..exceptions import RetryableRateLimitError
 from ..experimental.canonical import admit_canonical_json
 from ..experimental.knowledge import Digest, Identity, text_digest
-from ..experimental.knowledge_context import StrictRecord
+from ..experimental.knowledge_context import Count, StrictRecord
 from ..llm import LLMClient, ProviderOutputError
 from .claim_challenge import ChallengeBudget, ClaimProposal
 
@@ -44,6 +44,8 @@ class ClaimPlanResult(StrictRecord):
     ]
     proposals: tuple[ClaimProposal, ...] = ()
     resolved_model: Identity | None = None
+    input_tokens: Count | None = None
+    output_tokens: Count | None = None
     input_digest: Digest | None = None
 
 
@@ -107,10 +109,17 @@ async def propose_challenges(
         )
         reply = _PlannerReply.model_validate_json(document.data)
     except ValueError:
-        return ClaimPlanResult(status="invalid_output")
+        return ClaimPlanResult(
+            status="invalid_output",
+            resolved_model=completion.resolved_model,
+            input_tokens=completion.input_tokens,
+            output_tokens=completion.output_tokens,
+        )
     return ClaimPlanResult(
         status="proposed" if reply.proposals else "no_consequential_claim",
         proposals=reply.proposals,
         resolved_model=completion.resolved_model,
+        input_tokens=completion.input_tokens,
+        output_tokens=completion.output_tokens,
         input_digest=claim_plan_input_digest(query, first_pass_evidence),
     )

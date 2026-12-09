@@ -185,6 +185,8 @@ class LLMCompletion:
 
     content: str
     resolved_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class LLMClient:
@@ -639,7 +641,15 @@ class LLMClient:
                 if isinstance(model, str) and model.strip() and len(model) <= 200
                 else None
             )
-            return LLMCompletion(content, resolved_model)
+            diagnostics = _safe_provider_diagnostics(
+                finish_reason=None, refusal_present=False, usage=result.get("usage")
+            )
+            return LLMCompletion(
+                content,
+                resolved_model,
+                diagnostics.get("prompt_tokens"),
+                diagnostics.get("completion_tokens"),
+            )
 
         except JobCancelledError:
             raise

@@ -72,6 +72,7 @@ class ShadowRun:
     followup: FollowupResult | None = None
     assessments: list[ShadowAssessment] = field(default_factory=list)
     model_attempts_reserved: int = 0
+    elapsed_ms: int = 0
     used_shared_plan: bool = False
 
 
@@ -232,4 +233,6 @@ async def run_shadow_challenge(
                 )
     except TimeoutError:
         result.outcome = "deadline"
+    finally:
+        result.elapsed_ms = int((time.monotonic() - started) * 1_000)
     return result
