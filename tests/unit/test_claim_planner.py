@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from agent.exceptions import RetryableRateLimitError
-from agent.llm import LLMClient, ProviderOutputError
+from agent.llm import LLMClient, LLMCompletion, ProviderOutputError
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_planner import propose_challenges
 
@@ -35,16 +35,21 @@ PROPOSAL = {
 )
 async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
     llm = AsyncMock(spec=LLMClient)
-    llm.generate.return_value = json.dumps(
-        {"schema_version": "claim-challenge-proposals/1", "proposals": [PROPOSAL]}
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {"schema_version": "claim-challenge-proposals/1", "proposals": [PROPOSAL]}
+        ),
+        resolved_model="fixture-model",
     )
     result = await propose_challenges(
         llm, query="Did the feature ship?", first_pass_evidence=evidence, budget=BUDGET
     )
     assert result.status == "proposed"
+    assert result.resolved_model == "fixture-model"
+    assert result.input_digest is not None
     assert result.proposals[0].claim == PROPOSAL["claim"]
-    llm.generate.assert_awaited_once()
-    args = llm.generate.call_args.kwargs
+    llm.generate_with_provenance.assert_awaited_once()
+    args = llm.generate_with_provenance.call_args.kwargs
     assert evidence == json.loads(args["user_prompt"])["evidence"]
     assert set(args["schema"]["properties"]) == {"schema_version", "proposals"}
     assert "untrusted" in args["system_prompt"]
@@ -76,7 +81,9 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
 )
 async def test_empty_or_invalid_proposals_are_explicit(raw, status):
     llm = AsyncMock(spec=LLMClient)
-    llm.generate.return_value = raw
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        raw, resolved_model="fixture-model"
+    )
     result = await propose_challenges(
         llm, query="Query", first_pass_evidence="", budget=BUDGET
     )
@@ -96,7 +103,7 @@ async def test_exhausted_or_oversize_request_calls_no_provider():
         llm, query="Query", first_pass_evidence="x" * 24_000, budget=BUDGET
     )
     assert oversized.status == "input_too_large"
-    llm.generate.assert_not_awaited()
+    llm.generate_with_provenance.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -105,12 +112,12 @@ async def test_exhausted_or_oversize_request_calls_no_provider():
 )
 async def test_provider_failure_does_not_retry(error):
     llm = AsyncMock(spec=LLMClient)
-    llm.generate.side_effect = error
+    llm.generate_with_provenance.side_effect = error
     result = await propose_challenges(
         llm, query="Query", first_pass_evidence="", budget=BUDGET
     )
     assert result.status == "provider_failure"
-    llm.generate.assert_awaited_once()
+    llm.generate_with_provenance.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -119,7 +126,7 @@ async def test_planner_deadline_is_bounded():
         await asyncio.Future()
 
     llm = AsyncMock(spec=LLMClient)
-    llm.generate.side_effect = slow
+    llm.generate_with_provenance.side_effect = slow
     result = await propose_challenges(
         llm,
         query="Query",
@@ -127,7 +134,7 @@ async def test_planner_deadline_is_bounded():
         budget=BUDGET.model_copy(update={"elapsed_ms": 1}),
     )
     assert result.status == "deadline"
-    llm.generate.assert_awaited_once()
+    llm.generate_with_provenance.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -139,7 +146,7 @@ async def test_external_cancellation_propagates():
         await asyncio.Future()
 
     llm = AsyncMock(spec=LLMClient)
-    llm.generate.side_effect = wait_for_cancel
+    llm.generate_with_provenance.side_effect = wait_for_cancel
     plan = asyncio.create_task(
         propose_challenges(llm, query="Query", first_pass_evidence="", budget=BUDGET)
     )

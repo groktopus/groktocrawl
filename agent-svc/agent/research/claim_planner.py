@@ -8,6 +8,7 @@ from pydantic import Field
 
 from ..exceptions import RetryableRateLimitError
 from ..experimental.canonical import admit_canonical_json
+from ..experimental.knowledge import Digest, Identity, text_digest
 from ..experimental.knowledge_context import StrictRecord
 from ..llm import LLMClient, ProviderOutputError
 from .claim_challenge import ChallengeBudget, ClaimProposal
@@ -42,6 +43,19 @@ class ClaimPlanResult(StrictRecord):
         "invalid_output",
     ]
     proposals: tuple[ClaimProposal, ...] = ()
+    resolved_model: Identity | None = None
+    input_digest: Digest | None = None
+
+
+def claim_plan_input_digest(query: str, first_pass_evidence: str) -> str:
+    # Identify the exact user input that a shared claim plan was prepared from.
+    return text_digest(
+        _PLAN_SCHEMA
+        + "\0"
+        + json.dumps(
+            (query, first_pass_evidence), ensure_ascii=False, separators=(",", ":")
+        )
+    )
 
 
 async def propose_challenges(
@@ -76,7 +90,7 @@ async def propose_challenges(
     )
     try:
         async with asyncio.timeout(budget.elapsed_ms / 1_000):
-            raw = await llm.generate(
+            completion = await llm.generate_with_provenance(
                 system_prompt=_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
                 schema=_PlannerReply.model_json_schema(),
@@ -89,11 +103,14 @@ async def propose_challenges(
 
     try:
         document = admit_canonical_json(
-            raw.encode("utf-8"), schema_version=_PLAN_SCHEMA
+            completion.content.encode("utf-8"), schema_version=_PLAN_SCHEMA
         )
         reply = _PlannerReply.model_validate_json(document.data)
     except ValueError:
         return ClaimPlanResult(status="invalid_output")
-    if not reply.proposals:
-        return ClaimPlanResult(status="no_consequential_claim")
-    return ClaimPlanResult(status="proposed", proposals=reply.proposals)
+    return ClaimPlanResult(
+        status="proposed" if reply.proposals else "no_consequential_claim",
+        proposals=reply.proposals,
+        resolved_model=completion.resolved_model,
+        input_digest=claim_plan_input_digest(query, first_pass_evidence),
+    )
