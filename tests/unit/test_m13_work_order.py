@@ -57,6 +57,13 @@ def test_materializes_reproducible_private_prompt_only_trials(order, tmp_path):
     manifest = materialize(raw, directory)
     matching = tmp_path / "matching"
     assert materialize(raw, matching) == manifest
+    assert [
+        trial["commands"][1]["fixed_control_first"] for trial in manifest["trials"]
+    ] == [
+        True,
+        False,
+        True,
+    ]
     assert manifest["work_order_sha256"] == hashlib.sha256(raw).hexdigest()
     assert (directory / "launch.json").read_bytes() == (
         matching / "launch.json"

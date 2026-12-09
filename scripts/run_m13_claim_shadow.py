@@ -23,7 +23,12 @@ from agent.research.claim_baseline import (
     BaselineProviders,
     prepare_shadow_baseline,
 )
-from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
+from agent.research.claim_shadow import (
+    ShadowAdapters,
+    ShadowJob,
+    assess_prepared_fixed_packets,
+    run_shadow_challenge,
+)
 from agent.research.claim_shadow_store import (
     read_baseline_preparation,
     read_shadow_receipt,
@@ -97,6 +102,7 @@ async def open_shadow_adapters():
 
 
 async def _run(args: argparse.Namespace) -> str:
+    fixed_control_first = None
     if args.launch_dir is None:
         raw = _read_case(args.case)
     else:
@@ -112,20 +118,31 @@ async def _run(args: argparse.Namespace) -> str:
         args.prepare_baseline = step.mode == "prepare_baseline"
         args.prepared_arm = None if args.prepare_baseline else step.mode
         args.reuse_plan_from = step.reuse_plan_from
+        fixed_control_first = step.fixed_control_first
 
     if args.fixed_control:
+        if fixed_control_first is None:
+            raise ValueError("fixed-packet arm order is missing from the launch")
         allocation = BaselineAllocation.model_validate_json(raw)
         fixed = read_shadow_receipt(
             args.receipt_dir,
             scope_id=allocation.scope_id,
             research_id=allocation.research_id,
             arm="fixed_packet",
+            preparation=True,
         )
         if (
             fixed.job.objective != allocation.objective
             or fixed.job.policy_version != allocation.policy_version
         ):
             raise ValueError("fixed packet does not match the frozen trial")
+        if not fixed_control_first:
+            read_shadow_receipt(
+                args.receipt_dir,
+                scope_id=allocation.scope_id,
+                research_id=allocation.research_id,
+                arm="fixed_packet",
+            )
         llm = _model("BASELINE")
         try:
             return await run_fixed_control(
@@ -162,6 +179,7 @@ async def _run(args: argparse.Namespace) -> str:
             scope_id=job.scope_id,
             research_id=job.research_id,
             arm=args.reuse_plan_from,
+            preparation=args.launch_dir is not None,
         )
         if shared.result.plan is None:
             raise ValueError("selected receipt has no plan")
@@ -169,9 +187,42 @@ async def _run(args: argparse.Namespace) -> str:
 
     async with open_shadow_adapters() as adapters:
         # An ambiguous dispatch keeps its reservation across retries.
-        reserve_shadow_dispatch(args.receipt_dir, job)
-        result = await run_shadow_challenge(job, adapters, shared_plan=shared_plan)
-        write_shadow_receipt(args.receipt_dir, job, result)
+        if (
+            args.launch_dir is not None
+            and job.arm == "fixed_packet"
+            and not args.prepare_fixed
+        ):
+            if fixed_control_first is None:
+                raise ValueError("fixed-packet arm order is missing from the launch")
+            control = args.receipt_dir / f"fixed-control-{args.trial}" / "control.json"
+            if fixed_control_first and not control.is_file():
+                raise ValueError(
+                    "the frozen schedule requires the control receipt first"
+                )
+            prepared = read_shadow_receipt(
+                args.receipt_dir,
+                scope_id=job.scope_id,
+                research_id=job.research_id,
+                arm="fixed_packet",
+                preparation=True,
+            )
+            if prepared.job != job:
+                raise ValueError("prepared packets do not match the frozen trial")
+            reserve_shadow_dispatch(args.receipt_dir, job)
+            result = await assess_prepared_fixed_packets(job, prepared.result, adapters)
+        else:
+            reserve_shadow_dispatch(
+                args.receipt_dir, job, preparation=args.prepare_fixed
+            )
+            result = await run_shadow_challenge(
+                job,
+                adapters,
+                shared_plan=shared_plan,
+                prepare_only=args.prepare_fixed,
+            )
+        write_shadow_receipt(
+            args.receipt_dir, job, result, preparation=args.prepare_fixed
+        )
     return result.outcome
 
 
@@ -190,7 +241,9 @@ def main() -> int:
         action="store_true",
         help="Use the source revision embedded in the verified disposable image",
     )
-    parser.add_argument("--fixed-control", action="store_true")
+    fixed_mode = parser.add_mutually_exclusive_group()
+    fixed_mode.add_argument("--fixed-control", action="store_true")
+    fixed_mode.add_argument("--prepare-fixed", action="store_true")
     parser.add_argument(
         "--receipt-dir", type=Path, help="Owner-private trial directory"
     )
@@ -207,8 +260,10 @@ def main() -> int:
     args = parser.parse_args()
     if args.image and args.launch_dir is None:
         parser.error("--image requires an approved launch")
-    if args.fixed_control and (args.launch_dir is None or args.step != 2):
-        parser.error("--fixed-control uses step 2 of an approved launch")
+    if (args.fixed_control or args.prepare_fixed) and (
+        args.launch_dir is None or args.step != 2
+    ):
+        parser.error("fixed-packet preparation and control require approved step 2")
     if args.prepare_baseline and args.reuse_plan_from:
         parser.error("--reuse-plan-from applies only to a shadow arm")
     launch_parameters = (args.launch_sha256, args.trial, args.step)

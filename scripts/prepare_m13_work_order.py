@@ -139,7 +139,10 @@ def materialize(raw: bytes, launch_dir: Path) -> dict:
                     "allocation_sha256": hashlib.sha256(data).hexdigest(),
                     "commands": [
                         {"mode": "prepare_baseline"},
-                        {"mode": "fixed_packet"},
+                        {
+                            "mode": "fixed_packet",
+                            "fixed_control_first": allocation_number % 2 == 0,
+                        },
                         *[
                             {"mode": arm, "reuse_plan_from": "fixed_packet"}
                             for arm in discovery
@@ -171,6 +174,7 @@ class LaunchStep(Record):
         "prepare_baseline", "fixed_packet", "ordinary_followup", "targeted_followup"
     ]
     reuse_plan_from: Literal["fixed_packet"] | None = None
+    fixed_control_first: bool | None = None
 
 
 def source_revision(root: Path, *, image: bool) -> str:

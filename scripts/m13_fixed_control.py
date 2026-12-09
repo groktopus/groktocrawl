@@ -30,15 +30,15 @@ async def run_fixed_control(
     bundle: ShadowReceiptBundle, llm: LLMClient, receipt_dir: Path
 ) -> str:
     """Act on a fixed packet only. Leave raw verdict grading to the sealed scorer."""
-    if bundle.job.arm != "fixed_packet" or not bundle.result.assessments:
+    if bundle.job.arm != "fixed_packet" or bundle.result.outcome != "complete":
         raise ValueError(
-            "fixed control requires the saved verifier packets for this trial"
+            "fixed control requires the prepared verifier packets for this trial"
         )
     if bundle.result.used_shared_plan or bundle.result.followup is not None:
         raise ValueError("fixed control requires the original acquisition packet")
-    packets = tuple(item.packet for item in bundle.result.assessments)
-    if len(packets) > 2:
-        raise ValueError("fixed control supports at most two admitted packets")
+    packets = bundle.result.prepared_packets
+    if not 1 <= len(packets) <= 2:
+        raise ValueError("fixed control requires one or two admitted packets")
     packet_hashes = [packet.input_digest() for packet in packets]
     packet_set_digest = hashlib.sha256(
         json.dumps(packet_hashes, separators=(",", ":")).encode()

@@ -36,20 +36,32 @@ class ShadowReceiptBundle(StrictRecord):
             text_digest(capture.text) != capture.digest for capture in captures.values()
         ):
             raise ValueError("shadow capture does not match its digest")
+        packets = self.result.prepared_packets
+        if packets and (
+            self.job.arm != "fixed_packet"
+            or self.result.assessments
+            or self.result.followup is not None
+            or self.result.used_shared_plan
+            or self.result.plan is None
+            or self.result.model_attempts_reserved != len(packets) + 1
+            or self.result.model_attempts_reserved > self.job.budget.model_attempts
+            or len(packets) > 2
+        ):
+            raise ValueError("invalid fixed-packet preparation")
         for item in self.result.assessments:
-            packet = item.packet
+            if item.packet.input_digest() != item.attempt.input_digest:
+                raise ValueError("shadow verdict does not match its packet")
+            if assess_claim(item.packet, item.attempt) != item.finding:
+                raise ValueError(
+                    "shadow finding does not match its recorded assessment"
+                )
+        for packet in [*packets, *(item.packet for item in self.result.assessments)]:
             if (packet.scope_id, packet.research_id, packet.policy_version) != (
                 self.job.scope_id,
                 self.job.research_id,
                 self.job.policy_version,
             ):
                 raise ValueError("shadow assessment crosses its job boundary")
-            if packet.input_digest() != item.attempt.input_digest:
-                raise ValueError("shadow verdict does not match its packet")
-            if assess_claim(packet, item.attempt) != item.finding:
-                raise ValueError(
-                    "shadow finding does not match its recorded assessment"
-                )
             for evidence in packet.evidence:
                 retained = captures.get(evidence.content_ref.snapshot_id)
                 if retained is None:
@@ -73,13 +85,17 @@ def _open_private_directory(directory: Path) -> int:
     return fd
 
 
-def write_shadow_receipt(directory: Path, job: ShadowJob, result: ShadowRun) -> Path:
+def write_shadow_receipt(
+    directory: Path,
+    job: ShadowJob,
+    result: ShadowRun,
+    *,
+    preparation: bool = False,
+) -> Path:
     """Write a single private bundle atomically, preserving any prior receipt."""
     bundle = ShadowReceiptBundle(job=job, result=result)
     data = bundle.model_dump_json().encode("utf-8")
-    return _publish_receipt(
-        directory, _filename(job.scope_id, job.research_id, job.arm), data
-    )
+    return _publish_receipt(directory, _shadow_filename(job, preparation), data)
 
 
 def _publish_receipt(directory: Path, filename: str, data: bytes) -> Path:
@@ -110,15 +126,30 @@ def _publish_receipt(directory: Path, filename: str, data: bytes) -> Path:
 
 
 def read_shadow_receipt(
-    directory: Path, *, scope_id: str, research_id: str, arm: Arm
+    directory: Path,
+    *,
+    scope_id: str,
+    research_id: str,
+    arm: Arm,
+    preparation: bool = False,
 ) -> ShadowReceiptBundle:
     """Read an owned receipt and validate the scope and exact evidence bindings."""
-    data = _read_receipt(directory, _filename(scope_id, research_id, arm))
+    kind = "fixed-packet-preparation" if preparation else arm
+    data = _read_receipt(directory, _filename(scope_id, research_id, kind))
     bundle = ShadowReceiptBundle.model_validate_json(data)
     job = bundle.job
     if (job.scope_id, job.research_id, job.arm) != (scope_id, research_id, arm):
         raise ValueError("shadow receipt belongs to another job")
+    if bundle.result.prepared_packets and not preparation:
+        raise ValueError("packet preparation cannot stand in for an assessed arm")
     return bundle
+
+
+def _shadow_filename(job: ShadowJob, preparation: bool) -> str:
+    if preparation and job.arm != "fixed_packet":
+        raise ValueError("only the fixed arm prepares packets")
+    kind = "fixed-packet-preparation" if preparation else job.arm
+    return _filename(job.scope_id, job.research_id, kind)
 
 
 def _read_receipt(directory: Path, filename: str) -> bytes:
@@ -190,9 +221,14 @@ def reserve_baseline_dispatch(directory: Path, allocation: BaselineAllocation) -
     )
 
 
-def reserve_shadow_dispatch(directory: Path, job: ShadowJob) -> None:
+def reserve_shadow_dispatch(
+    directory: Path,
+    job: ShadowJob,
+    *,
+    preparation: bool = False,
+) -> None:
     """Fsync an exclusive trial intent before any provider dispatch."""
-    _reserve(directory, _filename(job.scope_id, job.research_id, job.arm))
+    _reserve(directory, _shadow_filename(job, preparation))
 
 
 def _reserve(directory: Path, filename: str) -> None:

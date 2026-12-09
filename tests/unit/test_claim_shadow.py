@@ -9,8 +9,13 @@ from agent.experimental.source_scope import SourceScope
 from agent.llm import LLMClient, LLMCompletion
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_retrieval import FollowupCapture
-from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
-from agent.research.claim_shadow_store import ShadowReceiptBundle
+from agent.research.claim_shadow import (
+    ShadowAdapters,
+    ShadowJob,
+    assess_prepared_fixed_packets,
+    run_shadow_challenge,
+)
+from agent.research.claim_shadow_store import read_shadow_receipt, write_shadow_receipt
 from agent.research.claim_verifier import VerifierRoute
 from agent.searxng_client import SearchHealth
 
@@ -506,8 +511,17 @@ async def test_fixed_control_receives_exact_treatment_packet_and_cannot_redispat
     job, adapters, tmp_path
 ):
     fixed_job = replace(job, arm="fixed_packet")
-    treatment = await run_shadow_challenge(fixed_job, adapters)
-    bundle = ShadowReceiptBundle(job=fixed_job, result=treatment)
+    prepared = await run_shadow_challenge(fixed_job, adapters, prepare_only=True)
+    adapters.verifier.generate_with_provenance.assert_not_awaited()
+    bundle_path = write_shadow_receipt(tmp_path, fixed_job, prepared, preparation=True)
+    assert bundle_path.is_file()
+    bundle = read_shadow_receipt(
+        tmp_path,
+        scope_id=fixed_job.scope_id,
+        research_id=fixed_job.research_id,
+        arm="fixed_packet",
+        preparation=True,
+    )
     incumbent = AsyncMock(spec=LLMClient)
     incumbent.generate_with_provenance.return_value = LLMCompletion(
         "The supplied announcement does not establish general availability.",
@@ -516,6 +530,8 @@ async def test_fixed_control_receives_exact_treatment_packet_and_cannot_redispat
 
     directory = tmp_path / "control"
     assert await run_fixed_control(bundle, incumbent, directory) == "complete"
+    treatment = await assess_prepared_fixed_packets(fixed_job, bundle.result, adapters)
+    adapters.planner.generate_with_provenance.assert_awaited_once()
     sent = incumbent.generate_with_provenance.call_args.kwargs["user_prompt"]
     assert (
         sent

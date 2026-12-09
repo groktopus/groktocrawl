@@ -178,8 +178,11 @@ uv run --no-sync python scripts/run_m13_claim_shadow.py \
 
 The materializer makes no provider calls. Record the manifest digest in the
 approved run record and use it for each invocation. Run the listed steps in
-order. The fixed-packet arm produces the shared plan for both discovery arms,
-whose order alternates by trial. The command binds the candidate checkout and
+order. At step 2, first use `--prepare-fixed` to save the common plan and
+serialized packets without asking either model for a verdict. Then call step 2
+with and without `--fixed-control` in the order declared by
+`fixed_control_first`. Both arms read the saved packets. The two discovery
+arms also alternate order and reuse the saved plan. The command binds the candidate checkout and
 case bytes and stores all receipts under the private launch directory. Keep
 the original directory across interruptions so the dispatch records survive.
 The incumbent commit identifies the separate deep-job comparator. This launch
