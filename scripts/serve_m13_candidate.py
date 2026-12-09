@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "agent-svc"), str(ROOT)]
 
+from agent.cancel import JobCancelledError
 from agent.experimental.source_scope import SourceScope
 from agent.llm import ProviderCall, collect_provider_calls
 from agent.outputs.service import defer_source_capture
@@ -85,6 +86,7 @@ def combined_research(
             os.close(fd)
         deadline = time.monotonic() + allocation.deadline_ms / 1000
         checked: ShadowRun | None = None
+        challenge_task: asyncio.Task[None] | None = None
         calls: list[ProviderCall] = []
         outcome = "failed"
 
@@ -110,6 +112,11 @@ def combined_research(
             write_shadow_receipt(receipt_dir, job, result)
             checked = result
 
+        async def start_challenge(snapshot: FirstPassSnapshot) -> None:
+            nonlocal challenge_task
+            if challenge_task is None:
+                challenge_task = asyncio.create_task(challenge(snapshot))
+
         try:
             async with asyncio.timeout_at(
                 asyncio.get_running_loop().time() + allocation.deadline_ms / 1000
@@ -121,9 +128,25 @@ def combined_research(
                         if ordinary_limit
                         else first_searches,
                         max_credits=first_credits,
-                        first_pass_observer=challenge,
+                        first_pass_observer=start_challenge,
                     )
-                    result = await ordinary(**kwargs)
+                    # The observer owns only its frozen first-pass snapshot and
+                    # separate allowance. The ordinary path can finish concurrently.
+                    try:
+                        result = await ordinary(**kwargs)
+                        if challenge_task is not None:
+                            try:
+                                await challenge_task
+                            except JobCancelledError:
+                                raise
+                            except Exception:
+                                raise RuntimeError(
+                                    "Unassessed combined benchmark job"
+                                ) from None
+                    finally:
+                        if challenge_task is not None:
+                            challenge_task.cancel()
+                            await asyncio.gather(challenge_task, return_exceptions=True)
             if (
                 checked is None
                 or checked.outcome != "complete"
