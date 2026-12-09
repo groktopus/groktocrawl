@@ -1,6 +1,7 @@
 """Disposable Docker resources for one authorized benchmark allocation."""
 
 import contextlib
+import ipaddress
 import json
 import os
 import secrets
@@ -42,7 +43,7 @@ class Window:
         self.api_key = secrets.token_urlsafe(24)
         self.model_key = secrets.token_urlsafe(24)
         self.search_key = secrets.token_urlsafe(24)
-        self.brave_meter_url = "http://m13-brave-meter.test:19102/res/v1/web/search"
+        self.brave_meter_url = ""
         self.scratch = scratch
         self.resources = contextlib.ExitStack()
 
@@ -144,10 +145,16 @@ class Window:
             self.remove_if_present(name)
             process.wait(timeout=15)
             raise
+        if leaf == "brave-meter":
+            info, = json.loads(docker("inspect", name))
+            address = info["NetworkSettings"]["Networks"][self.private]["IPAddress"]
+            self.brave_meter_url = f"http://{ipaddress.IPv4Address(address)}:19102/res/v1/web/search"
         return process
 
     def acquisition(self, config_file):
         engine_config = json.loads(config_file.read_text())
+        if not self.brave_meter_url:
+            raise RuntimeError("The private Brave meter address must be resolved first")
         engine_config["engines"]["brave"]["base_url"] = self.brave_meter_url
         local_cfg = self.scratch / self.key / "slopsearx"
         local_cfg.mkdir(parents=True, mode=0o755)
@@ -165,6 +172,8 @@ class Window:
                 "ENGINE_BRAVE_BASE_URL": self.brave_meter_url,
                 "ENGINE_BRAVE_API_KEY": self.search_key,
                 "NO_PROXY": "*",
+                "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
+                "http_proxy": "", "https_proxy": "", "all_proxy": "",
             },
             setup=lambda name: docker("cp", str(local_cfg), f"{name}:/etc/"),
         )
