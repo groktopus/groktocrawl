@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, brave_search, metered_routes]
+        options: [scope, model_inventory, brave_search, metered_routes, metered_search_only]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -154,7 +154,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'metered_routes'
+      github.run_attempt == 1 && (inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only')
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
       group: groktocrawl-integration-${{ github.repository }}
@@ -208,6 +208,7 @@ jobs:
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
           M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
+          M13_ROUTE_STAGE: ${{ inputs.mode == 'metered_search_only' && 'search_only' || 'all' }}
         run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
       - name: Retain aggregate fixture accounting
         if: always()

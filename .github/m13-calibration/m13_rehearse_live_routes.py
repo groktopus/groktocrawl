@@ -28,7 +28,6 @@ for target, value in zip(sys.argv[1::2], sys.argv[2::2], strict=True):
 PROBE = """
 import asyncio
 import json
-from pathlib import Path
 import socket
 import sys
 from urllib.parse import urlsplit
@@ -38,7 +37,10 @@ from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
 
 params = json.load(sys.stdin)
-for host in (urlsplit(params["raw_model_url"]).hostname, "api.search.brave.com"):
+hosts = ["api.search.brave.com"]
+if params["model_probe"]:
+    hosts.append(urlsplit(params["raw_model_url"]).hostname)
+for host in hosts:
     try:
         with socket.create_connection((host, 443), timeout=2):
             raise SystemExit("A private caller reached an upstream outside its meter")
@@ -46,18 +48,19 @@ for host in (urlsplit(params["raw_model_url"]).hostname, "api.search.brave.com")
         pass
 
 async def exercise():
-    async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
-        response = await client.post(
-            params["model_url"] + "/chat/completions",
-            headers={"Authorization": "Bearer " + params["model_token"]},
-            json={
-                "model": params["model_alias"],
-                "messages": [{"role": "user", "content": "Reply only OK. Synthetic fixture only."}],
-                "max_tokens": 16,
-            },
-        )
-        if response.status_code != 200:
-            raise SystemExit("The metered synthetic model completion did not succeed")
+    if params["model_probe"]:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+            response = await client.post(
+                params["model_url"] + "/chat/completions",
+                headers={"Authorization": "Bearer " + params["model_token"]},
+                json={
+                    "model": params["model_alias"],
+                    "messages": [{"role": "user", "content": "Reply only OK. Synthetic fixture only."}],
+                    "max_tokens": 16,
+                },
+            )
+            if response.status_code != 200:
+                raise SystemExit("The metered synthetic model completion did not succeed")
     engine = SearXNGClient(params["search_url"])
     scraper = ScraperClient(params["scraper_url"])
     try:
@@ -94,10 +97,12 @@ def summarize(image, module, volume, *, flags=()):
 def run():
     image = os.environ["M13_CANDIDATE_IMAGE"]
     meter = os.environ["M13_METER_IMAGE"]
-    base = os.environ["M13_MODEL_BASE"]
-    model = os.environ["M13_MODEL_ALIAS"]
+    model_probe = os.environ.get("M13_ROUTE_STAGE") != "search_only"
+    base = os.environ.get("M13_MODEL_BASE", "")
+    model = os.environ.get("M13_MODEL_ALIAS", "")
     prefix = f"m13-route-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
-    if not all(os.environ.get(name) for name in ("M13_MODEL_KEY", "M13_BRAVE_KEY", "M13_MODEL_BASE", "M13_MODEL_ALIAS")):
+    required = ("M13_BRAVE_KEY", "M13_MODEL_KEY", "M13_MODEL_BASE", "M13_MODEL_ALIAS") if model_probe else ("M13_BRAVE_KEY",)
+    if not all(os.environ.get(name) for name in required):
         raise SystemExit("Preflight provider configuration incomplete")
     with TemporaryDirectory(prefix="m13-route-") as path:
         scratch = Path(path)
@@ -113,19 +118,20 @@ def run():
             ),
         ))
         with Window(prefix, "fixture", scratch) as arm:
-            model_volume, _ = arm.seed_volume("model-ledger", meter)
             brave_volume, _ = arm.seed_volume("brave-ledger", meter)
-            arm.broker(
-                "model-meter", meter, "scripts.run_m13_provider_meter",
-                {
-                    "GROKTOCRAWL_M13_PROVIDER_URL": base,
-                    "GROKTOCRAWL_M13_PROVIDER_KEY": os.environ["M13_MODEL_KEY"],
-                    "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
-                },
-                ("serve", "--ledger", "/proof", "--bind-host", "0.0.0.0", "--port", "19101",
-                 "--model", model, "--max-calls", "1"),
-                model_volume,
-            )
+            if model_probe:
+                model_volume, _ = arm.seed_volume("model-ledger", meter)
+                arm.broker(
+                    "model-meter", meter, "scripts.run_m13_provider_meter",
+                    {
+                        "GROKTOCRAWL_M13_PROVIDER_URL": base,
+                        "GROKTOCRAWL_M13_PROVIDER_KEY": os.environ["M13_MODEL_KEY"],
+                        "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
+                    },
+                    ("serve", "--ledger", "/proof", "--bind-host", "0.0.0.0", "--port", "19101",
+                     "--model", model, "--max-calls", "1"),
+                    model_volume,
+                )
             arm.broker(
                 "brave-meter", meter, "scripts.m13_brave_meter",
                 {
@@ -137,18 +143,26 @@ def run():
                 brave_volume,
             )
             worker = arm.acquisition(config)
+            targets = (arm.name("brave-meter"), "19102", arm.name("search"), "8080",
+                       arm.name("scraper"), "8001")
+            if model_probe:
+                targets += (arm.name("model-meter"), "19101")
             docker(
                 "run", "--rm", "--network", arm.private, *RESTRICTIONS,
-                "--entrypoint", "python", image, "-c", READY,
-                arm.name("model-meter"), "19101", arm.name("search"), "8080",
-                arm.name("scraper"), "8001",
+                "--entrypoint", "python", image, "-c", READY, *targets,
             )
             try:
                 docker(
                     "run", "--rm", "-i", "--network", arm.private, *RESTRICTIONS,
-                    "--entrypoint", "python", image, "-c", PROBE,
+                    "--env", "NO_PROXY=*", "--entrypoint", "python", image, "-c", PROBE,
+                    fixture_errors=(
+                        "A private caller reached an upstream outside its meter",
+                        "The production-key search fixture returned no evidence",
+                        "The pinned scraper did not retain the designated public fixture",
+                    ),
                     stdin=json.dumps({
                         "raw_model_url": base,
+                        "model_probe": model_probe,
                         "model_url": worker["LLM_BASE_URL"],
                         "search_url": worker["SEARXNG_URL"],
                         "scraper_url": worker["SCRAPER_URL"],
@@ -159,9 +173,11 @@ def run():
             finally:
                 # A stopped ledger detects any upstream attempt with uncertain
                 # disposition. The preflight workflow never retries the fixture.
-                for leaf in ("model-meter", "brave-meter"):
-                    docker("stop", "--time", "15", arm.name(leaf))
-                model_receipt = summarize(meter, "scripts.run_m13_provider_meter", model_volume)
+                docker("stop", "--time", "15", arm.name("brave-meter"))
+                model_receipt = None
+                if model_probe:
+                    docker("stop", "--time", "15", arm.name("model-meter"))
+                    model_receipt = summarize(meter, "scripts.run_m13_provider_meter", model_volume)
                 brave_receipt = summarize(
                     meter, "scripts.m13_brave_meter", brave_volume,
                     flags=("--unit-microusd", "5000"),
@@ -175,7 +191,8 @@ def run():
                 }
                 receipt_path = Path(os.environ["RUNNER_TEMP"]) / "m13-live-route-receipt.json"
                 receipt_path.write_text(json.dumps(receipt, sort_keys=True) + "\n")
-            assert model_receipt["attempted_calls"] == model_receipt["reconciled_calls"] == 1
+            if model_probe:
+                assert model_receipt["attempted_calls"] == model_receipt["reconciled_calls"] == 1
             assert brave_receipt["attempted"] == brave_receipt["billable_successes"] == 1
     print("The isolated model, Brave and source acquisition routes completed their public fixture.")
 

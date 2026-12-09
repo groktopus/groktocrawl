@@ -23,13 +23,14 @@ runpy.run_module(config["module"], run_name="__main__")
 """
 
 
-def docker(*args, stdin=None):
+def docker(*args, stdin=None, fixture_errors=()):
     # The inputs to this wrapper are never included in errors or logs.
     result = subprocess.run(
         ["docker", *args], input=stdin, capture_output=True, timeout=120,
     )
     if result.returncode:
-        raise RuntimeError(f"Docker {args[0]} failed")
+        diagnostic = next((line for line in fixture_errors if line.encode() in result.stderr), None)
+        raise RuntimeError(diagnostic or f"Docker {args[0]} failed")
     return result.stdout
 
 
