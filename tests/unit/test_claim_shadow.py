@@ -128,6 +128,104 @@ def adapters():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attempts", [2, 3])
+async def test_combined_verifiers_overlap_within_reserved_allowance(
+    job, adapters, attempts
+):
+    second_claim = "Every tenant can enable Version 2."
+    planner = adapters.planner.generate_with_provenance
+    planner.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-proposals/1",
+                "proposals": [PROPOSAL, PROPOSAL | {"claim": second_claim}],
+            }
+        ),
+        resolved_model="planner-actual",
+    )
+    verifier = adapters.verifier.generate_with_provenance
+    assess = verifier.side_effect
+    second_finished = asyncio.Event()
+    completion_order = []
+
+    async def coordinate(**kwargs):
+        claim = json.loads(kwargs["user_prompt"])["claim"]
+        if claim == PROPOSAL["claim"] and attempts == 3:
+            await asyncio.wait_for(second_finished.wait(), timeout=1)
+        reply = await assess(**kwargs)
+        completion_order.append(claim)
+        if claim == second_claim:
+            second_finished.set()
+        return reply
+
+    verifier.side_effect = coordinate
+    result = await run_shadow_challenge(
+        replace(job, budget=job.budget.model_copy(update={"model_attempts": attempts})),
+        adapters,
+        parallel_verification=True,
+    )
+
+    assert result.model_attempts_reserved == attempts
+    assert verifier.await_count == attempts - 1
+    assert completion_order == (
+        [second_claim, PROPOSAL["claim"]] if attempts == 3 else [PROPOSAL["claim"]]
+    )
+    expected = [PROPOSAL["claim"], second_claim][: attempts - 1]
+    assert [item.finding.original_claim for item in result.assessments] == expected
+    assert all(
+        item.finding.disposition == "contradicted" for item in result.assessments
+    )
+    assert result.outcome == ("complete" if attempts == 3 else "budget")
+
+
+@pytest.mark.asyncio
+async def test_combined_verifier_deadline_cancels_pending_and_retains_finished(
+    job, adapters
+):
+    second_claim = "Every tenant can enable Version 2."
+    adapters.planner.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-proposals/1",
+                "proposals": [PROPOSAL, PROPOSAL | {"claim": second_claim}],
+            }
+        ),
+        resolved_model="planner-actual",
+    )
+    verifier = adapters.verifier.generate_with_provenance
+    assess = verifier.side_effect
+    cancelled = asyncio.Event()
+
+    async def coordinate(**kwargs):
+        if json.loads(kwargs["user_prompt"])["claim"] == second_claim:
+            return await assess(**kwargs)
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    verifier.side_effect = coordinate
+    result = await run_shadow_challenge(
+        replace(
+            job,
+            budget=job.budget.model_copy(
+                update={"model_attempts": 3, "elapsed_ms": 250}
+            ),
+        ),
+        adapters,
+        parallel_verification=True,
+    )
+
+    assert result.outcome == "deadline"
+    assert cancelled.is_set()
+    assert result.model_attempts_reserved == 3
+    assert verifier.await_count == 2
+    (assessment,) = result.assessments
+    assert assessment.finding.original_claim == second_claim
+    assert assessment.finding.disposition == "contradicted"
+
+
+@pytest.mark.asyncio
 async def test_paired_shadow_arms_share_input_and_detect_a_targeted_contradiction(
     job, adapters
 ):

@@ -44,7 +44,7 @@ def allocation():
             search_queries=1,
             fetch_attempts=1,
             scrape_credits=1,
-            model_attempts=2,
+            model_attempts=3,
             elapsed_ms=2_000,
         ),
     )
@@ -86,6 +86,8 @@ async def test_disposable_combined_job_checks_and_polls(
     ordinary_calls = []
     planner_started = asyncio.Event()
     ordinary_continued = asyncio.Event()
+    second_verifier_started = asyncio.Event()
+    second_claim = "All registered accounts have immediate access."
 
     async def ordinary(**kwargs):
         ordinary_calls.append(
@@ -106,7 +108,7 @@ async def test_disposable_combined_job_checks_and_polls(
             json.dumps(
                 {
                     "schema_version": "claim-challenge-proposals/1",
-                    "proposals": [PROPOSAL],
+                    "proposals": [PROPOSAL, PROPOSAL | {"claim": second_claim}],
                 }
             ),
             resolved_model="planner",
@@ -118,6 +120,11 @@ async def test_disposable_combined_job_checks_and_polls(
 
     async def assess(**kwargs):
         packet = json.loads(kwargs["user_prompt"])
+        if packet["claim"] == second_claim:
+            second_verifier_started.set()
+        else:
+            await second_verifier_started.wait()
+        valid = valid_verdict or packet["claim"] != second_claim
         span = next(
             item["span_id"] for item in packet["evidence"] if MARKER in item["text"]
         )
@@ -126,7 +133,7 @@ async def test_disposable_combined_job_checks_and_polls(
                 {
                     "schema_version": "claim-challenge-verdict/1",
                     "verdict": "contradicted",
-                    "evidence_span_ids": [span] if valid_verdict else [],
+                    "evidence_span_ids": [span] if valid else [],
                     "contradiction_span_ids": [span],
                     "confidence": 99,
                     "reason": "The release is available only by invitation.",
@@ -179,7 +186,7 @@ async def test_disposable_combined_job_checks_and_polls(
         assert ordinary_calls == [(2, 3)]
         search.assert_awaited_once()
         fetch.assert_awaited_once()
-        verifier.generate_with_provenance.assert_awaited_once()
+        assert verifier.generate_with_provenance.await_count == 2
         assert (receipt_dir / "provider-calls.json").is_file()
         bundle = read_shadow_receipt(
             receipt_dir,
@@ -197,7 +204,10 @@ async def test_disposable_combined_job_checks_and_polls(
         else:
             assert status["status"] == "failed", status
             assert status.get("data") is None
-            assert bundle.result.assessments[0].attempt.status == "invalid_output"
+            assert [item.attempt.status for item in bundle.result.assessments] == [
+                "assessed",
+                "invalid_output",
+            ]
         with pytest.raises(FileExistsError):
             await candidate(
                 prompt=allocation.objective,
@@ -231,7 +241,8 @@ async def test_combined_job_stops_challenge_with_ordinary_work(
     async def fixture_adapters():
         yield None
 
-    async def block_challenge(_job, _adapters):
+    async def block_challenge(_job, _adapters, *, parallel_verification):
+        assert parallel_verification
         challenge_started.set()
         try:
             await asyncio.Future()
