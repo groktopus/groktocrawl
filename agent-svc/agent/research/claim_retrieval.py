@@ -1,7 +1,7 @@
 """Bounded follow-up retrieval for an isolated claim challenge run."""
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -15,6 +15,7 @@ from ..outputs.service import defer_source_capture
 from ..searxng_client import SearchHealth
 from .claim_challenge import CapturedEvidence, ChallengeBudget, ClaimProposal
 from .evidence import build_evidence_async
+from .sources import SourceArtifact
 
 MAX_QUERY_CHARS = 300
 MAX_RESULTS_PER_QUERY = 8
@@ -38,6 +39,41 @@ class FollowupCapture:
     discovered_urls: list[str] = field(default_factory=list)
     search_ids: list[str] = field(default_factory=list)
     origin_id: str | None = None
+
+
+@dataclass(frozen=True)
+class FirstPassSnapshot:
+    captures: tuple[FollowupCapture, ...]
+    search_attempts: int
+    fetch_attempts: int
+    credits_used: int
+
+
+def snapshot_first_pass(
+    artifacts: Iterable[SourceArtifact],
+) -> tuple[FollowupCapture, ...]:
+    """Detach an eligible bounded snapshot before filters and synthesis mutate it."""
+    captures: dict[str, FollowupCapture] = {}
+    for artifact in artifacts:
+        text = artifact.markdown
+        if not text or not text.strip() or len(text) > MAX_CAPTURE_CHARS:
+            continue
+        try:
+            url = canonical_source_url(artifact.url)
+        except ValueError:
+            continue
+        digest = text_digest(text)
+        if digest not in captures:
+            if len(captures) >= MAX_FOLLOWUP_FETCHES:
+                continue
+            captures[digest] = FollowupCapture(
+                url=url,
+                text=text,
+                snapshot_id="first-" + text_digest(f"{digest}:{url}"),
+                digest=digest,
+            )
+        _record_lineage(captures[digest], url, ["first-pass-" + text_digest(url)])
+    return tuple(captures.values())
 
 
 @dataclass
@@ -82,9 +118,11 @@ def _eligible_url(raw: object, scope: SourceScope) -> str | None:
 
 
 def _record_lineage(capture: FollowupCapture, url: str, source_ids: list[str]) -> None:
-    if url not in capture.discovered_urls:
+    if len(capture.discovered_urls) < 32 and url not in capture.discovered_urls:
         capture.discovered_urls.append(url)
     for identity in source_ids:
+        if len(capture.search_ids) >= 32:
+            break
         if identity not in capture.search_ids:
             capture.search_ids.append(identity)
 
