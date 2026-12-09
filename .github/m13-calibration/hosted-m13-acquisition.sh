@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+calibration_dir="$(cd "$(dirname "$0")" && pwd)"
 prefix=m13-acquisition
 network="$prefix-private"
 store=valkey/valkey@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d89320d5c1bd9a3998f
 search=ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30
 scraper=ghcr.io/groktopus/groktocrawl-scraper@sha256:2b258a4647defbfdafd43854ae9474891b7f8c7a2fd0e90c6ca2656dab40b3d8
-scratch="$(mktemp -d)"
+scratch="$(mktemp -d "${GITHUB_WORKSPACE:?}/.m13-fixture.XXXXXX")"
 cleanup() {
   code=$?
   if [[ "$code" != 0 ]]; then
@@ -20,7 +21,7 @@ cleanup() {
 trap cleanup EXIT
 
 for image in "$store" "$search" "$scraper" "$BASE_IMAGE"; do docker pull --quiet "$image"; done
-docker network create --internal "$network" >/dev/null
+python3 "$calibration_dir/docker-fixture-network.py" "$network"
 docker run -d --name "$prefix-store" --network "$network" "$store" valkey-server --save "" --appendonly no >/dev/null
 
 cat > "$scratch/origin.py" <<'PY'

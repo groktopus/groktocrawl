@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 calibration_dir="$(cd "$(dirname "$0")" && pwd)"
-scratch="$(mktemp -d)"
+scratch="$(mktemp -d "${GITHUB_WORKSPACE:?}/.m13-fixture.XXXXXX")"
 chmod 700 "$scratch"
 image=m13-isolated-calibration
 keeper=$(id -u):$(id -g)
@@ -38,7 +38,7 @@ docker pull "$store_image"
 docker pull "$BASE_IMAGE"
 docker image inspect "$BASE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' | grep -Fx "$BASE_REVISION"
 for network in "${networks[@]}"; do
-  docker network create --internal "$network" >/dev/null
+  python3 "$calibration_dir/docker-fixture-network.py" "$network"
 done
 fixture() {
   docker run -d --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
