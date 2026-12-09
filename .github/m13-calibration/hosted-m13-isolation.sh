@@ -7,7 +7,8 @@ image=m13-isolated-calibration
 keeper=$(id -u):$(id -g)
 trial=m13-000000000001-01
 containers=(m13-control m13-treatment m13-control-store m13-treatment-store m13-control-fixture m13-treatment-fixture m13-external-fixture)
-networks=(m13-control-net m13-treatment-net m13-external-net)
+containers+=(m13-output-store m13-output-vector)
+networks=(m13-control-net m13-treatment-net m13-external-net m13-output-net)
 cleanup() {
   local code=$?
   if [[ "$code" != 0 ]]; then
@@ -323,3 +324,44 @@ jq -n --arg candidate "$CANDIDATE_REVISION" --arg rollback "$rollback_revision" 
    same_disposable_valkey:true, old_and_new_reports_read_after_rollback:true,
    new_standard_job_matches_baseline:true, paid_calls:0, held_out_cases:0}' \
   > m13-synthetic-agent-rollback.json
+
+# Exercise the ordinary HTTP and output code with a private shadow observer.
+# The fixture process owns the HTTP receivers and emits only aggregate results.
+docker run -d --name m13-output-store --network m13-output-net "$store_image" \
+  valkey-server --save "" --appendonly no >/dev/null
+vector_tag=$(awk '/image: qdrant\/qdrant:/ {print $2; exit}' docker-compose.yml)
+test -n "$vector_tag"
+docker pull "$vector_tag"
+vector_image=$(docker image inspect "$vector_tag" --format '{{index .RepoDigests 0}}')
+docker run -d --name m13-output-vector --network m13-output-net "$vector_image" >/dev/null
+mkdir "$scratch/output"
+cp "$calibration_dir/hosted-m13-fixture.py" "$scratch/output/hosted_m13_fixture.py"
+cp "$calibration_dir/hosted-m13-output-boundary.py" "$scratch/output/qualify.py"
+sed -E 's@http://m13-treatment-fixture:8085@http://127.0.0.1:8085@g; s@VALKEY_HOST=m13-treatment-store@VALKEY_HOST=m13-output-store@' \
+  "$scratch/treatment.env" > "$scratch/output.env"
+cat >> "$scratch/output.env" <<'ENV'
+SEMANTIC_URL=http://127.0.0.1:8085
+QDRANT_URL=http://m13-output-vector:6333
+OUTPUT_TEST_KEY=synthetic-output
+GROKTOCRAWL_OUTPUTS_JSON={"default_destinations":["fixture"],"destinations":[{"name":"fixture","type":"lightrag","url":"http://127.0.0.1:8085","api_key_env":"OUTPUT_TEST_KEY","content":{"synthesis":true,"sources":true}}]}
+ENV
+docker run --rm --network m13-output-net --user "$keeper" --cap-drop ALL \
+  --security-opt no-new-privileges --env-file "$scratch/output.env" \
+  -e CANDIDATE_REVISION --mount "type=bind,src=$scratch/output,dst=/proof" \
+  --entrypoint sh "$image" -ec '
+    python -c "import socket,time
+for host, port in [(\"m13-output-store\", 6379), (\"m13-output-vector\", 6333)]:
+    for attempt in range(40):
+        try:
+            with socket.create_connection((host, port), timeout=0.5):
+                break
+        except OSError:
+            if attempt == 39:
+                raise
+            time.sleep(0.25)
+"
+    python /proof/qualify.py
+  '
+jq --arg valkey "$store_image" --arg qdrant "$vector_image" \
+  '. + {valkey_image:$valkey,qdrant_image:$qdrant}' \
+  "$scratch/output/m13-shadow-output-calibration.json" > m13-shadow-output-calibration.json

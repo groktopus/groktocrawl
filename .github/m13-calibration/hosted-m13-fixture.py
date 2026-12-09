@@ -164,4 +164,5 @@ def fixture(arm):
     return Handler
 
 
-ThreadingHTTPServer(("0.0.0.0", 8085), fixture("fixture")).serve_forever()
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", 8085), fixture("fixture")).serve_forever()

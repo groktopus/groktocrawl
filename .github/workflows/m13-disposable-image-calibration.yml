@@ -85,6 +85,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Retain real export and ordinary shadow boundary evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: m13-shadow-output-calibration
+          path: m13-shadow-output-calibration.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify pinned search and scrape through an isolated fixture
         shell: bash
         run: bash hosted-calibration-config/.github/m13-calibration/hosted-m13-acquisition.sh
