@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import contextmanager
+import hashlib
+import hmac
 import io
 import json
 import logging
@@ -9,10 +11,12 @@ import os
 from datetime import datetime
 from pathlib import Path
 import threading
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import httpx
 
-from agent import worker
+from agent import webhook, worker
 from agent.app import app
 from agent.experimental.source_scope import SourceScope
 from agent.job_execution import JobExecutionCoordinator
@@ -34,6 +38,9 @@ from scripts.run_m13_claim_shadow import open_shadow_adapters
 
 QUESTION = "Is the synthetic Aurora library release generally available?"
 SCOPE = "m13-disposable-output-qualification"
+CALLBACK = "https://webhook.example.test/research"
+CALLBACK_FIXTURE = "http://127.0.0.1:8085/research"
+CALLBACK_SIGNING_KEY = "fixture-only-m13-signing-key"
 
 
 def assert_clean(payload, surface):
@@ -43,9 +50,16 @@ def assert_clean(payload, surface):
 @contextmanager
 def fixture_receiver():
     captured = {"control": [], "shadow": []}
+    callbacks = []
 
     class Receiver(fixture("fixture")):
         def do_POST(self):
+            if self.path == "/research":
+                body = self.rfile.read(int(self.headers["content-length"]))
+                callbacks.append((body, self.headers.get("X-Webhook-Signature")))
+                self.send_response(204)
+                self.end_headers()
+                return
             if self.path not in {"/embed", "/control/documents/texts", "/shadow/documents/texts"}:
                 return super().do_POST()
             raw = self.rfile.read(int(self.headers["content-length"]))
@@ -59,7 +73,7 @@ def fixture_receiver():
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        yield captured
+        yield captured, callbacks
     finally:
         server.shutdown()
         thread.join()
@@ -125,7 +139,44 @@ def comparable_exports(messages):
     return documents
 
 
-async def qualify(captured, logs):
+async def defer_inline_delivery(*args, **kwargs):
+    """Leave fixture callback deliveries for one explicit drain of the real outbox."""
+
+
+async def drain_fixture_callbacks(store, expected, callbacks):
+    def validate_destination(url):
+        assert url == CALLBACK
+
+    async def forward_fixture(request):
+        assert str(request.url) == CALLBACK
+        async with httpx.AsyncClient(trust_env=False) as receiver:
+            return await receiver.post(CALLBACK_FIXTURE, content=request.content,
+                                       headers=request.headers)
+
+    def callback_client(**config):
+        assert config["follow_redirects"] is False
+        return httpx.AsyncClient(transport=httpx.MockTransport(forward_fixture), **config)
+
+    with patch.object(webhook, "validate_outbound_webhook_url", validate_destination), \
+         patch.object(webhook, "httpx", SimpleNamespace(AsyncClient=callback_client)):
+        assert await webhook.replay_pending_webhooks(store) == len(expected)
+        assert await webhook.replay_pending_webhooks(store) == 0
+
+    assert len(callbacks) == len(expected)
+    delivered = {}
+    for body, signature in callbacks:
+        assert_clean(body.decode(), "accepted HTTP callback")
+        expected_signature = hmac.new(CALLBACK_SIGNING_KEY.encode(), body, hashlib.sha256).hexdigest()
+        assert signature == "sha256=" + expected_signature
+        payload = json.loads(body)
+        assert payload["success"] is True and payload["type"] == "completed"
+        event_id = payload["webhookId"]
+        assert event_id not in delivered
+        delivered[event_id] = body.decode()
+    assert delivered == {item["webhookId"]: item["body"] for item in expected}
+
+
+async def qualify(captured, callbacks, logs):
     app.state.job_executor = JobExecutionCoordinator(app.state.job_store, app.state.task_tracker, app)
     ordinary = worker.run_research
     receipt_dir = Path("/proof/receipts")
@@ -151,7 +202,7 @@ async def qualify(captured, logs):
 
     default = {
         "prompt": QUESTION, "search_type": "deep", "max_credits": 4,
-        "webhook": {"url": "https://webhook.example.test/research"},
+        "webhook": {"url": CALLBACK},
     }
     auth = {"Authorization": f"Bearer {os.environ['API_KEY']}"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -203,6 +254,7 @@ async def qualify(captured, logs):
     assert all(preliminary in item["body"] for item in records)
     for item in records:
         assert_clean(item["body"], "terminal callback envelope")
+    await drain_fixture_callbacks(app.state.job_store, records, callbacks)
 
     memory_ids = app.state.redis.smembers("memory:index")
     assert len(memory_ids) == 2, len(memory_ids)
@@ -238,7 +290,9 @@ async def qualify(captured, logs):
         "accepted_http_export_payloads": sum(map(len, captured.values())),
         "request_correlated_logs_and_metrics_clean": True,
         "accessible_shadow_receipt_with_expected_marker": True,
-        "dispatcher_sent_callbacks": False,
+        "dispatcher_sent_callbacks": True,
+        "signed_http_callbacks": len(callbacks),
+        "callback_fixture_used_test_destination_validation": True,
         "external_trace_exporter_exercised": False,
         "held_out_cases": 0,
         "paid_calls": 0,
@@ -250,6 +304,8 @@ handler = logging.StreamHandler(logs)
 root = logging.getLogger()
 handler.setFormatter(root.handlers[0].formatter)
 root.addHandler(handler)
-with fixture_receiver() as captured:
-    evidence = asyncio.run(qualify(captured, logs))
+with fixture_receiver() as (captured, callbacks), \
+     patch.object(worker, "deliver_webhook", defer_inline_delivery), \
+     patch.object(webhook, "_webhook_settings", SimpleNamespace(webhook_secret=CALLBACK_SIGNING_KEY)):
+    evidence = asyncio.run(qualify(captured, callbacks, logs))
 Path("/proof/m13-shadow-output-calibration.json").write_text(json.dumps(evidence) + "\n")
