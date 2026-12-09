@@ -13,8 +13,6 @@ from ..experimental.canonical import admit_canonical_json
 from ..experimental.knowledge import Digest, Identity, Text, text_digest
 from ..experimental.knowledge_context import ContentReference, Count, StrictRecord
 
-PACKET_SCHEMA = "claim-challenge-packet/1"
-
 
 class EvidenceObligation(StrictRecord):
     authority: Text
@@ -86,7 +84,7 @@ class CapturedEvidence(StrictRecord):
 
 
 class ChallengePacket(StrictRecord):
-    schema_version: Literal["claim-challenge-packet/1"] = PACKET_SCHEMA
+    schema_version: Literal["claim-challenge-packet/1"] = "claim-challenge-packet/1"
     scope_id: Identity
     research_id: Identity
     claim_id: Identity
