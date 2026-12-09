@@ -59,6 +59,8 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
     memory.store.return_value = "fixture-memory"
     app.state.research_memory = memory
     output_service = app.state.output_service
+    callbacks = AsyncMock()
+    monkeypatch.setattr(worker, "deliver_webhook", callbacks)
     receipt_dir = tmp_path / "receipts"
     receipt_dir.mkdir(mode=0o700)
 
@@ -166,7 +168,7 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
             "/v2/agent",
             json={
                 "prompt": "Who may access the release?",
-                "force_fresh": True,
+                "webhook": {"url": "https://callback.example.test/research"},
                 "max_credits": 4,
             },
         )
@@ -188,6 +190,23 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
             planner.generate_with_provenance.assert_not_awaited()
             observed_research = True
             with_shadow = await create_and_poll(api)
+            stored = memory.store.await_args.kwargs
+            memory.query.return_value = {
+                "hit": True,
+                "freshness": "fresh",
+                "artifact": {
+                    "artifact": stored["artifact"],
+                    "sources": stored["sources"],
+                    "metadata": stored["metadata"],
+                },
+            }
+            replayed = await create_and_poll(api)
+        await app.state.task_tracker.shutdown()
+        assert replayed["from_cache"] is True
+        assert replayed["result"] == baseline["result"]
+        assert MARKER not in json.dumps(replayed)
+        assert memory.query.await_args.kwargs["fingerprint"] == stored["fingerprint"]
+        planner.generate_with_provenance.assert_awaited_once()
         assert captured_inputs and captured_inputs[0].search_attempts == 2
         assert with_shadow["result"] == baseline["result"]
         assert with_shadow["sources"] == baseline["sources"]
@@ -196,6 +215,12 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
         assert memory.store.await_count == 2
         assert SHADOW_URL in forwarded_scrapes
         assert MARKER not in caplog.text
+        assert all(
+            MARKER not in str(call.args[3]) for call in callbacks.await_args_list
+        )
+        outbox = app.state.job_store.list_pending_webhooks()
+        assert len(outbox) == 3
+        assert all(MARKER not in event["body"] for event in outbox)
 
         output_bodies = []
 
