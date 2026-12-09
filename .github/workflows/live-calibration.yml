@@ -1,11 +1,17 @@
-name: Milestone 13 One-Time Credential Scope Probe
+name: Milestone 13 One-Time Provider Preflight
 
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: Scope fixture or read-only production model inventory
+        required: true
+        default: scope
+        type: choice
+        options: [scope, model_inventory]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
-        required: true
+        required: false
         type: string
 
 permissions: {}
@@ -16,7 +22,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1
+      github.run_attempt == 1 && inputs.mode == 'scope'
     runs-on: [self-hosted, groktopus, docker]
     timeout-minutes: 5
     environment: m13-benchmark-once
@@ -33,3 +39,60 @@ jobs:
           actual=$(printf '%s' "$DISPOSABLE_SENTINEL" | sha256sum | cut -d ' ' -f 1)
           test "$actual" = "$EXPECTED"
           printf '%s\n' 'The approved branch received the fixture credential.' >> "$GITHUB_STEP_SUMMARY"
+
+
+  read-only-production-model:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'model_inventory'
+    runs-on: [self-hosted, groktopus, docker]
+    concurrency:
+      group: groktocrawl-integration-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 5
+    environment: m13-benchmark-once
+    steps:
+      - name: Verify the authorized production model route
+        shell: bash
+        env:
+          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
+          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
+          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          from urllib.parse import urlsplit
+
+          class RefuseRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          key = os.environ["M13_MODEL_KEY"]
+          model = os.environ["M13_MODEL_ALIAS"]
+          base = os.environ["M13_MODEL_BASE"].rstrip("/")
+          url = urlsplit(base)
+          if (not key or not model or url.scheme != "https" or not url.hostname
+                  or any((url.username, url.password, url.query, url.fragment))):
+              raise SystemExit("Production model preflight configuration incomplete")
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirect())
+          req = urllib.request.Request(base + "/models", headers={"Authorization": "Bearer " + key})
+          try:
+              with opener.open(req, timeout=10) as result:
+                  raw = result.read(2_000_001)
+                  if len(raw) > 2_000_000:
+                      raise SystemExit("Production model inventory exceeds its response limit")
+                  models = json.loads(raw)["data"]
+          except (OSError, KeyError, ValueError, urllib.error.HTTPError):
+              raise SystemExit("Read-only production model inventory unavailable")
+          if not any(row.get("id") == model for row in models):
+              raise SystemExit("Configured model was missing from the production inventory")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("The configured production model was present in its authenticated inventory.\n")
+              summary.write("Provider completions sent: 0. Held-out cases sent: 0.\n")
+          PYCODE
