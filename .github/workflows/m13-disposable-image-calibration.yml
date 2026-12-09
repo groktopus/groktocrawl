@@ -1,0 +1,60 @@
+name: Milestone 13 Disposable Image Calibration
+
+on:
+  push:
+    branches: [codex/m13-hosted-image-calibration]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'groktopus/groktocrawl'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
+      CANDIDATE_REVISION: 12f3e17a9a2fc2b8111d144c85241b1c27314f27
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 12f3e17a9a2fc2b8111d144c85241b1c27314f27
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build and check exact disposable candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_REVISION"
+          git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
+          source_tree=$(git rev-parse 'HEAD^{tree}')
+          scratch=$(mktemp -d)
+          image=m13-local-calibration
+          trap 'docker image rm "$image" >/dev/null 2>&1 || true; rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/context"
+          git archive --format=tar HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile > "$scratch/source.tar"
+          test "$(git get-tar-commit-id < "$scratch/source.tar")" = "$CANDIDATE_REVISION"
+          archive_sha=$(sha256sum "$scratch/source.tar" | cut -d ' ' -f1)
+          tar -xf "$scratch/source.tar" -C "$scratch/context"
+
+          docker build --pull --tag "$image"             --build-arg "BASE_IMAGE=$BASE_IMAGE"             --build-arg "M13_REVISION=$CANDIDATE_REVISION"             --build-arg "M13_SOURCE_TREE=$source_tree"             --file "$scratch/context/deploy/m13-benchmark/Dockerfile" "$scratch/context"
+
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$CANDIDATE_REVISION"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.groktopus.benchmark.source-tree"}}' "$image")" = "$source_tree"
+          docker run --rm --network none --entrypoint python "$image" -m scripts.serve_m13_candidate --help >/dev/null
+          docker run --rm --network none --entrypoint python "$image" -m scripts.run_m13_provider_meter --help >/dev/null
+          docker run --rm --network none --entrypoint python "$image" -m scripts.run_m13_claim_shadow --help >/dev/null
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          jq -n --arg revision "$CANDIDATE_REVISION" --arg tree "$source_tree"             --arg archive "$archive_sha" --arg base "$BASE_IMAGE" --arg image "$image_id"             '{schema_version:"m13-hosted-image-calibration/1",revision:$revision,source_tree:$tree,
+              source_archive_sha256:$archive,base_image:$base,image_id:$image,
+              entry_points_imported:true,network_during_smoke:"none",paid_calls:0,held_out_cases:0}'             > m13-image-calibration.json
+
+      - name: Retain sanitized build evidence
+        uses: actions/upload-artifact@v7
+        with:
+          name: m13-hosted-image-calibration
+          path: m13-image-calibration.json
+          if-no-files-found: error
+          retention-days: 14
