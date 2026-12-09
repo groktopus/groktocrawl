@@ -155,6 +155,59 @@ async def test_paired_shadow_arms_share_input_and_detect_a_targeted_contradictio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("markdown", "fetch_outcome", "disposition"),
+    [
+        (
+            "The July notice corrects the June announcement: access is limited to selected tenants until September.",
+            "captured",
+            "contradicted",
+        ),
+        (BASELINE, "reused", "unresolved"),
+    ],
+)
+async def test_date_scope_correction_distinguishes_new_and_duplicate_evidence(
+    job, adapters, markdown, fetch_outcome, disposition
+):
+    note_url = "https://example.test/release-notes"
+    dated_proposal = PROPOSAL | {
+        "obligation": PROPOSAL["obligation"]
+        | {"temporal_scope": "July after the June announcement"},
+    }
+    adapters.planner.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-proposals/1",
+                "proposals": [dated_proposal],
+            }
+        ),
+        resolved_model="planner-actual",
+    )
+    adapters.fetch.return_value = {"success": True, "data": {"markdown": markdown}}
+    adapters.fetch.side_effect = None
+
+    result = await run_shadow_challenge(job, adapters)
+
+    assert result.followup.fetch_outcomes == {note_url: fetch_outcome}
+    assert result.followup.fetch_attempts == result.followup.credits_used == 1
+    (assessment,) = result.assessments
+    assert assessment.finding.disposition == disposition
+    assert (
+        assessment.packet.proposal.obligation.temporal_scope
+        == "July after the June announcement"
+    )
+    if disposition == "contradicted":
+        (passage,) = assessment.finding.passages
+        assert passage.quote == markdown
+        (capture,) = result.followup.captures
+        assert passage.content_ref.snapshot_id == capture.snapshot_id
+        assert capture.text[passage.start : passage.end] == markdown
+    else:
+        assert not result.followup.captures
+        assert not assessment.finding.passages
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("exception", "expected"),
     [
         (httpx.ReadTimeout, "Scraper request timed out"),
