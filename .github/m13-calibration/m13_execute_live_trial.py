@@ -158,29 +158,32 @@ def isolate_allocation(arm, image, raw_input, leaf):
 def collect_pair(options, control, treatment, allocation, output):
     mount, keeper = isolate_allocation(control, options["candidate"], allocation, "collector")
     collector = control.reserve_container("paired-collector")
-    docker(
-        "run", "-d", "--name", collector, "--network", control.private, *RESTRICTIONS,
-        "--sysctl", "net.ipv4.ip_forward=0", "--mount", mount,
-        "--entrypoint", "sleep", options["candidate"], "infinity",
-    )
-    docker("network", "connect", treatment.private, collector)
-    if docker("exec", collector, "cat", "/proc/sys/net/ipv4/ip_forward").strip() != b"0":
-        raise IsolationFailure("Trusted collector cannot forward between arms")
     try:
         docker(
-            "exec", "-i", collector, "python", "-c", COLLECT,
-            stdin=json.dumps({
-                "control_url": f"http://{control.name('worker')}:{WORKER_PORT}",
-                "treatment_url": f"http://{treatment.name('worker')}:{WORKER_PORT}",
-                "control_token": control.api_key,
-                "treatment_token": treatment.api_key,
-                "launch_sha": options["launch_sha"],
-                "trial_id": options["trial_id"],
-            }).encode(),
-            timeout=2 * (options["deadline_ms"] / 1000) + 45,
+            "run", "-d", "--name", collector, "--network", control.private, *RESTRICTIONS,
+            "--sysctl", "net.ipv4.ip_forward=0", "--mount", mount,
+            "--entrypoint", "sleep", options["candidate"], "infinity",
         )
+        docker("network", "connect", treatment.private, collector)
+        if docker("exec", collector, "cat", "/proc/sys/net/ipv4/ip_forward").strip() != b"0":
+            raise IsolationFailure("Trusted collector cannot forward between arms")
+        try:
+            docker(
+                "exec", "-i", collector, "python", "-c", COLLECT,
+                stdin=json.dumps({
+                    "control_url": f"http://{control.name('worker')}:{WORKER_PORT}",
+                    "treatment_url": f"http://{treatment.name('worker')}:{WORKER_PORT}",
+                    "control_token": control.api_key,
+                    "treatment_token": treatment.api_key,
+                    "launch_sha": options["launch_sha"],
+                    "trial_id": options["trial_id"],
+                }).encode(),
+                timeout=2 * (options["deadline_ms"] / 1000) + 45,
+            )
+        finally:
+            docker("cp", f"{keeper}:/proof/receipts/.", str(output))
     finally:
-        docker("cp", f"{keeper}:/proof/receipts/.", str(output))
+        control.remove_if_present(collector)
 
 
 def run_combined(options, allocation, root):
