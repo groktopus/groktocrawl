@@ -283,3 +283,7 @@ that the verifier saw. Its private receipt binds the ordered packet digests
 and records the output and usage for independent grading. This control has
 no search or fetch dispatch and cannot access the verifier verdict or frozen
 reference judgments.
+
+Use `--image` on `scripts.run_m13_claim_shadow` for the component trials in
+the same verified container. The embedded revision must match the launch
+manifest, including when running the fixed-packet incumbent control.

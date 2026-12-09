@@ -29,7 +29,7 @@ from agent.research.claim_retrieval import FirstPassSnapshot
 from agent.research.claim_shadow import ShadowJob, ShadowRun, run_shadow_challenge
 from agent.research.claim_shadow_store import write_shadow_receipt
 
-from scripts.prepare_m13_work_order import read_launch_step
+from scripts.prepare_m13_work_order import read_launch_step, source_revision
 from scripts.run_m13_claim_shadow import open_shadow_adapters
 from scripts.run_m13_deep_pair import deep_request, write_receipt
 
@@ -183,18 +183,10 @@ def main() -> int:
         parser.error("the disposable API requires a valid port")
     if not os.environ.get("API_KEY"):
         parser.error("set the disposable API credential")
-    if args.image:
-        revision = os.environ.get("GROKTOCRAWL_REVISION", "")
-        if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
-            parser.error("the verified image requires an embedded source revision")
-    else:
-        revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip()
-        if subprocess.run(
-            ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=ROOT
-        ).returncode:
-            parser.error("the launch requires an unchanged candidate checkout")
+    try:
+        revision = source_revision(ROOT, image=args.image)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     raw, _ = read_launch_step(
         args.launch_dir,
         manifest_sha256=args.launch_sha256,

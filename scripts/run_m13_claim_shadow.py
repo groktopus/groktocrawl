@@ -37,7 +37,7 @@ from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
 
 from scripts.m13_fixed_control import run_fixed_control
-from scripts.prepare_m13_work_order import read_launch_step
+from scripts.prepare_m13_work_order import read_launch_step, source_revision
 
 _MAX_CASE_BYTES = 20 * 1024 * 1024
 
@@ -100,18 +100,7 @@ async def _run(args: argparse.Namespace) -> str:
     if args.launch_dir is None:
         raw = _read_case(args.case)
     else:
-        revision = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=ROOT,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        clean = subprocess.run(
-            ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=ROOT, check=False
-        )
-        if clean.returncode:
-            raise ValueError("approved launch requires an unchanged candidate checkout")
+        revision = source_revision(ROOT, image=args.image)
         raw, step = read_launch_step(
             args.launch_dir,
             manifest_sha256=args.launch_sha256,
@@ -196,6 +185,11 @@ def main() -> int:
     parser.add_argument("--launch-sha256")
     parser.add_argument("--trial")
     parser.add_argument("--step", type=int)
+    parser.add_argument(
+        "--image",
+        action="store_true",
+        help="Use the source revision embedded in the verified disposable image",
+    )
     parser.add_argument("--fixed-control", action="store_true")
     parser.add_argument(
         "--receipt-dir", type=Path, help="Owner-private trial directory"
@@ -211,6 +205,8 @@ def main() -> int:
         choices=("fixed_packet", "ordinary_followup", "targeted_followup"),
     )
     args = parser.parse_args()
+    if args.image and args.launch_dir is None:
+        parser.error("--image requires an approved launch")
     if args.fixed_control and (args.launch_dir is None or args.step != 2):
         parser.error("--fixed-control uses step 2 of an approved launch")
     if args.prepare_baseline and args.reuse_plan_from:

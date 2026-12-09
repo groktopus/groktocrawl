@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -170,6 +171,23 @@ class LaunchStep(Record):
         "prepare_baseline", "fixed_packet", "ordinary_followup", "targeted_followup"
     ]
     reuse_plan_from: Literal["fixed_packet"] | None = None
+
+
+def source_revision(root: Path, *, image: bool) -> str:
+    """Read the embedded revision or verify an unchanged candidate checkout."""
+    if image:
+        revision = os.environ.get("GROKTOCRAWL_REVISION", "")
+        if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+            raise ValueError("the verified image requires an embedded source revision")
+        return revision
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=root, text=True
+    ).strip()
+    if subprocess.run(
+        ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=root
+    ).returncode:
+        raise ValueError("the approved launch requires an unchanged candidate checkout")
+    return revision
 
 
 def _read_input(path: Path) -> bytes:
