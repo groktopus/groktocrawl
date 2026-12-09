@@ -7,7 +7,7 @@ import logging
 import os
 import subprocess
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -68,6 +68,33 @@ def _read_case(path: Path) -> bytes:
     return raw
 
 
+@asynccontextmanager
+async def open_shadow_adapters():
+    route = VerifierRoute(
+        name=_required("VERIFIER_ROUTE"),
+        expected_model=_required("VERIFIER_RESOLVED_MODEL"),
+    )
+    async with AsyncExitStack() as clients:
+        planner = _model("PLANNER")
+        clients.push_async_callback(planner.close)
+        verifier = _model("VERIFIER")
+        clients.push_async_callback(verifier.close)
+        search_client = SearXNGClient(_endpoint("SEARCH_URL"))
+        clients.push_async_callback(search_client.close)
+        scraper_client = ScraperClient(_endpoint("SCRAPER_URL"))
+        clients.push_async_callback(scraper_client.close)
+
+        async def search(query: str, limit: int):
+            return await search_client.search(
+                query, limit=limit, raise_on_rate_limit=True
+            )
+
+        async def fetch(url: str):
+            return await scraper_client.scrape(url, lightweight_only=True)
+
+        yield ShadowAdapters(planner, verifier, route, search, fetch)
+
+
 async def _run(args: argparse.Namespace) -> str:
     if args.launch_dir is None:
         raw = _read_case(args.case)
@@ -117,10 +144,6 @@ async def _run(args: argparse.Namespace) -> str:
         job = replace(prepared.ordinary_job, arm=args.prepared_arm)
     else:
         job = TypeAdapter(ShadowJob).validate_json(raw)
-    route = VerifierRoute(
-        name=_required("VERIFIER_ROUTE"),
-        expected_model=_required("VERIFIER_RESOLVED_MODEL"),
-    )
     shared_plan = None
     if args.reuse_plan_from:
         shared = read_shadow_receipt(
@@ -133,32 +156,10 @@ async def _run(args: argparse.Namespace) -> str:
             raise ValueError("selected receipt has no plan")
         shared_plan = shared.result.plan
 
-    async with AsyncExitStack() as clients:
-        planner = _model("PLANNER")
-        clients.push_async_callback(planner.close)
-        verifier = _model("VERIFIER")
-        clients.push_async_callback(verifier.close)
-        search_client = SearXNGClient(_endpoint("SEARCH_URL"))
-        clients.push_async_callback(search_client.close)
-        scraper_client = ScraperClient(_endpoint("SCRAPER_URL"))
-        clients.push_async_callback(scraper_client.close)
-
-        async def search(query: str, limit: int):
-            return await search_client.search(
-                query, limit=limit, raise_on_rate_limit=True
-            )
-
-        async def fetch(url: str):
-            return await scraper_client.scrape(url, lightweight_only=True)
-
-        # Never dispatch twice for an identity, including after an interrupted
-        # or ambiguous run. A new arm or trial must have its own allocation.
+    async with open_shadow_adapters() as adapters:
+        # An ambiguous dispatch keeps its reservation across retries.
         reserve_shadow_dispatch(args.receipt_dir, job)
-        result = await run_shadow_challenge(
-            job,
-            ShadowAdapters(planner, verifier, route, search, fetch),
-            shared_plan=shared_plan,
-        )
+        result = await run_shadow_challenge(job, adapters, shared_plan=shared_plan)
         write_shadow_receipt(args.receipt_dir, job, result)
     return result.outcome
 

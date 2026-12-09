@@ -51,13 +51,23 @@ def _verify_revision(client: httpx.Client, expected: str) -> None:
         raise ValueError("disposable service does not report its allocated revision")
 
 
-def _write(path: Path, payload: dict) -> None:
+def write_receipt(path: Path, payload: dict) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
+
+
+def deep_request(question: str, credits: int) -> dict:
+    return {
+        "prompt": question,
+        "search_type": "deep",
+        "stream": False,
+        "force_fresh": True,
+        "max_credits": credits,
+    }
 
 
 def _measure(
@@ -79,20 +89,14 @@ def _measure(
         response = request(
             "POST",
             "/v2/agent",
-            json={
-                "prompt": fields.objective,
-                "search_type": "deep",
-                "stream": False,
-                "force_fresh": True,
-                "max_credits": fields.total_credits,
-            },
+            json=deep_request(fields.objective, fields.total_credits),
         )
         if response.get("success") is not True or not isinstance(
             response.get("id"), str
         ):
             raise ValueError("submission returned no accepted job")
         job_id = str(UUID(response["id"]))
-        _write(directory / f"{arm}.admitted.json", {"job_id": job_id})
+        write_receipt(directory / f"{arm}.admitted.json", {"job_id": job_id})
         while True:
             polled = request("GET", f"/v2/agent/{job_id}")
             state = polled.get("status")
@@ -111,7 +115,7 @@ def _measure(
     except (ValueError, httpx.HTTPError):
         status = "submission_unconfirmed" if job_id is None else "poll_unavailable"
 
-    _write(
+    write_receipt(
         directory / f"{arm}.json",
         {
             "job_id": job_id,
@@ -172,7 +176,7 @@ def run_pair(
     ]
     if order.mode == "targeted_followup":
         ordered.reverse()
-    _write(
+    write_receipt(
         directory / "assignment.json",
         {
             "trial_id": trial_id,
@@ -187,7 +191,7 @@ def run_pair(
         _measure(client, directory, arm, fields)
     _verify_revision(control, incumbent)
     _verify_revision(treatment, candidate)
-    _write(directory / "verified.json", {"endpoint_revisions_verified": True})
+    write_receipt(directory / "verified.json", {"endpoint_revisions_verified": True})
 
 
 def main() -> int:

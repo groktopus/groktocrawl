@@ -209,3 +209,26 @@ a job may already have started. Reconcile incomplete admissions against the
 disposable job stores. Confirm image and configuration digests outside the
 process. Collect provider usage, egress and side-effect evidence separately
 before grading the sealed pairs.
+
+### Starting the combined candidate
+
+Start the candidate against the disposable Valkey, search, scraper and model
+services defined in the isolation receipt. Set a trial-specific `API_KEY`,
+disable output destinations, and configure the provider routes described above.
+Give ordinary research and the challenge separate shares of the common search,
+scrape and elapsed-time ceilings. Allow one challenge planner call and at most
+two verifier calls.
+
+```bash
+uv run --no-sync python -m scripts.serve_m13_candidate \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --port 19080
+```
+
+This standalone loopback process serves the sealed request through the normal
+create-and-poll job coordinator. The candidate uses the retained first pass for
+targeted retrieval and places its checks ahead of the preliminary synthesis.
+An unassessed candidate job fails without publishing a checked answer. The
+private `combined-<trial>` directory retains the challenge packet, assessment
+and provider-call receipts. Keep it across interruptions. Start the untouched
+incumbent separately and use the paired collector to run the assigned order.
