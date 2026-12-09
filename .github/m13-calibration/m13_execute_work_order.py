@@ -66,6 +66,7 @@ def execute_batch(root, launch, launch_sha, policy):
     trials = root / "trials"
     trials.mkdir(mode=0o700)
     policy["baseline_revision"] = manifest["baseline_revision"]
+    policy["search_config"] = Path(os.environ["M13_SEARCH_CONFIG"])
     statuses = {}
     for row in manifest["trials"]:
         case = f"{row['case_id']}-{row['repetition']:02d}"

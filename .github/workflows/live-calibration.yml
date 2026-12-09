@@ -8,9 +8,17 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, brave_search, metered_routes, metered_search_only, offline_fixture]
+        options: [scope, model_inventory, brave_search, metered_routes, metered_search_only, offline_fixture, held_out]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
+        required: false
+        type: string
+      launch_digest:
+        description: SHA-256 of the operator-sealed work order
+        required: false
+        type: string
+      policy_digest:
+        description: SHA-256 of the operator-sealed execution policy
         required: false
         type: string
 
@@ -154,12 +162,12 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && (inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only' || inputs.mode == 'offline_fixture')
+      github.run_attempt == 1 && (inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only' || inputs.mode == 'offline_fixture' || inputs.mode == 'held_out')
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
       group: groktocrawl-integration-${{ github.repository }}
       cancel-in-progress: false
-    timeout-minutes: 12
+    timeout-minutes: 180
     environment: m13-benchmark-once
     permissions:
       contents: read
@@ -202,6 +210,7 @@ jobs:
           printf 'FROM %s\nCOPY m13_brave*meter.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
       - name: Exercise one synthetic allocation through the actual provider meters
+        if: inputs.mode != 'held_out'
         shell: bash
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
@@ -210,13 +219,62 @@ jobs:
           M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
           M13_ROUTE_STAGE: ${{ inputs.mode == 'offline_fixture' && 'offline_fixture' || inputs.mode == 'metered_search_only' && 'search_only' || 'all' }}
         run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
+      - name: Execute the sealed held-out work order
+        if: inputs.mode == 'held_out'
+        shell: bash
+        env:
+          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
+          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
+          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
+          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
+          M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
+          M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
+          M13_TRIAL_CAPSULE: ${{ secrets.M13_TRIAL_CAPSULE }}
+          M13_POLICY_JSON: ${{ secrets.M13_EXECUTION_POLICY }}
+          M13_RECEIPT_CERT: ${{ secrets.M13_RECEIPT_CERT }}
+          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
+          M13_POLICY_SHA: ${{ inputs.policy_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          inputs=$(mktemp -d "$RUNNER_TEMP/m13-inputs.XXXXXX")
+          trap 'rm -rf -- "$inputs"' EXIT
+          printf '%s' "$M13_POLICY_JSON" > "$inputs/policy.json"
+          printf '%s\n' "$M13_RECEIPT_CERT" > "$inputs/operator.crt"
+          mkdir -m 755 "$inputs/slopsearx"
+          docker run --rm --network none --entrypoint python \
+            ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30 \
+            -c 'import json; from slopsearx.config import load_config; print(json.dumps({
+              "engines": {key: {"enabled": key == "brave"} for key in load_config().engines},
+              "default_engines": ["brave"], "enable_suggestions": False, "routing": {"enabled": False}}))' \
+            > "$inputs/slopsearx/config.yaml"
+          export M13_SEARCH_CONFIG="$inputs/slopsearx/config.yaml"
+          unset M13_POLICY_JSON M13_RECEIPT_CERT
+          python3 qualification/.github/m13-calibration/m13_execute_work_order.py \
+            --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" \
+            --policy "$inputs/policy.json" --policy-sha256 "$M13_POLICY_SHA" \
+            --launch-sha256 "$M13_LAUNCH_SHA" --certificate "$inputs/operator.crt" \
+            --encrypted-output "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+      - name: Retain encrypted private benchmark receipts
+        id: encrypted-receipt-upload
+        if: always() && inputs.mode == 'held_out'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-encrypted-private-receipts
+          path: ${{ runner.temp }}/m13-private-${{ github.run_id }}.cms
+          retention-days: 7
+          if-no-files-found: error
       - name: Retain aggregate fixture accounting
-        if: always()
+        if: always() && inputs.mode != 'held_out' 
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m13-live-route-preflight
           path: ${{ runner.temp }}/m13-live-route-receipt.json
           retention-days: 7
+      - name: Remove task-owned encrypted staging copy
+        if: always() && inputs.mode == 'held_out' && steps.encrypted-receipt-upload.outcome == 'success'
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
       - name: Remove task-owned images
         if: always()
         shell: bash
