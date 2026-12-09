@@ -172,6 +172,27 @@ class LaunchStep(Record):
     reuse_plan_from: Literal["fixed_packet"] | None = None
 
 
+def _read_input(path: Path) -> bytes:
+    with path.open("rb") as handle:
+        raw = handle.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("materialized work order exceeds its input allowance")
+    return raw
+
+
+def read_launch_manifest(launch_dir: Path, manifest_sha256: str) -> dict:
+    raw = _read_input(launch_dir / "launch.json")
+    if hashlib.sha256(raw).hexdigest() != manifest_sha256:
+        raise ValueError("launch manifest differs from the approved bytes")
+    launch = json.loads(raw)
+    if (
+        not isinstance(launch, dict)
+        or launch.get("schema_version") != "m13-materialized-shadow-launch/1"
+    ):
+        raise ValueError("unexpected launch manifest schema")
+    return launch
+
+
 def read_launch_step(
     launch_dir: Path,
     *,
@@ -186,19 +207,7 @@ def read_launch_step(
     if not 1 <= step_number <= 4:
         raise ValueError("trial step must be in the range 1..4")
 
-    def read(path: Path) -> bytes:
-        with path.open("rb") as handle:
-            raw = handle.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            raise ValueError("materialized work order exceeds its input allowance")
-        return raw
-
-    raw = read(launch_dir / "launch.json")
-    if hashlib.sha256(raw).hexdigest() != manifest_sha256:
-        raise ValueError("launch manifest differs from the approved bytes")
-    launch = json.loads(raw)
-    if launch.get("schema_version") != "m13-materialized-shadow-launch/1":
-        raise ValueError("unexpected launch manifest schema")
+    launch = read_launch_manifest(launch_dir, manifest_sha256)
     if launch.get("candidate_revision") != candidate_revision:
         raise ValueError("checkout does not match the approved candidate revision")
     matches = [
@@ -212,7 +221,7 @@ def read_launch_step(
     expected_path = f"cases/{trial_id}.json"
     if trial["allocation_path"] != expected_path or len(trial["commands"]) != 4:
         raise ValueError("invalid path or step count in materialized trial")
-    data = read(launch_dir / expected_path)
+    data = _read_input(launch_dir / expected_path)
     if hashlib.sha256(data).hexdigest() != trial["allocation_sha256"]:
         raise ValueError("case allocation differs from the approved bytes")
     return data, LaunchStep.model_validate(trial["commands"][step_number - 1])

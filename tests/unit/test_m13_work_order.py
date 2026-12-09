@@ -5,12 +5,14 @@ import stat
 import subprocess
 import sys
 
+import httpx
 import pytest
 from agent.research.claim_baseline import BaselineAllocation, BaselinePreparation
 from pydantic import ValidationError
 
 from scripts import run_m13_claim_shadow
 from scripts.prepare_m13_work_order import materialize, read_launch_step
+from scripts.run_m13_deep_pair import run_pair
 
 
 @pytest.fixture
@@ -227,3 +229,115 @@ def test_cli_checks_candidate_and_reserves_one_private_dispatch(
     monkeypatch.setattr(sys, "argv", [*expected_argv, "--receipt-dir", str(tmp_path)])
     with pytest.raises(SystemExit, match="2"):
         run_m13_claim_shadow.main()
+
+
+@pytest.mark.parametrize(
+    "trial_id, first_arm",
+    [
+        ("m13-000000000001-01", "control"),
+        ("m13-000000000001-02", "treatment"),
+    ],
+)
+def test_deep_pair_binds_revisions_and_times_terminal_jobs(
+    order, tmp_path, trial_id, first_arm
+):
+    directory = tmp_path / "deep"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    submitted = []
+    request_ids = {
+        "control": "21ba7188-4f80-4d7a-9267-943703017d9c",
+        "treatment": "55ea8285-e217-4cc1-87bd-83837423be82",
+    }
+    routes = {
+        "control": order["baseline_revision"],
+        "treatment": order["candidate_revision"],
+    }
+
+    def handler(request):
+        arm = request.url.host
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"runtime": {"revision": routes[arm]}})
+        if request.method == "POST":
+            assert request.url.path == "/v2/agent"
+            assert json.loads(request.content) == {
+                "prompt": "What changed?",
+                "search_type": "deep",
+                "stream": False,
+                "force_fresh": True,
+                "max_credits": order["total_credits"],
+            }
+            submitted.append(arm)
+            return httpx.Response(200, json={"success": True, "id": request_ids[arm]})
+        assert request.url.path == f"/v2/agent/{request_ids[arm]}"
+        return httpx.Response(
+            200, json={"status": "completed", "data": {"result": arm}}
+        )
+
+    transport = httpx.MockTransport(handler)
+    with (
+        httpx.Client(base_url="http://control", transport=transport) as control,
+        httpx.Client(base_url="http://treatment", transport=transport) as treatment,
+    ):
+        routes["treatment"] = "e" * 40
+        with pytest.raises(ValueError, match="allocated revision"):
+            run_pair(directory, digest, trial_id, control, treatment)
+        assert submitted == []
+        routes["treatment"] = order["candidate_revision"]
+        run_pair(directory, digest, trial_id, control, treatment)
+        with pytest.raises(FileExistsError):
+            run_pair(directory, digest, trial_id, control, treatment)
+
+    assert len(submitted) == 2 and submitted[0] == first_arm
+    results = directory / "receipts" / f"deep-{trial_id}"
+    assert json.loads((results / "assignment.json").read_bytes())["order"] == submitted
+    assert (results / "verified.json").exists()
+    for arm, job_id in request_ids.items():
+        receipt = results / f"{arm}.json"
+        record = json.loads(receipt.read_bytes())
+        assert record["job_id"] == job_id
+        assert record["elapsed_ms"] >= 0
+        assert record["terminal_response"]["data"]["result"] == arm
+        assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
+
+
+def test_deep_pair_records_missing_admission_without_a_second_dispatch(order, tmp_path):
+    directory = tmp_path / "failures"
+    materialize(encoded(order), directory)
+    digest = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    requests = []
+
+    def handler(revision, request):
+        requests.append((revision, request.method, request.url.path))
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"runtime": {"revision": revision}})
+        if revision == order["baseline_revision"]:
+            raise httpx.ReadTimeout("simulated unknown POST outcome", request=request)
+        assert request.method == "POST"
+        return httpx.Response(503, json={"success": False})
+
+    with (
+        httpx.Client(
+            base_url="http://control",
+            transport=httpx.MockTransport(
+                lambda request: handler(order["baseline_revision"], request)
+            ),
+        ) as control,
+        httpx.Client(
+            base_url="http://treatment",
+            transport=httpx.MockTransport(
+                lambda request: handler(order["candidate_revision"], request)
+            ),
+        ) as treatment,
+    ):
+        run_pair(directory, digest, "m13-000000000001-01", control, treatment)
+    assert [path for _, method, path in requests if method == "POST"] == [
+        "/v2/agent",
+        "/v2/agent",
+    ]
+    folder = directory / "receipts" / "deep-m13-000000000001-01"
+    assert json.loads((folder / "control.json").read_bytes())["status"] == "deadline"
+    assert (
+        json.loads((folder / "treatment.json").read_bytes())["status"]
+        == "submission_unconfirmed"
+    )

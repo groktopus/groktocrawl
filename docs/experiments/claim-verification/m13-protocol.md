@@ -186,3 +186,26 @@ The incumbent commit identifies the separate deep-job comparator. This launch
 collects the common first pass from the verified candidate checkout's ordinary
 path. Run and qualify the incumbent and candidate deep jobs separately at the
 create-and-poll boundary.
+
+## Measuring the paired HTTP jobs
+
+Give the disposable incumbent and combined candidate distinct loopback ports and
+enforce namespace, egress and storage isolation before issuing a job. Set their
+individual API authentication in `GROKTOCRAWL_M13_CONTROL_API_KEY` and
+`GROKTOCRAWL_M13_TREATMENT_API_KEY`. Configure both jobs to the admitted model,
+search policy, deadline and ceilings. The combined candidate must already
+activate the experimental composition in its disposable instance.
+
+```bash
+uv run --no-sync python -m scripts.run_m13_deep_pair \
+  --launch-dir private-launch --launch-sha256 "$APPROVED_LAUNCH_SHA256" \
+  --trial m13-000000000001-01 --control-port 18080 --treatment-port 19080
+```
+
+The command checks both reported revisions, submits each allocated deep job
+once in counterbalanced order, and saves the admission, terminal response and
+create-to-poll time privately. A retained reservation prevents redispatch when
+a job may already have started. Reconcile incomplete admissions against the
+disposable job stores. Confirm image and configuration digests outside the
+process. Collect provider usage, egress and side-effect evidence separately
+before grading the sealed pairs.
