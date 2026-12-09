@@ -5,9 +5,12 @@ scratch="$(mktemp -d "${GITHUB_WORKSPACE:?}/.m13-fixture.XXXXXX")"
 chmod 700 "$scratch"
 image=m13-isolated-calibration
 keeper=$(id -u):$(id -g)
+proof_volume="m13-proof-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
+proof_keeper="$proof_volume-keeper"
+proof_mount="type=volume,source=$proof_volume,target=/proof"
 trial=m13-000000000001-01
 containers=(m13-control m13-treatment m13-control-store m13-treatment-store m13-control-fixture m13-treatment-fixture m13-external-fixture)
-containers+=(m13-output-store m13-output-vector)
+containers+=(m13-output-store m13-output-vector "$proof_keeper")
 networks=(m13-control-net m13-treatment-net m13-external-net m13-output-net)
 cleanup() {
   local code=$?
@@ -18,6 +21,7 @@ cleanup() {
   fi
   docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
   docker network rm "${networks[@]}" >/dev/null 2>&1 || true
+  docker volume rm "$proof_volume" >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf -- "$scratch"
   return "$code"
@@ -40,10 +44,19 @@ docker image inspect "$BASE_IMAGE" --format '{{index .Config.Labels "org.opencon
 for network in "${networks[@]}"; do
   python3 "$calibration_dir/docker-fixture-network.py" "$network"
 done
+docker volume create "$proof_volume" >/dev/null
+docker run -d --name "$proof_keeper" --network none --user 0:0 \
+  --mount "$proof_mount" --entrypoint sleep "$image" infinity >/dev/null
+docker exec "$proof_keeper" chown "$keeper" /proof
+copy_proof() {
+  docker cp "$1" "$proof_keeper:/proof/$2"
+  docker exec "$proof_keeper" chown -R "$keeper" "/proof/$2"
+}
+copy_proof "$calibration_dir/hosted-m13-fixture.py" hosted-m13-fixture.py
 fixture() {
   docker run -d --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
-    --security-opt no-new-privileges --mount "type=bind,src=$calibration_dir/hosted-m13-fixture.py,dst=/fixture.py,readonly" \
-    --entrypoint python "$image" /fixture.py >/dev/null
+    --security-opt no-new-privileges --mount "$proof_mount,readonly" \
+    --entrypoint python "$image" /proof/hosted-m13-fixture.py >/dev/null
 }
 for arm in control treatment external; do
   fixture "$arm"
@@ -68,10 +81,11 @@ allocation = {
 }
 materialize(json.dumps(allocation).encode(), Path("/proof/launch"))
 PY
+copy_proof "$scratch/allocate.py" allocate.py
 docker run --rm --network none --user "$keeper" \
-  -e BASE_REVISION -e CANDIDATE_REVISION --mount "type=bind,src=$scratch,dst=/proof" \
+  -e BASE_REVISION -e CANDIDATE_REVISION --mount "$proof_mount" \
   --entrypoint python "$image" /proof/allocate.py
-launch_sha="$(sha256sum "$scratch/launch/launch.json" | cut -d ' ' -f 1)"
+launch_sha="$(docker exec "$proof_keeper" sha256sum /proof/launch/launch.json | cut -d ' ' -f 1)"
 for arm in control treatment; do
   docker run -d --name "m13-$arm-store" --network "m13-$arm-net" "$store_image" \
     valkey-server --save "" --appendonly no >/dev/null
@@ -104,7 +118,7 @@ docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" -e "GROKTOCRAWL_REVISION=$BASE_REVISION" "$BASE_IMAGE" >/dev/null
 docker run -d --name m13-treatment --network m13-treatment-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/treatment.env" --user "$keeper" \
-  --mount "type=bind,src=$scratch/launch,dst=/proof/launch" "$image" \
+  --mount "$proof_mount" "$image" \
   python -m scripts.serve_m13_candidate --image "${launch_args[@]}" --bind-host 0.0.0.0 --port 8080 >/dev/null
 ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 for arm in control treatment; do
@@ -166,8 +180,9 @@ assert (control["status"], treatment["status"]) == ("completed", "completed")
 assert "## Claim checks" not in control["terminal_response"]["data"]["result"]
 assert "**Contradicted**" in treatment["terminal_response"]["data"]["result"]
 PY
+copy_proof "$scratch/pair.py" pair.py
 docker run --rm --network host --user "$keeper" --cap-drop ALL \
-  --mount "type=bind,src=$scratch,dst=/proof" \
+  --mount "$proof_mount" \
   --entrypoint python "$image" /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
 redaction_log="$(docker exec --user "$keeper" m13-treatment python -c '
 import asyncio
@@ -221,7 +236,8 @@ assert ordinary.plan == targeted.plan
 assert ordinary.assessments[0].finding.disposition == "unresolved"
 assert targeted.assessments[0].finding.disposition == "contradicted"
 PY
-docker run --rm --network none --user "$keeper" --mount "type=bind,src=$scratch,dst=/proof,readonly" \
+copy_proof "$scratch/compare.py" compare.py
+docker run --rm --network none --user "$keeper" --mount "$proof_mount,readonly" \
   --entrypoint python "$image" /proof/compare.py
 jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg store "$store_image" \
   '{schema_version:"m13-hosted-container-isolation/1",candidate_revision:$revision,baseline_revision:$baseline,
@@ -300,13 +316,14 @@ with httpx.Client(
             "job_id": fresh["id"], "result_sha256": hashlib.sha256(result.encode()).hexdigest(),
         }))
 PYCODE
+copy_proof "$scratch/rollback.py" rollback.py
 
 docker rm -f m13-control >/dev/null
 docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" "$image" \
   python -m uvicorn agent.app:app --host 0.0.0.0 --port 8080 >/dev/null
 docker run --rm --network host --user "$keeper" --cap-drop ALL \
-  --mount "type=bind,src=$scratch,dst=/proof" --entrypoint python "$image" \
+  --mount "$proof_mount" --entrypoint python "$image" \
   /proof/rollback.py "$(ip m13-control)" "$CANDIDATE_REVISION" upgrade
 
 rollback_start="$(date +%s)"
@@ -314,7 +331,7 @@ docker rm -f m13-control >/dev/null
 docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" "$rollback_image" >/dev/null
 docker run --rm --network host --user "$keeper" --cap-drop ALL \
-  --mount "type=bind,src=$scratch,dst=/proof,readonly" --entrypoint python "$image" \
+  --mount "$proof_mount,readonly" --entrypoint python "$image" \
   /proof/rollback.py "$(ip m13-control)" "$rollback_revision" rollback
 elapsed_seconds=$(($(date +%s) - rollback_start))
 jq -n --arg candidate "$CANDIDATE_REVISION" --arg rollback "$rollback_revision" \
@@ -337,6 +354,7 @@ docker run -d --name m13-output-vector --network m13-output-net "$vector_image" 
 mkdir "$scratch/output"
 cp "$calibration_dir/hosted-m13-fixture.py" "$scratch/output/hosted_m13_fixture.py"
 cp "$calibration_dir/hosted-m13-output-boundary.py" "$scratch/output/qualify.py"
+copy_proof "$scratch/output" output
 sed -E 's@http://m13-treatment-fixture:8085@http://127.0.0.1:8085@g; s@VALKEY_HOST=m13-treatment-store@VALKEY_HOST=m13-output-store@' \
   "$scratch/treatment.env" > "$scratch/output.env"
 cat >> "$scratch/output.env" <<'ENV'
@@ -348,7 +366,7 @@ GROKTOCRAWL_OUTPUTS_JSON={"default_destinations":["control"],"destinations":[{"n
 ENV
 docker run --rm --network m13-output-net --user "$keeper" --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/output.env" \
-  -e CANDIDATE_REVISION --mount "type=bind,src=$scratch/output,dst=/proof" \
+  -e CANDIDATE_REVISION --mount "$proof_mount" \
   --entrypoint sh "$image" -ec '
     python -c "import socket,time
 for host, port in [(\"m13-output-store\", 6379), (\"m13-output-vector\", 6333)]:
@@ -361,8 +379,9 @@ for host, port in [(\"m13-output-store\", 6379), (\"m13-output-vector\", 6333)]:
                 raise
             time.sleep(0.25)
 "
-    python /proof/qualify.py
+    python /proof/output/qualify.py
   '
+docker cp "$proof_keeper:/proof/m13-shadow-output-calibration.json" "$scratch/m13-shadow-output-calibration.json"
 jq --arg valkey "$store_image" --arg qdrant "$vector_image" \
   '. + {valkey_image:$valkey,qdrant_image:$qdrant}' \
-  "$scratch/output/m13-shadow-output-calibration.json" > m13-shadow-output-calibration.json
+  "$scratch/m13-shadow-output-calibration.json" > m13-shadow-output-calibration.json

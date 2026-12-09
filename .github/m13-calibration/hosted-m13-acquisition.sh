@@ -84,10 +84,11 @@ class Origin(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("0.0.0.0", 8085), Origin).serve_forever()
 PY
 
-docker run -d --name "$prefix-origin" --network "$network" --network-alias m13-paper.test \
+docker create --name "$prefix-origin" --network "$network" --network-alias m13-paper.test \
   --network-alias m13-undeclared-paper.test --cap-drop ALL --security-opt no-new-privileges \
-  --mount "type=bind,src=$scratch/origin.py,dst=/origin.py,readonly" \
   --entrypoint python "$BASE_IMAGE" /origin.py >/dev/null
+docker cp "$scratch/origin.py" "$prefix-origin:/origin.py"
+docker start "$prefix-origin" >/dev/null
 docker run --rm --network none --entrypoint python "$search" -c '
 import json
 from slopsearx.config import load_config
@@ -100,11 +101,12 @@ print(json.dumps({
 }))
 ' > "$scratch/search.yaml"
 chmod 644 "$scratch/search.yaml"
-docker run -d --name "$prefix-search" --network "$network" --cap-drop ALL \
+docker create --name "$prefix-search" --network "$network" --cap-drop ALL \
   --security-opt no-new-privileges -e "VALKEY_URL=redis://$prefix-store:6379/0" \
-  --mount "type=bind,src=$scratch/search.yaml,dst=/etc/slopsearx/config.yaml,readonly" \
   -e ENGINE_BRAVE_API_KEY=synthetic-brave-key \
   -e ENGINE_BRAVE_BASE_URL=http://m13-paper.test:8085/res/v1/web/search "$search" >/dev/null
+docker cp "$scratch/search.yaml" "$prefix-search:/etc/slopsearx/config.yaml"
+docker start "$prefix-search" >/dev/null
 docker run -d --name "$prefix-scraper" --network "$network" --cap-drop ALL \
   --security-opt no-new-privileges -e "VALKEY_HOST=$prefix-store" -e VALKEY_DB=1 \
   -e SCRAPER_PRIVATE_URL_ALLOWLIST=m13-paper.test -e SCRAPER_POLITENESS_ENABLED=1 \
