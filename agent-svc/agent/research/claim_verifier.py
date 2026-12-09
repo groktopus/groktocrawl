@@ -104,6 +104,26 @@ class VerifierAttempt(StrictRecord):
         return self
 
 
+def assessment_payload(packet: ChallengePacket) -> str:
+    """Serialize the claim, obligation and the exact permitted passages."""
+    return json.dumps(
+        {
+            "claim": packet.proposal.claim,
+            "obligation": packet.proposal.obligation.model_dump(mode="json"),
+            "evidence": [
+                {
+                    "span_id": passage.passage_id,
+                    "origin_id": source.origin_id,
+                    "text": passage.quote,
+                }
+                for source in packet.evidence
+                for passage in source.passages
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
 async def verify_challenge(
     llm: LLMClient,
     packet: ChallengePacket,
@@ -138,25 +158,9 @@ async def verify_challenge(
     if not generator_models or route.expected_model in generator_models:
         return receipt("not_independent")
 
-    passages = [
-        (source.origin_id, passage)
-        for source in packet.evidence
-        for passage in source.passages
-    ]
-    if not passages:
+    payload = assessment_payload(packet)
+    if not any(source.passages for source in packet.evidence):
         return receipt("empty_packet")
-    spans = [
-        {"span_id": p.passage_id, "origin_id": origin, "text": p.quote}
-        for origin, p in passages
-    ]
-    payload = json.dumps(
-        {
-            "claim": packet.proposal.claim,
-            "obligation": packet.proposal.obligation.model_dump(mode="json"),
-            "evidence": spans,
-        },
-        ensure_ascii=False,
-    )
 
     remaining = packet.budget.elapsed_ms / 1_000 - (time.monotonic() - started)
     if remaining <= 0:
@@ -182,7 +186,9 @@ async def verify_challenge(
             completion.content.encode("utf-8"), schema_version=_SCHEMA
         )
         verdict = BlindedVerdict.model_validate_json(document.data)
-        verdict.validate_spans({p.passage_id for _, p in passages})
+        verdict.validate_spans(
+            {p.passage_id for source in packet.evidence for p in source.passages}
+        )
     except ValueError:
         return receipt("invalid_output", completion)
     return receipt("assessed", completion, verdict)

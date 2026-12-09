@@ -10,8 +10,11 @@ from agent.llm import LLMClient, LLMCompletion
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_retrieval import FollowupCapture
 from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
+from agent.research.claim_shadow_store import ShadowReceiptBundle
 from agent.research.claim_verifier import VerifierRoute
 from agent.searxng_client import SearchHealth
+
+from scripts.m13_fixed_control import run_fixed_control
 
 PREVIEW_NOTE = "Version 2 remains in preview and is limited to selected tenants."
 BASELINE = "The vendor's announcement says Version 2 is available."
@@ -496,3 +499,32 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
     )
     assert receipt.result.assessments[0].finding.disposition == "contradicted"
     assert receipt.result.assessments[0].attempt.output_tokens == 5
+
+
+@pytest.mark.asyncio
+async def test_fixed_control_receives_exact_treatment_packet_and_cannot_redispatch(
+    job, adapters, tmp_path
+):
+    fixed_job = replace(job, arm="fixed_packet")
+    treatment = await run_shadow_challenge(fixed_job, adapters)
+    bundle = ShadowReceiptBundle(job=fixed_job, result=treatment)
+    incumbent = AsyncMock(spec=LLMClient)
+    incumbent.generate_with_provenance.return_value = LLMCompletion(
+        "The supplied announcement does not establish general availability.",
+        resolved_model="incumbent",
+    )
+
+    directory = tmp_path / "control"
+    assert await run_fixed_control(bundle, incumbent, directory) == "complete"
+    sent = incumbent.generate_with_provenance.call_args.kwargs["user_prompt"]
+    assert (
+        sent
+        == adapters.verifier.generate_with_provenance.call_args.kwargs["user_prompt"]
+    )
+    assert set(json.loads(sent)) == {"claim", "obligation", "evidence"}
+    receipt = json.loads((directory / "control.json").read_bytes())
+    assert receipt["packet_digests"] == [treatment.assessments[0].packet.input_digest()]
+    assert receipt["assessments"][0]["reported_model"] == "incumbent"
+    with pytest.raises(FileExistsError):
+        await run_fixed_control(bundle, incumbent, directory)
+    incumbent.generate_with_provenance.assert_awaited_once()

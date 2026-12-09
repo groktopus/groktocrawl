@@ -14,7 +14,7 @@ ENV GROKTOCRAWL_REVISION=${M13_REVISION} \
 
 COPY agent-svc/agent/ agent-svc/agent/
 COPY common/ common/
-COPY scripts/prepare_m13_work_order.py scripts/run_m13_claim_shadow.py \
+COPY scripts/m13_fixed_control.py scripts/prepare_m13_work_order.py scripts/run_m13_claim_shadow.py \
      scripts/run_m13_deep_pair.py scripts/run_m13_provider_meter.py \
      scripts/serve_m13_candidate.py scripts/
 

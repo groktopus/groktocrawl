@@ -36,6 +36,7 @@ from agent.research.claim_verifier import VerifierRoute
 from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
 
+from scripts.m13_fixed_control import run_fixed_control
 from scripts.prepare_m13_work_order import read_launch_step
 
 _MAX_CASE_BYTES = 20 * 1024 * 1024
@@ -123,6 +124,27 @@ async def _run(args: argparse.Namespace) -> str:
         args.prepared_arm = None if args.prepare_baseline else step.mode
         args.reuse_plan_from = step.reuse_plan_from
 
+    if args.fixed_control:
+        allocation = BaselineAllocation.model_validate_json(raw)
+        fixed = read_shadow_receipt(
+            args.receipt_dir,
+            scope_id=allocation.scope_id,
+            research_id=allocation.research_id,
+            arm="fixed_packet",
+        )
+        if (
+            fixed.job.objective != allocation.objective
+            or fixed.job.policy_version != allocation.policy_version
+        ):
+            raise ValueError("fixed packet does not match the frozen trial")
+        llm = _model("BASELINE")
+        try:
+            return await run_fixed_control(
+                fixed, llm, args.receipt_dir / f"fixed-control-{args.trial}"
+            )
+        finally:
+            await llm.close()
+
     if args.prepare_baseline:
         allocation = BaselineAllocation.model_validate_json(raw)
         providers = BaselineProviders(
@@ -174,6 +196,7 @@ def main() -> int:
     parser.add_argument("--launch-sha256")
     parser.add_argument("--trial")
     parser.add_argument("--step", type=int)
+    parser.add_argument("--fixed-control", action="store_true")
     parser.add_argument(
         "--receipt-dir", type=Path, help="Owner-private trial directory"
     )
@@ -188,6 +211,8 @@ def main() -> int:
         choices=("fixed_packet", "ordinary_followup", "targeted_followup"),
     )
     args = parser.parse_args()
+    if args.fixed_control and (args.launch_dir is None or args.step != 2):
+        parser.error("--fixed-control uses step 2 of an approved launch")
     if args.prepare_baseline and args.reuse_plan_from:
         parser.error("--reuse-plan-from applies only to a shadow arm")
     launch_parameters = (args.launch_sha256, args.trial, args.step)

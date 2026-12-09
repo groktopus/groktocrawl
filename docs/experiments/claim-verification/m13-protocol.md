@@ -275,3 +275,11 @@ address, so a collector on another machine can use an SSH local forward
 bound to loopback. Mount the materialized launch and private receipt
 directory for the allocated trial. Keep the provider credential in the meter
 process and use a separate disposable credential between the worker and meter.
+
+For the fixed-packet interpretation control, first retain step 2's exact
+verifier packets, then invoke the same step with `--fixed-control`. The
+incumbent synthesis route receives the exact claim, obligation and passages
+that the verifier saw. Its private receipt binds the ordered packet digests
+and records the output and usage for independent grading. This control has
+no search or fetch dispatch and cannot access the verifier verdict or frozen
+reference judgments.
