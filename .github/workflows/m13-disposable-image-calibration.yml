@@ -14,12 +14,12 @@ jobs:
     timeout-minutes: 15
     env:
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
-      CANDIDATE_REVISION: a1dc312848385145dd50cdda8f8cb5c6e44fa278
+      CANDIDATE_REVISION: 0698adab1c90ddd8c1380dc10d02eb902b5df54d
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: a1dc312848385145dd50cdda8f8cb5c6e44fa278
+          ref: 0698adab1c90ddd8c1380dc10d02eb902b5df54d
           fetch-depth: 0
           persist-credentials: false
 
