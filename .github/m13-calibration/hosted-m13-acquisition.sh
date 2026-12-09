@@ -44,6 +44,9 @@ class Origin(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         return
 
+    def do_HEAD(self):
+        self.do_GET()
+
     def do_GET(self):
         request = urlsplit(self.path)
         if request.path == "/res/v1/web/search":
@@ -66,7 +69,8 @@ class Origin(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
 ThreadingHTTPServer(("0.0.0.0", 8085), Origin).serve_forever()
 PY
@@ -75,8 +79,21 @@ docker run -d --name "$prefix-origin" --network "$network" --network-alias m13-p
   --network-alias m13-undeclared-paper.test --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=bind,src=$scratch/origin.py,dst=/origin.py,readonly" \
   --entrypoint python "$BASE_IMAGE" /origin.py >/dev/null
+docker run --rm --network none --entrypoint python "$search" -c '
+import json
+from slopsearx.config import load_config
+
+print(json.dumps({
+    "engines": {key: {"enabled": key == "brave"} for key in load_config().engines},
+    "default_engines": ["brave"],
+    "enable_suggestions": False,
+    "routing": {"enabled": False},
+}))
+' > "$scratch/search.yaml"
+chmod 644 "$scratch/search.yaml"
 docker run -d --name "$prefix-search" --network "$network" --cap-drop ALL \
   --security-opt no-new-privileges -e "VALKEY_URL=redis://$prefix-store:6379/0" \
+  --mount "type=bind,src=$scratch/search.yaml,dst=/etc/slopsearx/config.yaml,readonly" \
   -e ENGINE_BRAVE_API_KEY=synthetic-brave-key \
   -e ENGINE_BRAVE_BASE_URL=http://m13-paper.test:8085/res/v1/web/search "$search" >/dev/null
 docker run -d --name "$prefix-scraper" --network "$network" --cap-drop ALL \
@@ -117,7 +134,7 @@ async def compare():
     search, scraper = SearXNGClient(search_url), ScraperClient(scraper_url)
     try:
         rows, health = await search.search(
-            "synthetic Aurora correction", limit=4, engines=["brave"],
+            "synthetic Aurora correction", limit=4,
             raise_on_rate_limit=True,
         )
         assert {item["url"] for item in rows} == {"http://m13-paper.test:8085/article"}, (rows, health)
