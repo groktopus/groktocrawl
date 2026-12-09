@@ -254,8 +254,9 @@ async def test_receipt_rejects_nonprivate_store_or_changed_capture(
         )
 
 
+@pytest.mark.parametrize("prepare_first", [False, True])
 def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
-    job, tmp_path, monkeypatch
+    job, tmp_path, monkeypatch, prepare_first
 ):
     import os
     import subprocess
@@ -263,9 +264,14 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pathlib import Path
-    from urllib.parse import urlsplit
+    from urllib.parse import parse_qs, urlsplit
 
-    from agent.research.claim_shadow_store import read_shadow_receipt
+    from agent.research.claim_baseline import BaselineAllocation
+    from agent.research.claim_shadow_store import (
+        read_baseline_preparation,
+        read_shadow_receipt,
+    )
+    from agent.research.prompts import QUERY_INTELLIGENCE_SYSTEM_PROMPT
     from pydantic import TypeAdapter
 
     requests = []
@@ -283,15 +289,51 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
             pass
 
         def do_GET(self):
-            requests.append(urlsplit(self.path).path)
-            self.respond({"results": [{"url": "https://example.test/release-notes"}]})
+            parsed = urlsplit(self.path)
+            requests.append(parsed.path)
+            query = parse_qs(parsed.query).get("q", [""])[0]
+            slug = (
+                "announcements"
+                if query in {"initial query", "ordinary gap"}
+                else "release-notes"
+            )
+            self.respond({"results": [{"url": f"https://example.test/{slug}"}]})
 
         def do_POST(self):
             requests.append(self.path)
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/scrape":
-                assert body["lightweight_only"] is True
-                self.respond({"success": True, "data": {"markdown": PREVIEW_NOTE}})
+                targeted = body["url"].endswith("/release-notes")
+                if targeted:
+                    assert body["lightweight_only"] is True
+                self.respond(
+                    {
+                        "success": True,
+                        "data": {"markdown": PREVIEW_NOTE if targeted else BASELINE},
+                    }
+                )
+                return
+            if body["model"] == "baseline-alias":
+                instructions = body["messages"][0]["content"]
+                if instructions == QUERY_INTELLIGENCE_SYSTEM_PROMPT:
+                    response = json.dumps(
+                        {
+                            "focused_queries": ["initial query"],
+                            "research_strategy": "deep",
+                        }
+                    )
+                elif instructions.startswith("You are a research gap analyzer."):
+                    response = json.dumps({"topics": ["ordinary gap"]})
+                else:
+                    response = "The public announcement is the available record [1]."
+                self.respond(
+                    {
+                        "model": "baseline-actual",
+                        "choices": [
+                            {"message": {"content": response}, "finish_reason": "stop"}
+                        ],
+                    }
+                )
                 return
             if body["model"] == "planner-alias":
                 output = {
@@ -329,7 +371,21 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
     directory = tmp_path / "receipts"
     directory.mkdir(mode=0o700)
     case_path = tmp_path / "approved-case.json"
-    case_path.write_bytes(TypeAdapter(ShadowJob).dump_json(job))
+    allocation = BaselineAllocation(
+        schema_version="claim-baseline-allocation/1",
+        objective=job.objective,
+        scope_id=job.scope_id,
+        research_id=job.research_id,
+        policy_version=job.policy_version,
+        total_searches=2,
+        total_credits=2,
+        deadline_ms=5000,
+        followup=job.budget,
+    )
+    if prepare_first:
+        case_path.write_text(allocation.model_dump_json())
+    else:
+        case_path.write_bytes(TypeAdapter(ShadowJob).dump_json(job))
     script = Path(__file__).resolve().parents[2] / "scripts/run_m13_claim_shadow.py"
     command = (
         sys.executable,
@@ -343,6 +399,8 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         address = f"http://127.0.0.1:{server.server_port}"
         config = {
+            "BASELINE_URL": f"{address}/v1",
+            "BASELINE_MODEL": "baseline-alias",
             "PLANNER_URL": f"{address}/v1",
             "PLANNER_MODEL": "planner-alias",
             "VERIFIER_URL": f"{address}/v1",
@@ -354,12 +412,42 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
         }
         for name, value in config.items():
             monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", value)
+        monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_KEY", "fixture")
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_PLANNER_KEY", "fixture")
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_VERIFIER_KEY", "fixture")
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            if prepare_first:
+                prepared = subprocess.run(
+                    (*command, "--prepare-baseline"),
+                    env=os.environ.copy(),
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                assert prepared.returncode == 0, prepared.stderr
+                assert prepared.stdout == "Shadow trial recorded (complete).\n"
+                baseline = read_baseline_preparation(directory, allocation)
+                assert baseline.ordinary_job is not None
+                assert baseline.ordinary_job.ordinary_queries == ("ordinary gap",)
+                assert baseline.ordinary_job.baseline_captures[0].text == BASELINE
+                assert baseline.ordinary_job.budget.search_queries == 1
+                assert [call.stage for call in baseline.provider_calls] == [
+                    "plan",
+                    "gap_detection",
+                    "synthesis",
+                ]
+                assert all(
+                    call.resolved_model == "baseline-actual"
+                    for call in baseline.provider_calls
+                )
+                assert all(
+                    call.outcome == "success" for call in baseline.provider_calls
+                )
+                command = (*command, "--prepared-arm", "targeted_followup")
             result = subprocess.run(
                 command,
                 env=os.environ.copy(),
@@ -384,7 +472,20 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
             server.shutdown()
             thread.join(timeout=3)
 
+    baseline_requests = (
+        [
+            "/v1/chat/completions",
+            "/search",
+            "/scrape",
+            "/v1/chat/completions",
+            "/search",
+            "/v1/chat/completions",
+        ]
+        if prepare_first
+        else []
+    )
     assert requests == [
+        *baseline_requests,
         "/v1/chat/completions",
         "/search",
         "/scrape",

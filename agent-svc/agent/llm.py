@@ -9,7 +9,9 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -187,6 +189,33 @@ class LLMCompletion:
     resolved_model: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class ProviderCall:
+    stage: str
+    requested_model: str
+    resolved_model: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+    outcome: str
+    elapsed_ms: int
+
+
+_provider_calls: ContextVar[list[ProviderCall] | None] = ContextVar(
+    "research_provider_calls", default=None
+)
+
+
+@contextmanager
+def collect_provider_calls() -> Iterator[list[ProviderCall]]:
+    """Collect transport receipts without copying prompts or model responses."""
+    calls: list[ProviderCall] = []
+    token = _provider_calls.set(calls)
+    try:
+        yield calls
+    finally:
+        _provider_calls.reset(token)
 
 
 class LLMClient:
@@ -600,6 +629,10 @@ class LLMClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        resolved_model: str | None = None
+        input_tokens: int | None = None
+        output_tokens: int | None = None
+        cancelled = False
         try:
             resp = await self._client.post(
                 self._completion_url(),
@@ -634,24 +667,24 @@ class LLMClient:
                 raise ProviderOutputError(
                     detail="LLM provider returned malformed JSON"
                 ) from exc
-            content = _completion_content(result)
-            model = result.get("model")
+            model = result.get("model") if isinstance(result, dict) else None
             resolved_model = (
                 model
                 if isinstance(model, str) and model.strip() and len(model) <= 200
                 else None
             )
             diagnostics = _safe_provider_diagnostics(
-                finish_reason=None, refusal_present=False, usage=result.get("usage")
+                finish_reason=None,
+                refusal_present=False,
+                usage=result.get("usage") if isinstance(result, dict) else None,
             )
-            return LLMCompletion(
-                content,
-                resolved_model,
-                diagnostics.get("prompt_tokens"),
-                diagnostics.get("completion_tokens"),
-            )
+            input_tokens = diagnostics.get("prompt_tokens")
+            output_tokens = diagnostics.get("completion_tokens")
+            content = _completion_content(result)
+            return LLMCompletion(content, resolved_model, input_tokens, output_tokens)
 
-        except JobCancelledError:
+        except (JobCancelledError, asyncio.CancelledError):
+            cancelled = True
             raise
         except RetryableRateLimitError:
             outcome = "rate_limited"
@@ -682,6 +715,18 @@ class LLMClient:
             logger.error("LLM call failed (%s)", type(e).__name__)
             raise ProviderOutputError(detail="LLM call failed") from e
         finally:
+            if (calls := _provider_calls.get()) is not None:
+                calls.append(
+                    ProviderCall(
+                        stage,
+                        self.model,
+                        resolved_model,
+                        input_tokens,
+                        output_tokens,
+                        "cancelled" if cancelled else outcome,
+                        int((time.monotonic() - started) * 1_000),
+                    )
+                )
             observe_elapsed(
                 _LLM_CALL_SECONDS, _LLM_CALL_SECONDS_HELP, {"stage": stage}, started
             )
