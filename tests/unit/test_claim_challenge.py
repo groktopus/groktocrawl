@@ -17,7 +17,17 @@ from agent.research.claim_challenge import (
     ClaimProposal,
     EvidenceObligation,
 )
-from agent.research.claim_verifier import VerifierRoute, verify_challenge
+from agent.research.claim_report import (
+    AssessedRevision,
+    assess_claim,
+    render_claim_findings,
+)
+from agent.research.claim_verifier import (
+    BlindedVerdict,
+    VerifierAttempt,
+    VerifierRoute,
+    verify_challenge,
+)
 from pydantic import ValidationError
 
 SOURCE = "Édition notes: availability is limited to the preview."
@@ -305,3 +315,111 @@ class TestLLMCompletionProvenance:
                 await verifier_transport.generate_with_provenance("system", "question")
         assert "LLM API error 500" in caplog.text
         assert "private shadow material" not in caplog.text
+
+
+def _attempt(
+    packet,
+    *,
+    verdict="supported",
+    confidence=92,
+    reason="Release note.",
+    status="assessed",
+):
+    span_id = packet.evidence[0].passages[0].passage_id
+    assessment = (
+        BlindedVerdict(
+            schema_version="claim-challenge-verdict/1",
+            verdict=verdict,
+            evidence_span_ids=(span_id,),
+            contradiction_span_ids=(span_id,) if verdict == "contradicted" else (),
+            confidence=confidence,
+            reason=reason,
+        )
+        if status == "assessed"
+        else None
+    )
+    return VerifierAttempt(
+        input_digest=packet.input_digest(),
+        route="fixture-route",
+        requested_model="fixture-requested",
+        resolved_model="fixture-verifier" if assessment is not None else None,
+        elapsed_ms=3,
+        status=status,
+        assessment=assessment,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "verdict", "confidence", "expected"),
+    [
+        ("empty_packet", "supported", 92, "skipped"),
+        ("provider_failure", "supported", 92, "unresolved"),
+        ("assessed", "insufficient", 92, "unresolved"),
+        ("assessed", "supported", 69, "unresolved"),
+        ("assessed", "supported", 70, "supported"),
+        ("assessed", "contradicted", 92, "contradicted"),
+    ],
+)
+def test_report_preserves_review_disposition(
+    packet, status, verdict, confidence, expected
+):
+    result = assess_claim(
+        packet, _attempt(packet, status=status, verdict=verdict, confidence=confidence)
+    )
+    assert result.disposition == expected
+    assert result.revised_claim is None
+    if confidence < 70:
+        assert result.reason == "The verdict did not meet the confidence requirement."
+
+
+@pytest.mark.parametrize(
+    ("kind", "first_verdict"),
+    [("narrowed", "insufficient"), ("corrected", "contradicted")],
+)
+def test_report_accepts_only_revision_with_its_own_matching_assessment(
+    packet, kind, first_verdict
+):
+    revision = ChallengePacket.model_validate(
+        packet.model_copy(
+            update={
+                "claim_revision": packet.claim_revision + 1,
+                "proposal": packet.proposal.model_copy(
+                    update={"claim": "Preview access is limited to selected groups."}
+                ),
+            }
+        )
+    )
+    first = _attempt(packet, verdict=first_verdict)
+    stale = AssessedRevision(kind=kind, packet=revision, attempt=_attempt(packet))
+    assert assess_claim(packet, first, revision=stale).revised_claim is None
+
+    assessed = AssessedRevision(kind=kind, packet=revision, attempt=_attempt(revision))
+    finding = assess_claim(packet, first, revision=assessed)
+    assert finding.disposition == kind
+    assert finding.revised_claim == revision.proposal.claim
+    assert len(finding.passages) == 1
+    passage = finding.passages[0]
+    assert passage.content_ref == packet.evidence[0].content_ref
+    assert SOURCE[passage.start : passage.end] == passage.quote
+    assert text_digest(passage.quote) == passage.quote_digest
+
+
+def test_report_rendering_preserves_resolvable_passage_and_escapes_model_markup(packet):
+    result = assess_claim(
+        packet, _attempt(packet, reason="[trace](https://example.test)\n<script>")
+    )
+    passage = result.passages[0]
+    assert assess_claim(packet, None).disposition == "unchecked"
+    assert render_claim_findings(()) == ""
+    assert render_claim_findings((result,)) == "\n".join(
+        [
+            "## Claim checks",
+            "",
+            r"**Supported** — The feature is available only in preview\.",
+            "",
+            r"\[trace\]\(https\:\/\/example\.test\) \<script\>",
+            "",
+            f"- limited to the preview ({passage.passage_id.replace('-', chr(92) + '-')}, "
+            f"offsets {passage.start}–{passage.end})",
+        ]
+    )
