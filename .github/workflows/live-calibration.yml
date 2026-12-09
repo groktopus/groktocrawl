@@ -172,7 +172,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 7998ff653175e068f546024d9e71e812495c45f5
+      M13_CANDIDATE_REVISION: 40a8dc72b50897d085ff9220c052738c2be6e22c
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -180,7 +180,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 7998ff653175e068f546024d9e71e812495c45f5
+          ref: 40a8dc72b50897d085ff9220c052738c2be6e22c
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
