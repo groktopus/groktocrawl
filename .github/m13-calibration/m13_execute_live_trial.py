@@ -1,0 +1,296 @@
+"""Orchestrate frozen jobs on the approved runner without exposing review inputs."""
+
+import argparse
+import contextlib
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+from m13_live_docker import RESTRICTIONS, Window, docker
+from m13_rehearse_live_routes import READY
+from m13_trial_capsule import verified_entries
+
+MODEL_METER = "scripts.run_m13_provider_meter"
+SEARCH_METER = "scripts.m13_brave_meter"
+WORKER_PORT = "8080"
+FIXTURE_ABSENT_HOSTS = ("browser-svc:127.0.0.1", "portal-svc:127.0.0.1")
+COLLECT = """
+import json
+import sys
+from pathlib import Path
+
+import httpx
+from scripts.run_m13_deep_pair import run_pair
+
+settings = json.load(sys.stdin)
+with httpx.Client(
+    base_url=settings["control_url"],
+    headers={"Authorization": "Bearer " + settings["control_token"]},
+    timeout=10, trust_env=False,
+) as control, httpx.Client(
+    base_url=settings["treatment_url"],
+    headers={"Authorization": "Bearer " + settings["treatment_token"]},
+    timeout=10, trust_env=False,
+) as treatment:
+    run_pair(Path("/proof"), settings["launch_sha"], settings["trial_id"], control, treatment)
+"""
+
+
+def open_arm(stack, options, leaf, terminal):
+    arm = stack.enter_context(Window(options["prefix"], leaf, options["scratch"]))
+    model_ledger, model_keeper = arm.seed_volume("model-ledger", options["meter"])
+    search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
+    for name, module, volume, port, settings, argv in (
+        (
+            "model-meter", MODEL_METER, model_ledger, "19101",
+            {
+                "GROKTOCRAWL_M13_PROVIDER_URL": options["provider_url"],
+                "GROKTOCRAWL_M13_PROVIDER_KEY": options["provider_key"],
+                "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
+            },
+            (
+                "--model", options["incumbent"], "--model", options["verifier"],
+                "--max-calls", str(options["model_max"][leaf]),
+            ),
+        ),
+        (
+            "brave-meter", SEARCH_METER, search_ledger, "19102",
+            {
+                "GROKTOCRAWL_M13_BRAVE_KEY": options["brave_key"],
+                "GROKTOCRAWL_M13_BRAVE_METER_KEY": arm.search_key,
+            },
+            ("--max-calls", str(options["search_max"][leaf])),
+        ),
+    ):
+        arm.broker(
+            name, options["meter"], module, settings,
+            ("serve", "--ledger", "/proof", "--bind-host", "0.0.0.0", "--port", port, *argv),
+            volume,
+        )
+    stack.callback(seal_meter_windows, arm, terminal, model_keeper, search_keeper)
+    settings = arm.acquisition(options["search_config"])
+    settings.update({
+        "LLM_MODEL": options["incumbent"],
+        "AGENT_MAX_SEARCHES_PER_REQUEST": str(options["total_searches"]),
+        # Both arms use disposable job and scrape stores. External research
+        # embeddings and output destinations are unavailable in this topology.
+        "SEMANTIC_URL": "http://127.0.0.1:9",
+        "QDRANT_URL": "http://127.0.0.1:9",
+    })
+    wait_services(
+        options["candidate"], arm.private,
+        {arm.name("model-meter"): 19101, arm.name("brave-meter"): 19102,
+         arm.name("search"): 8080, arm.name("scraper"): 8001},
+    )
+    return arm, settings
+
+
+def wait_services(image, network, targets):
+    args = tuple(value for service, port in targets.items() for value in (service, str(port)))
+    docker(
+        "run", "--rm", "--network", network, *RESTRICTIONS, "--entrypoint", "python",
+        image, "-c", READY, *args,
+    )
+
+
+def seal_meter_windows(arm, target, model_keeper, search_keeper):
+    target.mkdir(mode=0o700, exist_ok=False)
+    for name, leaf, keeper in (("model", "model-meter", model_keeper), ("search", "brave-meter", search_keeper)):
+        docker("stop", "--time", "15", arm.name(leaf))
+        destination = target / name
+        destination.mkdir(mode=0o700)
+        docker("cp", f"{keeper}:/proof/.", str(destination))
+        for receipt in destination.iterdir():
+            if not re.fullmatch(r"[a-f0-9]{32}(?:\.intent)?\.json", receipt.name):
+                raise RuntimeError("Unexpected file in disposable meter ledger")
+            receipt.chmod(0o600)
+
+
+class IsolationFailure(RuntimeError):
+    """The benchmark must stop before dispatching another held-out case."""
+
+
+def verify_worker(arm, worker):
+    raw = docker("inspect", worker)
+    result, = json.loads(raw)
+    if set(result["NetworkSettings"]["Networks"]) != {arm.private} or result["HostConfig"]["PortBindings"]:
+        raise IsolationFailure("Benchmark worker admitted an undeclared network or published port")
+    if any(mount["Type"] != "volume" or mount["Destination"] != "/proof"
+           for mount in result["Mounts"]):
+        raise IsolationFailure("Benchmark worker mounted an undeclared path")
+    settings = dict(item.split("=", 1) for item in result["Config"]["Env"] if "=" in item)
+    if settings.get("GROKTOCRAWL_OUTPUTS_JSON") or settings.get("WEBHOOK_SECRET"):
+        raise IsolationFailure("Benchmark worker enabled a production publication sink")
+
+
+def shadow_settings(options, arm, settings):
+    return {
+        **settings,
+        "GROKTOCRAWL_SHADOW_BASELINE_URL": settings["LLM_BASE_URL"],
+        "GROKTOCRAWL_SHADOW_BASELINE_MODEL": options["incumbent"],
+        "GROKTOCRAWL_SHADOW_BASELINE_KEY": arm.model_key,
+        "GROKTOCRAWL_SHADOW_PLANNER_URL": settings["LLM_BASE_URL"],
+        "GROKTOCRAWL_SHADOW_PLANNER_MODEL": options["incumbent"],
+        "GROKTOCRAWL_SHADOW_PLANNER_KEY": arm.model_key,
+        "GROKTOCRAWL_SHADOW_VERIFIER_URL": settings["LLM_BASE_URL"],
+        "GROKTOCRAWL_SHADOW_VERIFIER_MODEL": options["verifier"],
+        "GROKTOCRAWL_SHADOW_VERIFIER_KEY": arm.model_key,
+        "GROKTOCRAWL_SHADOW_VERIFIER_ROUTE": "frozen-independent-route",
+        "GROKTOCRAWL_SHADOW_VERIFIER_RESOLVED_MODEL": options["resolved_verifier"],
+        "GROKTOCRAWL_SHADOW_SEARCH_URL": settings["SEARXNG_URL"],
+        "GROKTOCRAWL_SHADOW_SCRAPER_URL": settings["SCRAPER_URL"],
+    }
+
+
+def isolate_allocation(arm, image, raw_input, leaf):
+    volume, keeper = arm.seed_volume(
+        leaf, image, inputs=((raw_input / "launch.json", "launch.json"),
+                             (raw_input / "cases", "cases")),
+    )
+    docker("exec", keeper, "mkdir", "-m", "0700", "/proof/receipts")
+    return f"type=volume,source={volume},target=/proof", keeper
+
+
+def collect_pair(options, control, treatment, allocation, output):
+    mount, keeper = isolate_allocation(control, options["candidate"], allocation, "collector")
+    collector = control.reserve_container("paired-collector")
+    docker(
+        "run", "-d", "--name", collector, "--network", control.private, *RESTRICTIONS,
+        "--sysctl", "net.ipv4.ip_forward=0", "--mount", mount,
+        "--entrypoint", "sleep", options["candidate"], "infinity",
+    )
+    docker("network", "connect", treatment.private, collector)
+    if docker("exec", collector, "cat", "/proc/sys/net/ipv4/ip_forward").strip() != b"0":
+        raise IsolationFailure("Trusted collector cannot forward between arms")
+    try:
+        docker(
+            "exec", "-i", collector, "python", "-c", COLLECT,
+            stdin=json.dumps({
+                "control_url": f"http://{control.name('worker')}:{WORKER_PORT}",
+                "treatment_url": f"http://{treatment.name('worker')}:{WORKER_PORT}",
+                "control_token": control.api_key,
+                "treatment_token": treatment.api_key,
+                "launch_sha": options["launch_sha"],
+                "trial_id": options["trial_id"],
+            }).encode(),
+            timeout=2 * (options["deadline_ms"] / 1000) + 45,
+        )
+    finally:
+        docker("cp", f"{keeper}:/proof/receipts/.", str(output))
+
+
+def run_combined(options, allocation, root):
+    meter = root / "meter"
+    meter.mkdir(mode=0o700)
+    evidence = root / "receipts"
+    evidence.mkdir(mode=0o700)
+    with contextlib.ExitStack() as stack:
+        control, control_env = open_arm(stack, options, "control", meter / "control")
+        treatment, treatment_env = open_arm(stack, options, "treatment", meter / "treatment")
+        control_env["GROKTOCRAWL_REVISION"] = options["baseline_revision"]
+        control.create_worker("worker", options["baseline"], control_env, hosts=FIXTURE_ABSENT_HOSTS)
+        mount, keeper = isolate_allocation(treatment, options["candidate"], allocation, "private-launch")
+        treatment.create_worker(
+            "worker", options["candidate"], shadow_settings(options, treatment, treatment_env),
+            args=("python", "-m", "scripts.serve_m13_candidate", "--image",
+                  "--bind-host", "0.0.0.0", "--port", WORKER_PORT,
+                  "--launch-dir", "/proof", "--launch-sha256", options["launch_sha"],
+                  "--trial", options["trial_id"]),
+            mounts=(mount,), hosts=FIXTURE_ABSENT_HOSTS,
+        )
+        for arm in (control, treatment):
+            verify_worker(arm, arm.name("worker"))
+            wait_services(options["candidate"], arm.private, {arm.name("worker"): 8080})
+        try:
+            collect_pair(options, control, treatment, allocation, evidence)
+        finally:
+            docker("cp", f"{keeper}:/proof/receipts/.", str(evidence))
+
+
+def run_components(options, allocation, root, trial):
+    with contextlib.ExitStack() as stack:
+        arm, settings = open_arm(stack, options, "components", root / "component-meter")
+        mount, keeper = isolate_allocation(arm, options["candidate"], allocation, "launch")
+        worker = arm.create_worker(
+            "worker", options["candidate"], shadow_settings(options, arm, settings),
+            args=("sleep", "infinity"), mounts=(mount,),
+        )
+        verify_worker(arm, worker)
+        sequence = [(1, None), (2, "--prepare-fixed")]
+        order = ("--fixed-control", None) if trial["commands"][1]["fixed_control_first"] else (None, "--fixed-control")
+        sequence.extend((2, flag) for flag in order)
+        sequence.extend(((3, None), (4, None)))
+        try:
+            for step, flag in sequence:
+                args = (
+                    "exec", worker, "python", "-m", "scripts.run_m13_claim_shadow",
+                    "--image", "--launch-dir", "/proof", "--launch-sha256", options["launch_sha"],
+                    "--trial", options["trial_id"], "--step", str(step),
+                )
+                docker(*args, *((flag,) if flag else ()), timeout=options["deadline_ms"] / 1000 + 30)
+        finally:
+            docker("cp", f"{keeper}:/proof/receipts/.", str(root / "receipts"))
+
+
+def execute(launch, digest, trial_id, root, policy):
+    manifest_bytes = (launch / "launch.json").read_bytes()
+    entries = verified_entries(manifest_bytes, digest)
+    if not re.fullmatch(r"m13-[0-9a-f]{12}-[0-9]{2}", trial_id):
+        raise ValueError("Invalid trial identifier")
+    expected_path = f"cases/{trial_id}.json"
+    if expected_path not in entries:
+        raise ValueError("Trial is outside the admitted launch")
+    trial, = (row for row in json.loads(manifest_bytes)["trials"] if row["allocation_path"] == expected_path)
+    raw = (launch / expected_path).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != entries[expected_path]:
+        raise ValueError("Trial allocation changed")
+    params = json.loads(raw)
+    root.mkdir(mode=0o700, exist_ok=False)
+    private = root / "private-input"
+    (private / "cases").mkdir(mode=0o700, parents=True)
+    (private / "launch.json").write_bytes(manifest_bytes)
+    (private / expected_path).write_bytes(raw)
+    options = {
+        **policy,
+        "prefix": f"m13-live-{os.environ['GITHUB_RUN_ID']}-{trial_id}",
+        "scratch": root,
+        "candidate": os.environ["M13_CANDIDATE_IMAGE"],
+        "baseline": os.environ["BASE_IMAGE"],
+        "meter": os.environ["M13_METER_IMAGE"],
+        "provider_url": os.environ["M13_MODEL_BASE"],
+        "provider_key": os.environ["M13_MODEL_KEY"],
+        "incumbent": os.environ["M13_MODEL_ALIAS"],
+        "verifier": os.environ["M13_VERIFIER_ALIAS"],
+        "resolved_verifier": os.environ["M13_VERIFIER_RESOLVED"],
+        "brave_key": os.environ["M13_BRAVE_KEY"],
+        "launch_sha": digest,
+        "trial_id": trial_id,
+        "total_searches": params["total_searches"],
+        "deadline_ms": params["deadline_ms"],
+    }
+    try:
+        run_combined(options, private, root)
+        run_components(options, private, root, trial)
+    finally:
+        shutil.rmtree(private)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--launch", type=Path, required=True)
+    parser.add_argument("--launch-sha256", required=True)
+    parser.add_argument("--trial", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--policy", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    policy = json.loads(args.policy.read_bytes())
+    execute(args.launch, args.launch_sha256, args.trial, args.output, policy)
+
+
+if __name__ == "__main__":
+    main()
