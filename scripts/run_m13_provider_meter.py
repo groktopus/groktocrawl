@@ -234,7 +234,9 @@ async def _serve(args: argparse.Namespace) -> None:
             frozenset(args.model),
             args.max_calls,
         )
-        config = uvicorn.Config(app, host="127.0.0.1", port=args.port, access_log=False)
+        config = uvicorn.Config(
+            app, host=args.bind_host, port=args.port, access_log=False
+        )
         await uvicorn.Server(config).serve()
 
 
@@ -248,12 +250,17 @@ def main() -> int:
     serve = sub.add_parser("serve")
     serve.add_argument("--ledger", type=Path, required=True)
     serve.add_argument("--port", type=int, required=True)
+    serve.add_argument(
+        "--bind-host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1"
+    )
     serve.add_argument("--max-calls", type=int, required=True)
     serve.add_argument("--model", action="append", required=True)
     args = parser.parse_args()
     if args.command == "summarize":
         print(json.dumps(summarize(args.ledger), sort_keys=True))
     else:
+        if not 1 <= args.port <= 65535:
+            serve.error("the meter requires a valid port")
         asyncio.run(_serve(args))
     return 0
 

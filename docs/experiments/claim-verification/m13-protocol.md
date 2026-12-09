@@ -259,3 +259,19 @@ charge receipt leaves the model cost unknown. Reconcile the reported model
 charges with the frozen provider configuration and include any separately
 charged search or acquisition in the paired serving-cost evidence. Retain
 incomplete attempts and their receipts for the dossier.
+
+### Running in private containers
+
+Build `deploy/m13-benchmark/Dockerfile` from a Git archive of the exact
+candidate. Pass the candidate commit and tree as `M13_REVISION` and
+`M13_SOURCE_TREE`. Pass the pinned agent image as `BASE_IMAGE` after checking
+that its dependency inputs match the candidate. Record the resulting image
+digest and verify its revision label against the work order.
+
+Use `--image --bind-host 0.0.0.0` for the candidate inside its arm's private
+network. Set the model meter to bind inside that network as well. Keep worker
+ports unpublished. The Docker host can reach the worker at its private
+address, so a collector on another machine can use an SSH local forward
+bound to loopback. Mount the materialized launch and private receipt
+directory for the allocated trial. Keep the provider credential in the meter
+process and use a separate disposable credential between the worker and meter.

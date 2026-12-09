@@ -170,18 +170,31 @@ def main() -> int:
     parser.add_argument("--launch-sha256", required=True)
     parser.add_argument("--trial", required=True)
     parser.add_argument("--port", required=True, type=int)
+    parser.add_argument(
+        "--bind-host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1"
+    )
+    parser.add_argument(
+        "--image",
+        action="store_true",
+        help="Use the source revision embedded in the verified disposable image",
+    )
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
-        parser.error("the disposable API requires a valid loopback port")
+        parser.error("the disposable API requires a valid port")
     if not os.environ.get("API_KEY"):
         parser.error("set the disposable API credential")
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-    ).strip()
-    if subprocess.run(
-        ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=ROOT
-    ).returncode:
-        parser.error("the launch requires an unchanged candidate checkout")
+    if args.image:
+        revision = os.environ.get("GROKTOCRAWL_REVISION", "")
+        if re.fullmatch(r"[0-9a-f]{40}", revision) is None:
+            parser.error("the verified image requires an embedded source revision")
+    else:
+        revision = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip()
+        if subprocess.run(
+            ["git", "diff-index", "--quiet", "HEAD", "--"], cwd=ROOT
+        ).returncode:
+            parser.error("the launch requires an unchanged candidate checkout")
     raw, _ = read_launch_step(
         args.launch_dir,
         manifest_sha256=args.launch_sha256,
@@ -207,7 +220,7 @@ def main() -> int:
     )
     worker.run_research = candidate
     restrict_http(app, allocation)
-    uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
+    uvicorn.run(app, host=args.bind_host, port=args.port, access_log=False)
     return 0
 
 
