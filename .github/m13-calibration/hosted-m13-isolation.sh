@@ -9,9 +9,12 @@ proof_volume="m13-proof-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 proof_keeper="$proof_volume-keeper"
 collector="$proof_volume-collector"
 proof_mount="type=volume,source=$proof_volume,target=/proof"
+treatment_volume="$proof_volume-treatment"
+treatment_keeper="$treatment_volume-keeper"
+treatment_mount="type=volume,source=$treatment_volume,target=/proof/launch"
 trial=m13-000000000001-01
 containers=(m13-control m13-treatment m13-control-store m13-treatment-store m13-control-fixture m13-treatment-fixture m13-external-fixture)
-containers+=(m13-output-store m13-output-vector "$proof_keeper" "$collector")
+containers+=(m13-output-store m13-output-vector "$proof_keeper" "$collector" "$treatment_keeper")
 networks=(m13-control-net m13-treatment-net m13-external-net m13-output-net)
 cleanup() {
   local code=$?
@@ -22,7 +25,7 @@ cleanup() {
   fi
   docker rm -f "${containers[@]}" >/dev/null 2>&1 || true
   docker network rm "${networks[@]}" >/dev/null 2>&1 || true
-  docker volume rm "$proof_volume" >/dev/null 2>&1 || true
+  docker volume rm "$proof_volume" "$treatment_volume" >/dev/null 2>&1 || true
   docker image rm "$image" >/dev/null 2>&1 || true
   rm -rf -- "$scratch"
   return "$code"
@@ -53,13 +56,13 @@ copy_proof() {
   docker cp "$1" "$proof_keeper:/proof/$2"
   docker exec "$proof_keeper" chown -R "$keeper" "/proof/$2"
 }
-copy_proof "$calibration_dir/hosted-m13-fixture.py" hosted-m13-fixture.py
 fixture() {
-  docker run -d --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
+  docker create --name "m13-$1-fixture" --network "m13-$1-net" --cap-drop ALL \
     --network-alias browser-svc --network-alias portal-svc \
     --network-alias semantic-svc --network-alias qdrant \
-    --security-opt no-new-privileges --mount "$proof_mount,readonly" \
-    --entrypoint python "$image" /proof/hosted-m13-fixture.py >/dev/null
+    --security-opt no-new-privileges --entrypoint python "$image" /fixture.py >/dev/null
+  docker cp "$calibration_dir/hosted-m13-fixture.py" "m13-$1-fixture:/fixture.py"
+  docker start "m13-$1-fixture" >/dev/null
 }
 for arm in control treatment external; do
   fixture "$arm"
@@ -89,6 +92,13 @@ docker run --rm --network none --user "$keeper" \
   -e BASE_REVISION -e CANDIDATE_REVISION --mount "$proof_mount" \
   --entrypoint python "$image" /proof/allocate.py
 launch_sha="$(docker exec "$proof_keeper" sha256sum /proof/launch/launch.json | cut -d ' ' -f 1)"
+docker volume create "$treatment_volume" >/dev/null
+docker run -d --name "$treatment_keeper" --network none --user 0:0 \
+  --mount "$treatment_mount" --entrypoint sleep "$image" infinity >/dev/null
+docker cp "$proof_keeper:/proof/launch/." "$scratch/frozen-launch"
+docker cp "$scratch/frozen-launch/." "$treatment_keeper:/proof/launch/"
+docker exec "$treatment_keeper" chown -R "$keeper" /proof/launch
+test "$(docker exec "$treatment_keeper" sha256sum /proof/launch/launch.json | cut -d ' ' -f 1)" = "$launch_sha"
 for arm in control treatment; do
   docker run -d --name "m13-$arm-store" --network "m13-$arm-net" "$store_image" \
     valkey-server --save "" --appendonly no >/dev/null
@@ -122,7 +132,7 @@ docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" -e "GROKTOCRAWL_REVISION=$BASE_REVISION" "$BASE_IMAGE" >/dev/null
 docker run -d --name m13-treatment --network m13-treatment-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/treatment.env" --user "$keeper" \
-  --mount "$proof_mount" "$image" \
+  --mount "$treatment_mount" "$image" \
   python -m scripts.serve_m13_candidate --image "${launch_args[@]}" --bind-host 0.0.0.0 --port 8080 >/dev/null
 ip() { docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$1"; }
 for arm in control treatment; do
@@ -199,6 +209,9 @@ docker network connect m13-treatment-net "$collector"
 test "$(docker exec "$collector" cat /proc/sys/net/ipv4/ip_forward)" = 0
 docker exec "$collector" python /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
 docker rm -f "$collector" >/dev/null
+docker exec "$proof_keeper" test -s "/proof/launch/receipts/deep-$trial/control.json"
+docker exec "$treatment_keeper" test ! -e "/proof/launch/receipts/deep-$trial/control.json"
+docker exec "$treatment_keeper" test -s "/proof/launch/receipts/combined-$trial/provider-calls.json"
 redaction_log="$(docker exec --user "$keeper" m13-treatment python -c '
 import asyncio
 from scripts.run_m13_claim_shadow import open_shadow_adapters
@@ -251,14 +264,15 @@ assert ordinary.plan == targeted.plan
 assert ordinary.assessments[0].finding.disposition == "unresolved"
 assert targeted.assessments[0].finding.disposition == "contradicted"
 PY
-copy_proof "$scratch/compare.py" compare.py
-docker run --rm --network none --user "$keeper" --mount "$proof_mount,readonly" \
-  --entrypoint python "$image" /proof/compare.py
+docker cp "$scratch/compare.py" "$treatment_keeper:/proof/launch/compare.py"
+docker run --rm --network none --user "$keeper" --mount "$treatment_mount,readonly" \
+  --entrypoint python "$image" /proof/launch/compare.py
 jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg store "$store_image" \
   '{schema_version:"m13-hosted-container-isolation/1",candidate_revision:$revision,baseline_revision:$baseline,
     valkey_image:$store,private_arm_routes:true,cross_arm_store_and_provider_denied:true,
     direct_fixture_network_denied:true,worker_published_ports:0,combined_pair_completed:true,
-    identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,held_out_cases:0,paid_calls:0}' \
+    identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,
+    treatment_cannot_read_control_receipt:true,held_out_cases:0,paid_calls:0}' \
   > m13-container-isolation-calibration.json
 
 # Rehearse the agent image switch on the disposable control store. Keep the
