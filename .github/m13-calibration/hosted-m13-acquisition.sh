@@ -89,6 +89,7 @@ docker create --name "$prefix-origin" --network "$network" --network-alias m13-p
   --entrypoint python "$BASE_IMAGE" /origin.py >/dev/null
 docker cp "$scratch/origin.py" "$prefix-origin:/origin.py"
 docker start "$prefix-origin" >/dev/null
+mkdir "$scratch/slopsearx"
 docker run --rm --network none --entrypoint python "$search" -c '
 import json
 from slopsearx.config import load_config
@@ -99,13 +100,13 @@ print(json.dumps({
     "enable_suggestions": False,
     "routing": {"enabled": False},
 }))
-' > "$scratch/search.yaml"
-chmod 644 "$scratch/search.yaml"
+' > "$scratch/slopsearx/config.yaml"
+chmod 644 "$scratch/slopsearx/config.yaml"
 docker create --name "$prefix-search" --network "$network" --cap-drop ALL \
   --security-opt no-new-privileges -e "VALKEY_URL=redis://$prefix-store:6379/0" \
   -e ENGINE_BRAVE_API_KEY=synthetic-brave-key \
   -e ENGINE_BRAVE_BASE_URL=http://m13-paper.test:8085/res/v1/web/search "$search" >/dev/null
-docker cp "$scratch/search.yaml" "$prefix-search:/etc/slopsearx/config.yaml"
+docker cp "$scratch/slopsearx" "$prefix-search:/etc/"
 docker start "$prefix-search" >/dev/null
 docker run -d --name "$prefix-scraper" --network "$network" --cap-drop ALL \
   --security-opt no-new-privileges -e "VALKEY_HOST=$prefix-store" -e VALKEY_DB=1 \
