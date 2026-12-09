@@ -14,6 +14,7 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from scripts.m13_brave_budget import BraveBudget
 from scripts.run_m13_deep_pair import write_receipt
 
 PATH = "/res/v1/web/search"
@@ -52,7 +53,7 @@ def summarize(ledger, unit_microusd):
     }
 
 
-def create_app(upstream, ledger, meter_key, max_calls):
+def create_app(upstream, ledger, meter_key, max_calls, *, milestone_budget=None):
     check_ledger(ledger)
     if not meter_key or max_calls < 1:
         raise ValueError("meter credential and positive call ceiling required")
@@ -68,6 +69,8 @@ def create_app(upstream, ledger, meter_key, max_calls):
         if sum(1 for _ in ledger.glob("*.intent.json")) >= max_calls:
             return JSONResponse({"error": "Trial search ceiling reached"}, 429)
         identity = uuid4().hex
+        if milestone_budget is not None and not milestone_budget.reserve(identity):
+            return JSONResponse({"error": "Milestone Brave ceiling reached"}, 429)
         write_receipt(ledger / f"{identity}.intent.json", {"endpoint": "brave-web"})
         fd = os.open(ledger, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -98,6 +101,8 @@ def create_app(upstream, ledger, meter_key, max_calls):
             "upstream_status": status,
             "delivered": result is not None,
         })
+        if milestone_budget is not None and status is not None and not 200 <= status < 300:
+            milestone_budget.release_nonbillable(identity)
         if result is None or status is None:
             return JSONResponse({"error": "Search response unavailable"}, 502)
         return Response(result, status_code=status, headers=response_headers)
@@ -117,7 +122,10 @@ async def serve(args):
         follow_redirects=False,
         timeout=20,
     ) as upstream:
-        app = create_app(upstream, args.ledger, meter_key, args.max_calls)
+        app = create_app(
+            upstream, args.ledger, meter_key, args.max_calls,
+            milestone_budget=BraveBudget(args.milestone_budget),
+        )
         config = uvicorn.Config(app, host=args.bind_host, port=args.port, access_log=False)
         await uvicorn.Server(config).serve()
 
@@ -130,6 +138,7 @@ def main():
     daemon.add_argument("--port", type=int, required=True)
     daemon.add_argument("--bind-host", choices=("127.0.0.1","0.0.0.0"), default="127.0.0.1")
     daemon.add_argument("--max-calls", type=int, required=True)
+    daemon.add_argument("--milestone-budget", type=Path, required=True)
     summary = sub.add_parser("summarize")
     summary.add_argument("--ledger", type=Path, required=True)
     summary.add_argument("--unit-microusd", type=int)

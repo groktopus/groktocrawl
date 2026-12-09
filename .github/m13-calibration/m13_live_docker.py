@@ -15,6 +15,11 @@ STORE = "valkey/valkey@sha256:bed06242130285d540e3ab29a3a4128b72a05aeef0753d8932
 SEARCH = "ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30"
 SCRAPER = "ghcr.io/groktopus/groktocrawl-scraper@sha256:2b258a4647defbfdafd43854ae9474891b7f8c7a2fd0e90c6ca2656dab40b3d8"
 RESTRICTIONS = ("--cap-drop", "ALL", "--security-opt", "no-new-privileges")
+
+# This volume is provisioned once outside per-job resource cleanup.
+# The meter refuses to serve if the existing campaign database is absent.
+BRAVE_BUDGET_VOLUME = "groktocrawl-m13-brave-budget"
+BRAVE_BUDGET_PATH = "/milestone-budget/brave.sqlite3"
 METER_BOOTSTRAP = """
 import json, os, runpy, sys
 config = json.load(sys.stdin)
@@ -124,11 +129,18 @@ class Window:
         # Production credentials enter the broker over stdin. They never become
         # Docker configuration, shell arguments, receipt fields, or a host file.
         alias = ("--network-alias", "m13-brave-meter.test") if leaf == "brave-meter" else ()
+        budget_mount = ()
+        if module == "scripts.m13_brave_meter":
+            docker("volume", "inspect", BRAVE_BUDGET_VOLUME)
+            budget_mount = (
+                "--mount", f"type=volume,source={BRAVE_BUDGET_VOLUME},target=/milestone-budget",
+            )
+            argv = (*argv, "--milestone-budget", BRAVE_BUDGET_PATH)
         process = subprocess.Popen(
             ["docker", "run", "-i", "--name", name, "--network", self.private, *alias,
              "--user", "0:0", *RESTRICTIONS,
              "--mount", f"type=volume,source={ledger_volume},target=/proof",
-             "--entrypoint", "python", image, "-c", METER_BOOTSTRAP],
+             *budget_mount, "--entrypoint", "python", image, "-c", METER_BOOTSTRAP],
             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         if process.stdin is None:

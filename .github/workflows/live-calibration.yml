@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, brave_search, metered_routes, metered_search_only, offline_fixture, held_out, model_contract_smoke]
+        options: [scope, model_inventory, offline_fixture, model_contract_smoke, brave_budget_fixture]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -105,64 +105,12 @@ jobs:
               summary.write("Provider completions sent: 0. Held-out cases sent: 0.\n")
           PYCODE
 
-  metered-brave-fixture:
-    if: >-
-      github.repository == 'groktopus/groktocrawl' &&
-      github.ref == 'refs/heads/codex/m13-live-qualification' &&
-      github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'brave_search'
-    runs-on: [self-hosted, groktopus, docker]
-    concurrency:
-      group: groktocrawl-integration-${{ github.repository }}
-      cancel-in-progress: false
-    timeout-minutes: 5
-    environment: m13-benchmark-once
-    steps:
-      - name: Check one public synthetic query through Brave
-        shell: bash
-        env:
-          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PYCODE'
-          import json
-          import os
-          import urllib.error
-          import urllib.request
-
-          class RefuseRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self, *args, **kwargs):
-                  return None
-
-          key = os.environ["M13_BRAVE_KEY"]
-          if not key:
-              raise SystemExit("Brave fixture credential missing")
-          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirect())
-          url = "https://api.search.brave.com/res/v1/web/search?q=example.org&count=1"
-          req = urllib.request.Request(url, headers={"X-Subscription-Token": key})
-          try:
-              with opener.open(req, timeout=15) as result:
-                  status = result.status
-                  raw = result.read(2_000_001)
-          except urllib.error.HTTPError as error:
-              raise SystemExit(f"Brave did not return a successful result (HTTP {error.code})")
-          except OSError:
-              raise SystemExit("Brave fixture outcome unknown. Preserve the attempt and do not retry.")
-          if status != 200 or len(raw) > 2_000_000:
-              raise SystemExit("Brave returned an unexpected response.")
-          if not isinstance(json.loads(raw), dict):
-              raise SystemExit("Brave response did not contain a result object.")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("One synthetic public query succeeded at the confirmed unit rate.\n")
-              summary.write("Brave successful requests: 1. Search charge in microdollars: 5000. Held-out cases sent: 0.\n")
-          PYCODE
-
   metered-disposable-routes:
     if: >-
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && (inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only' || inputs.mode == 'offline_fixture' || inputs.mode == 'held_out')
+      github.run_attempt == 1 && inputs.mode == 'offline_fixture'
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
       group: groktocrawl-integration-${{ github.repository }}
@@ -206,8 +154,8 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/candidate/deploy/m13-benchmark/Dockerfile" "$scratch/candidate"
-          cp qualification/.github/m13-calibration/m13_brave*meter.py "$scratch/meter/"
-          printf 'FROM %s\nCOPY m13_brave*meter.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
+          cp qualification/.github/m13-calibration/m13_brave*.py "$scratch/meter/"
+          printf 'FROM %s\nCOPY m13_brave*.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
       - name: Exercise the offline allocation without production credentials
         if: inputs.mode == 'offline_fixture'
@@ -215,72 +163,13 @@ jobs:
         env:
           M13_ROUTE_STAGE: offline_fixture
         run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
-      - name: Exercise one synthetic allocation through the actual provider meters
-        if: inputs.mode == 'metered_routes' || inputs.mode == 'metered_search_only'
-        shell: bash
-        env:
-          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
-          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
-          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
-          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
-          M13_ROUTE_STAGE: ${{ inputs.mode == 'metered_search_only' && 'search_only' || 'all' }}
-        run: python3 qualification/.github/m13-calibration/m13_rehearse_live_routes.py
-      - name: Execute the sealed held-out work order
-        if: inputs.mode == 'held_out'
-        shell: bash
-        env:
-          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
-          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
-          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
-          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
-          M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
-          M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
-          M13_TRIAL_CAPSULE: ${{ secrets.M13_TRIAL_CAPSULE }}
-          M13_POLICY_JSON: ${{ secrets.M13_EXECUTION_POLICY }}
-          M13_RECEIPT_CERT: ${{ secrets.M13_RECEIPT_CERT }}
-          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
-          M13_POLICY_SHA: ${{ inputs.policy_digest }}
-        run: |
-          set -euo pipefail
-          umask 077
-          inputs=$(mktemp -d "$RUNNER_TEMP/m13-inputs.XXXXXX")
-          trap 'rm -rf -- "$inputs"' EXIT
-          printf '%s' "$M13_POLICY_JSON" > "$inputs/policy.json"
-          printf '%s\n' "$M13_RECEIPT_CERT" > "$inputs/operator.crt"
-          mkdir -m 755 "$inputs/slopsearx"
-          docker run --rm --network none --entrypoint python \
-            ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30 \
-            -c 'import json; from slopsearx.config import load_config; print(json.dumps({
-              "engines": {key: {"enabled": key == "brave"} for key in load_config().engines},
-              "default_engines": ["brave"], "enable_suggestions": False, "routing": {"enabled": False}}))' \
-            > "$inputs/slopsearx/config.yaml"
-          export M13_SEARCH_CONFIG="$inputs/slopsearx/config.yaml"
-          unset M13_POLICY_JSON M13_RECEIPT_CERT
-          python3 qualification/.github/m13-calibration/m13_execute_work_order.py \
-            --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" \
-            --policy "$inputs/policy.json" --policy-sha256 "$M13_POLICY_SHA" \
-            --launch-sha256 "$M13_LAUNCH_SHA" --certificate "$inputs/operator.crt" \
-            --encrypted-output "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
-      - name: Retain encrypted private benchmark receipts
-        id: encrypted-receipt-upload
-        if: always() && inputs.mode == 'held_out'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: m13-encrypted-private-receipts
-          path: ${{ runner.temp }}/m13-private-${{ github.run_id }}.cms
-          retention-days: 7
-          if-no-files-found: error
       - name: Retain aggregate fixture accounting
-        if: always() && inputs.mode != 'held_out' 
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m13-live-route-preflight
           path: ${{ runner.temp }}/m13-live-route-receipt.json
           retention-days: 7
-      - name: Remove task-owned encrypted staging copy
-        if: always() && inputs.mode == 'held_out' && steps.encrypted-receipt-upload.outcome == 'success'
-        shell: bash
-        run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+          if-no-files-found: error
       - name: Remove task-owned images
         if: always()
         shell: bash
@@ -351,3 +240,70 @@ jobs:
       - name: Remove the task-owned diagnostics image
         if: always()
         run: docker image rm "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+
+  brave-budget-fixture:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'brave_budget_fixture'
+    runs-on: [self-hosted, groktopus, docker]
+    concurrency:
+      group: groktocrawl-integration-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      M13_CANDIDATE_REVISION: 40a8dc72b50897d085ff9220c052738c2be6e22c
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 40a8dc72b50897d085ff9220c052738c2be6e22c
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Exercise shared cap with no provider access
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = f1797eba51c79d617d01f31a45216ba219acf8c5
+          volume="m13-cap-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if docker volume inspect "$volume" >/dev/null 2>&1; then
+            echo "Fixture volume already exists" >&2
+            exit 1
+          fi
+          docker volume create --label org.groktopus.m13.brave-cap-fixture=true "$volume" >/dev/null
+          trap 'docker volume rm "$volume" >/dev/null' EXIT
+          stage="$PWD/qualification/.github/m13-calibration"
+          common=(
+            --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges
+            --mount "type=bind,source=$PWD,target=/candidate,readonly"
+            --mount "type=bind,source=$stage/m13_brave_meter.py,target=/stage/scripts/m13_brave_meter.py,readonly"
+            --mount "type=bind,source=$stage/m13_brave_budget.py,target=/stage/scripts/m13_brave_budget.py,readonly"
+            --mount "type=bind,source=$stage/check_brave_budget.py,target=/stage/check_brave_budget.py,readonly"
+            --mount "type=bind,source=$stage/check_brave_volume.py,target=/stage/check_brave_volume.py,readonly"
+            --mount "type=volume,source=$volume,target=/milestone-budget"
+            --env PYTHONPATH=/stage:/candidate --env PYTHONDONTWRITEBYTECODE=1
+            --entrypoint python
+          )
+          docker pull "$BASE_IMAGE"
+          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_budget.py > "$RUNNER_TEMP/m13-brave-cap-concurrency.json"
+          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_volume.py reserve
+          docker run "${common[@]}" "$BASE_IMAGE" /stage/check_brave_volume.py verify > "$RUNNER_TEMP/m13-brave-cap-volume.json"
+          docker volume rm "$volume" >/dev/null
+          trap - EXIT
+      - name: Retain aggregate cap and restart evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-brave-cap-proof
+          path: |
+            ${{ runner.temp }}/m13-brave-cap-concurrency.json
+            ${{ runner.temp }}/m13-brave-cap-volume.json
+          retention-days: 7
+          if-no-files-found: error
