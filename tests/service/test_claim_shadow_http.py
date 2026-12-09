@@ -208,6 +208,10 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
                 },
             }
             replayed = await create_and_poll(api)
+            metrics = await api.get("/metrics")
+            assert metrics.is_success
+            assert "# EOF" in metrics.text
+            assert MARKER not in metrics.text and SHADOW_URL not in metrics.text
         await app.state.task_tracker.shutdown()
         assert replayed["from_cache"] is True
         assert replayed["result"] == baseline["result"]

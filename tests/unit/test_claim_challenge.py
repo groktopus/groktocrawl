@@ -431,6 +431,43 @@ def test_report_accepts_only_revision_with_its_own_matching_assessment(
     assert passage.content_ref == packet.evidence[0].content_ref
     assert SOURCE[passage.start : passage.end] == passage.quote
     assert text_digest(passage.quote) == passage.quote_digest
+    escaped_id = passage.passage_id.replace("-", r"\-")
+    assert render_claim_findings((finding,)) == "\n".join(
+        [
+            "## Claim checks",
+            "",
+            rf"**{kind.capitalize()}** — The feature is available only in preview\.",
+            "",
+            r"Release note\.",
+            "",
+            r"Revised wording — Preview access is limited to selected groups\.",
+            "",
+            f"- limited to the preview ({escaped_id}, offsets {passage.start}–{passage.end})",
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "heading", "reason"),
+    [
+        ("empty_packet", "Skipped", r"No eligible passage was available\."),
+        ("provider_failure", "Unresolved", r"An independent verdict was unavailable\."),
+    ],
+)
+def test_report_rendering_explains_unavailable_evidence(
+    packet, status, heading, reason
+):
+    finding = assess_claim(packet, _attempt(packet, status=status))
+    assert render_claim_findings((finding,)) == "\n".join(
+        [
+            "## Claim checks",
+            "",
+            rf"**{heading}** — The feature is available only in preview\.",
+            "",
+            reason,
+        ]
+    )
+    assert finding.passages == ()
 
 
 def test_report_rendering_preserves_resolvable_passage_and_escapes_model_markup(packet):
