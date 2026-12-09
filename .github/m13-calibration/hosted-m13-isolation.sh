@@ -7,10 +7,11 @@ image=m13-isolated-calibration
 keeper=$(id -u):$(id -g)
 proof_volume="m13-proof-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}"
 proof_keeper="$proof_volume-keeper"
+collector="$proof_volume-collector"
 proof_mount="type=volume,source=$proof_volume,target=/proof"
 trial=m13-000000000001-01
 containers=(m13-control m13-treatment m13-control-store m13-treatment-store m13-control-fixture m13-treatment-fixture m13-external-fixture)
-containers+=(m13-output-store m13-output-vector "$proof_keeper")
+containers+=(m13-output-store m13-output-vector "$proof_keeper" "$collector")
 networks=(m13-control-net m13-treatment-net m13-external-net m13-output-net)
 cleanup() {
   local code=$?
@@ -181,9 +182,15 @@ assert "## Claim checks" not in control["terminal_response"]["data"]["result"]
 assert "**Contradicted**" in treatment["terminal_response"]["data"]["result"]
 PY
 copy_proof "$scratch/pair.py" pair.py
-docker run --rm --network host --user "$keeper" --cap-drop ALL \
-  --mount "$proof_mount" \
-  --entrypoint python "$image" /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
+# The trusted collector joins both isolated worker networks with forwarding
+# disabled. This does not depend on a host process reaching a Docker bridge.
+docker run -d --name "$collector" --network m13-control-net --user "$keeper" \
+  --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_forward=0 \
+  --mount "$proof_mount" --entrypoint sleep "$image" infinity >/dev/null
+docker network connect m13-treatment-net "$collector"
+test "$(docker exec "$collector" cat /proc/sys/net/ipv4/ip_forward)" = 0
+docker exec "$collector" python /proof/pair.py "$(ip m13-control)" "$(ip m13-treatment)"
+docker rm -f "$collector" >/dev/null
 redaction_log="$(docker exec --user "$keeper" m13-treatment python -c '
 import asyncio
 from scripts.run_m13_claim_shadow import open_shadow_adapters
@@ -322,7 +329,7 @@ docker rm -f m13-control >/dev/null
 docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" "$image" \
   python -m uvicorn agent.app:app --host 0.0.0.0 --port 8080 >/dev/null
-docker run --rm --network host --user "$keeper" --cap-drop ALL \
+docker run --rm --network m13-control-net --user "$keeper" --cap-drop ALL \
   --mount "$proof_mount" --entrypoint python "$image" \
   /proof/rollback.py "$(ip m13-control)" "$CANDIDATE_REVISION" upgrade
 
@@ -330,7 +337,7 @@ rollback_start="$(date +%s)"
 docker rm -f m13-control >/dev/null
 docker run -d --name m13-control --network m13-control-net --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/control.env" "$rollback_image" >/dev/null
-docker run --rm --network host --user "$keeper" --cap-drop ALL \
+docker run --rm --network m13-control-net --user "$keeper" --cap-drop ALL \
   --mount "$proof_mount,readonly" --entrypoint python "$image" \
   /proof/rollback.py "$(ip m13-control)" "$rollback_revision" rollback
 elapsed_seconds=$(($(date +%s) - rollback_start))
