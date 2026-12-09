@@ -154,10 +154,10 @@ async def qualify(captured, logs):
     for item in records:
         assert_clean(item["body"], "terminal callback envelope")
 
-    memory_keys = await app.state.redis.keys("memory:*:data")
-    assert len(memory_keys) == 2
-    for key in memory_keys:
-        raw = await app.state.redis.get(key)
+    memory_ids = app.state.redis.smembers("memory:index")
+    assert len(memory_ids) == 2, len(memory_ids)
+    for memory_id in memory_ids:
+        raw = app.state.redis.get(f"memory:{memory_id}:data")
         assert preliminary in raw
         assert_clean(raw, "persisted memory")
 
@@ -186,7 +186,7 @@ async def qualify(captured, logs):
         "schema_version": "m13-shadow-output-qualification/1",
         "revision": os.environ["CANDIDATE_REVISION"],
         "baseline_and_shadow_reports_equal": True,
-        "persisted_memory_records": len(memory_keys),
+        "persisted_memory_records": len(memory_ids),
         "stream_events_on_cache_replay": True,
         "checked_callback_envelopes": len(records),
         "accepted_http_export_payloads": len(captured),
