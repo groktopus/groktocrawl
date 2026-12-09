@@ -343,7 +343,8 @@ cat >> "$scratch/output.env" <<'ENV'
 SEMANTIC_URL=http://127.0.0.1:8085
 QDRANT_URL=http://m13-output-vector:6333
 OUTPUT_TEST_KEY=synthetic-output
-GROKTOCRAWL_OUTPUTS_JSON={"default_destinations":["fixture"],"destinations":[{"name":"fixture","type":"lightrag","url":"http://127.0.0.1:8085","api_key_env":"OUTPUT_TEST_KEY","content":{"synthesis":true,"sources":true}}]}
+GROKTOCRAWL_OUTPUT_OPERATOR_KEY=synthetic-operator
+GROKTOCRAWL_OUTPUTS_JSON={"default_destinations":["control"],"destinations":[{"name":"control","type":"lightrag","url":"http://127.0.0.1:8085/control","api_key_env":"OUTPUT_TEST_KEY","content":{"synthesis":true,"sources":true}},{"name":"shadow","type":"lightrag","url":"http://127.0.0.1:8085/shadow","api_key_env":"OUTPUT_TEST_KEY","content":{"synthesis":true,"sources":true}}]}
 ENV
 docker run --rm --network m13-output-net --user "$keeper" --cap-drop ALL \
   --security-opt no-new-privileges --env-file "$scratch/output.env" \

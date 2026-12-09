@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import os
+from datetime import datetime
 from pathlib import Path
 import threading
 
@@ -41,17 +42,17 @@ def assert_clean(payload, surface):
 
 @contextmanager
 def fixture_receiver():
-    captured = []
+    captured = {"control": [], "shadow": []}
 
     class Receiver(fixture("fixture")):
         def do_POST(self):
-            if self.path not in {"/embed", "/documents/texts"}:
+            if self.path not in {"/embed", "/control/documents/texts", "/shadow/documents/texts"}:
                 return super().do_POST()
             raw = self.rfile.read(int(self.headers["content-length"]))
             if self.path == "/embed":
                 self.send_json({"embeddings": [[1.0] + [0.0] * (EMBED_DIM - 1)]})
                 return
-            captured.append(raw.decode())
+            captured[self.path.split("/")[1]].append(raw.decode())
             self.send_json({"status": "success", "track_id": "synthetic"})
 
     server = ThreadingHTTPServer(("127.0.0.1", 8085), Receiver)
@@ -65,8 +66,8 @@ def fixture_receiver():
         server.server_close()
 
 
-async def submit(api, body):
-    created = await api.post("/v2/agent", json=body)
+async def submit(api, body, *, headers=None):
+    created = await api.post("/v2/agent", json=body, headers=headers)
     created.raise_for_status()
     assert_clean(created.text, "create")
     job_id = created.json()["id"]
@@ -80,6 +81,48 @@ async def submit(api, body):
                 return payload["data"]
             assert payload["status"] == "processing", payload["status"]
             await asyncio.sleep(0.05)
+
+
+async def drain_configured_outputs():
+    output = app.state.output_service
+    async with httpx.AsyncClient(trust_env=False) as client:
+        for destination in output.destinations.values():
+            while await output.drain_one(client, destination):
+                pass
+
+
+def comparable_exports(messages):
+    documents = {}
+    for raw in messages:
+        assert_clean(raw, "HTTP export")
+        payload = json.loads(raw)
+        assert set(payload) == {"texts", "file_sources"}
+        filename, = payload["file_sources"]
+        text, = payload["texts"]
+        assert preliminary in text
+        metadata, body = text.split("\n\n", 1)
+        if filename.startswith("groktocrawl-source-"):
+            kind = "source"
+            stable_lines = []
+            capture_dates = []
+            for line in metadata.splitlines():
+                if line.startswith("Captured: "):
+                    capture_dates.append(datetime.fromisoformat(line.removeprefix("Captured: ")))
+                else:
+                    stable_lines.append(line)
+            assert len(capture_dates) == 1
+            comparable = (filename, tuple(stable_lines), body)
+        else:
+            kind = "synthesis"
+            assert filename.startswith("groktocrawl-synthesis-")
+            run, published = metadata.splitlines()
+            assert run.startswith("Run: ") and published.startswith("Published: ")
+            datetime.fromisoformat(published.removeprefix("Published: "))
+            comparable = (body,)
+        assert kind not in documents
+        documents[kind] = comparable
+    assert set(documents) == {"source", "synthesis"}
+    return documents
 
 
 async def qualify(captured, logs):
@@ -121,10 +164,17 @@ async def qualify(captured, logs):
         try:
             # The force-fresh baseline has a distinct compatibility fingerprint.
             # Populate the default fingerprint with the cold shadow-observed job.
-            shadowed_report = await submit(api, default)
+            shadowed_report = await submit(api, default, headers={
+                "X-GroktoCrawl-Output-Destinations": "shadow",
+                "X-GroktoCrawl-Output-Key": os.environ["GROKTOCRAWL_OUTPUT_OPERATOR_KEY"],
+            })
             assert not shadowed_report.get("from_cache")
         finally:
             worker.run_research = ordinary
+        assert not any(captured.values())
+        await drain_configured_outputs()
+        assert comparable_exports(captured["control"]) == comparable_exports(captured["shadow"])
+        fresh_export_counts = {arm: len(payloads) for arm, payloads in captured.items()}
         # Qdrant acknowledges the write before the vector is necessarily searchable.
         fingerprint = fingerprint_from_agent_request(AgentRequest.model_validate(default))
         async with asyncio.timeout(10):
@@ -161,16 +211,10 @@ async def qualify(captured, logs):
         assert preliminary in raw
         assert_clean(raw, "persisted memory")
 
-    output = app.state.output_service
-    async with httpx.AsyncClient(trust_env=False) as client:
-        assert not captured
-        for destination in output.destinations.values():
-            while await output.drain_one(client, destination):
-                pass
-    texts = [text for raw in captured for text in json.loads(raw)["texts"]]
-    assert len(texts) >= 2 and all(preliminary in text for text in texts)
-    for raw in captured:
-        assert_clean(raw, "HTTP export")
+    await drain_configured_outputs()
+    for payloads in captured.values():
+        for raw in payloads:
+            assert_clean(raw, "HTTP replay export")
 
     receipt = read_shadow_receipt(receipt_dir, scope_id=SCOPE,
                                   research_id="output-fixture", arm="targeted_followup")
@@ -189,7 +233,9 @@ async def qualify(captured, logs):
         "persisted_memory_records": len(memory_ids),
         "stream_events_on_cache_replay": True,
         "checked_callback_envelopes": len(records),
-        "accepted_http_export_payloads": len(captured),
+        "equivalent_fresh_http_exports": True,
+        "fresh_http_exports_by_arm": fresh_export_counts,
+        "accepted_http_export_payloads": sum(map(len, captured.values())),
         "request_correlated_logs_and_metrics_clean": True,
         "accessible_shadow_receipt_with_expected_marker": True,
         "dispatcher_sent_callbacks": False,
