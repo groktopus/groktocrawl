@@ -183,6 +183,7 @@ async def _run_research_events(
     evidence_budget_chars: int | None = DEFAULT_EVIDENCE_CHARS,
     *,
     first_pass_observer: Callable[[FirstPassSnapshot], Awaitable[None]] | None = None,
+    gap_plan_observer: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
 ) -> AsyncGenerator[ResearchEvent, None]:
     """Execute the canonical research loop and emit progress and terminal events."""
     start = time.monotonic()
@@ -544,6 +545,15 @@ async def _run_research_events(
                 coverage["gap_check"] = {
                     "status": "gaps" if gap_topics else "adequate",
                 }
+                if gap_plan_observer is not None:
+                    try:
+                        await gap_plan_observer(tuple(gap_topics))
+                    except JobCancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning(
+                            "Gap-plan observer failed (%s)", type(exc).__name__
+                        )
                 if not gap_topics:
                     break
                 max_passes = 2  # Enable second pass
@@ -715,6 +725,7 @@ async def run_research(
     evidence_budget_chars: int | None = DEFAULT_EVIDENCE_CHARS,
     *,
     first_pass_observer: Callable[[FirstPassSnapshot], Awaitable[None]] | None = None,
+    gap_plan_observer: Callable[[tuple[str, ...]], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the canonical research event stream and return its terminal result."""
     async with contextlib.aclosing(
@@ -736,6 +747,7 @@ async def run_research(
             include_source_content=include_source_content,
             evidence_budget_chars=evidence_budget_chars,
             first_pass_observer=first_pass_observer,
+            gap_plan_observer=gap_plan_observer,
         )
     ) as research_events:
         async for event in research_events:

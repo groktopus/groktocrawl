@@ -7,6 +7,7 @@ import logging
 import os
 import sys
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -16,10 +17,18 @@ sys.path[:0] = [str(ROOT / "agent-svc"), str(ROOT)]
 
 from agent.experimental.source_scope import canonical_source_url
 from agent.llm import LLMClient
+from agent.research.claim_baseline import (
+    BaselineAllocation,
+    BaselineProviders,
+    prepare_shadow_baseline,
+)
 from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
 from agent.research.claim_shadow_store import (
+    read_baseline_preparation,
     read_shadow_receipt,
+    reserve_baseline_dispatch,
     reserve_shadow_dispatch,
+    write_baseline_preparation,
     write_shadow_receipt,
 )
 from agent.research.claim_verifier import VerifierRoute
@@ -48,16 +57,37 @@ def _model(role: str) -> LLMClient:
     )
 
 
-def _read_case(path: Path) -> ShadowJob:
+def _read_case(path: Path) -> bytes:
     with path.open("rb") as handle:
         raw = handle.read(_MAX_CASE_BYTES + 1)
     if len(raw) > _MAX_CASE_BYTES:
         raise ValueError("trial input exceeds its size allowance")
-    return TypeAdapter(ShadowJob).validate_json(raw)
+    return raw
 
 
 async def _run(args: argparse.Namespace) -> str:
-    job = _read_case(args.case)
+    raw = _read_case(args.case)
+    if args.prepare_baseline:
+        allocation = BaselineAllocation.model_validate_json(raw)
+        providers = BaselineProviders(
+            llm_url=_endpoint("BASELINE_URL"),
+            llm_key=os.environ.get("GROKTOCRAWL_SHADOW_BASELINE_KEY", ""),
+            llm_model=_required("BASELINE_MODEL"),
+            search_url=_endpoint("SEARCH_URL"),
+            scraper_url=_endpoint("SCRAPER_URL"),
+        )
+        reserve_baseline_dispatch(args.receipt_dir, allocation)
+        baseline = await prepare_shadow_baseline(allocation, providers)
+        write_baseline_preparation(args.receipt_dir, baseline)
+        return baseline.outcome
+    if args.prepared_arm:
+        allocation = BaselineAllocation.model_validate_json(raw)
+        prepared = read_baseline_preparation(args.receipt_dir, allocation)
+        if prepared.ordinary_job is None:
+            raise ValueError("baseline preparation has no eligible first-pass captures")
+        job = replace(prepared.ordinary_job, arm=args.prepared_arm)
+    else:
+        job = TypeAdapter(ShadowJob).validate_json(raw)
     route = VerifierRoute(
         name=_required("VERIFIER_ROUTE"),
         expected_model=_required("VERIFIER_RESOLVED_MODEL"),
@@ -112,15 +142,30 @@ def main() -> int:
     parser.add_argument(
         "--receipt-dir", required=True, type=Path, help="Owner-private trial directory"
     )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--prepare-baseline", action="store_true")
+    mode.add_argument(
+        "--prepared-arm",
+        choices=("fixed_packet", "ordinary_followup", "targeted_followup"),
+    )
     parser.add_argument(
         "--reuse-plan-from",
         choices=("fixed_packet", "ordinary_followup", "targeted_followup"),
     )
     args = parser.parse_args()
+    if args.prepare_baseline and args.reuse_plan_from:
+        parser.error("--reuse-plan-from applies only to a shadow arm")
 
     # These clients log ordinary URL and failure diagnostics. In this dedicated
     # process suppress raw transport diagnostics and emit only bounded status.
-    for name in ("httpx", "httpcore", "agent.scraper_client", "agent.searxng_client"):
+    for name in (
+        "httpx",
+        "httpcore",
+        "agent.llm",
+        "agent.research.discovery",
+        "agent.scraper_client",
+        "agent.searxng_client",
+    ):
         logging.getLogger(name).disabled = True
     try:
         outcome = asyncio.run(_run(args))

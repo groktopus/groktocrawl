@@ -128,3 +128,30 @@ the private directory. The command refuses a second dispatch for the same
 case and arm. Treat an intent without a receipt as an interrupted trial and
 retain it for adjudication. A recorded result can be partial or unresolved.
 Its status is not a benchmark verdict.
+
+## Preparing the common first pass
+
+Use `--prepare-baseline` with a `claim-baseline-allocation/1` JSON input. Set
+`GROKTOCRAWL_SHADOW_BASELINE_URL` and `GROKTOCRAWL_SHADOW_BASELINE_MODEL` to the
+qualified incumbent model route and `GROKTOCRAWL_SHADOW_BASELINE_KEY` if that route
+requires a credential. This uses the same explicitly configured search and
+scraper as the experiment. The allocation specifies the total ordinary-run
+search, scrape, and time ceilings and the follow-up allowance. The prepared
+receipt contains the ordinary result and gap queries, the first-pass captures
+taken before filtering, and the remaining search and scrape allowance.
+
+```bash
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --prepare-baseline --case approved-allocation.json --receipt-dir shadow-receipts
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --prepared-arm ordinary_followup --case approved-allocation.json --receipt-dir shadow-receipts
+uv run --no-sync python scripts/run_m13_claim_shadow.py \
+  --prepared-arm targeted_followup --case approved-allocation.json --receipt-dir shadow-receipts \
+  --reuse-plan-from ordinary_followup
+```
+
+Use the same prepared receipt for the matched arms. Alternate which arm
+creates the shared plan in the frozen work order. A preparation with no
+eligible first-pass captures is retained as an unavailable trial. This
+command exercises the research loop directly. Separately qualify the combined
+job at the public create-and-poll boundary.

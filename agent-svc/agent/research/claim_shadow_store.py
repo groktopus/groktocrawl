@@ -10,6 +10,7 @@ from pydantic import model_validator
 
 from ..experimental.knowledge import text_digest
 from ..experimental.knowledge_context import StrictRecord
+from .claim_baseline import BaselineAllocation, BaselinePreparation
 from .claim_report import assess_claim
 from .claim_shadow import Arm, ShadowJob, ShadowRun
 
@@ -57,9 +58,9 @@ class ShadowReceiptBundle(StrictRecord):
         return self
 
 
-def _filename(scope_id: str, research_id: str, arm: Arm) -> str:
+def _filename(scope_id: str, research_id: str, kind: str) -> str:
     # Hash individual identity segments so no delimiter can join two tuples.
-    key = text_digest(text_digest(scope_id) + text_digest(research_id) + arm)
+    key = text_digest(text_digest(scope_id) + text_digest(research_id) + kind)
     return f"{key}.json"
 
 
@@ -76,9 +77,14 @@ def write_shadow_receipt(directory: Path, job: ShadowJob, result: ShadowRun) -> 
     """Write a single private bundle atomically, preserving any prior receipt."""
     bundle = ShadowReceiptBundle(job=job, result=result)
     data = bundle.model_dump_json().encode("utf-8")
+    return _publish_receipt(
+        directory, _filename(job.scope_id, job.research_id, job.arm), data
+    )
+
+
+def _publish_receipt(directory: Path, filename: str, data: bytes) -> Path:
     if len(data) > _MAX_RECEIPT_BYTES:
         raise ValueError("shadow receipt exceeds its storage allowance")
-    filename = _filename(job.scope_id, job.research_id, job.arm)
     temporary = f".receipt-{secrets.token_hex(16)}"
     directory_fd = _open_private_directory(directory)
     try:
@@ -107,10 +113,19 @@ def read_shadow_receipt(
     directory: Path, *, scope_id: str, research_id: str, arm: Arm
 ) -> ShadowReceiptBundle:
     """Read an owned receipt and validate the scope and exact evidence bindings."""
+    data = _read_receipt(directory, _filename(scope_id, research_id, arm))
+    bundle = ShadowReceiptBundle.model_validate_json(data)
+    job = bundle.job
+    if (job.scope_id, job.research_id, job.arm) != (scope_id, research_id, arm):
+        raise ValueError("shadow receipt belongs to another job")
+    return bundle
+
+
+def _read_receipt(directory: Path, filename: str) -> bytes:
     directory_fd = _open_private_directory(directory)
     try:
         fd = os.open(
-            _filename(scope_id, research_id, arm),
+            filename,
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
             dir_fd=directory_fd,
         )
@@ -127,16 +142,60 @@ def read_shadow_receipt(
         os.close(directory_fd)
     if len(data) > _MAX_RECEIPT_BYTES:
         raise ValueError("shadow receipt exceeds its storage allowance")
-    bundle = ShadowReceiptBundle.model_validate_json(data)
-    job = bundle.job
-    if (job.scope_id, job.research_id, job.arm) != (scope_id, research_id, arm):
-        raise ValueError("shadow receipt belongs to another job")
-    return bundle
+    return data
+
+
+def write_baseline_preparation(
+    directory: Path, preparation: BaselinePreparation
+) -> Path:
+    allocation = preparation.allocation
+    return _publish_receipt(
+        directory,
+        _filename(allocation.scope_id, allocation.research_id, "baseline"),
+        preparation.model_dump_json().encode("utf-8"),
+    )
+
+
+def read_baseline_preparation(
+    directory: Path, allocation: BaselineAllocation
+) -> BaselinePreparation:
+    raw = _read_receipt(
+        directory, _filename(allocation.scope_id, allocation.research_id, "baseline")
+    )
+    preparation = BaselinePreparation.model_validate_json(raw)
+    if preparation.allocation != allocation:
+        raise ValueError("baseline receipt belongs to a different allocation")
+    job, first = preparation.ordinary_job, preparation.first_pass
+    if job is not None and (
+        job.arm != "ordinary_followup"
+        or (job.scope_id, job.research_id, job.policy_version, job.objective)
+        != (
+            allocation.scope_id,
+            allocation.research_id,
+            allocation.policy_version,
+            allocation.objective,
+        )
+        or first is None
+        or job.baseline_captures != first.captures
+    ):
+        raise ValueError(
+            "prepared comparison is not bound to retained first-pass input"
+        )
+    return preparation
+
+
+def reserve_baseline_dispatch(directory: Path, allocation: BaselineAllocation) -> None:
+    _reserve(
+        directory, _filename(allocation.scope_id, allocation.research_id, "baseline")
+    )
 
 
 def reserve_shadow_dispatch(directory: Path, job: ShadowJob) -> None:
     """Fsync an exclusive trial intent before any provider dispatch."""
-    filename = _filename(job.scope_id, job.research_id, job.arm)
+    _reserve(directory, _filename(job.scope_id, job.research_id, job.arm))
+
+
+def _reserve(directory: Path, filename: str) -> None:
     directory_fd = _open_private_directory(directory)
     try:
         try:
