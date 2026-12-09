@@ -14,11 +14,18 @@ from browser_svc import app as service
 from browser_svc.capacity_metrics import CapacityMetrics
 from browser_svc.process_health import process_capacity
 
+from common import stage_metrics
 from common.browser_metrics import parse_samples
+from common.metrics import MetricsCollector
 
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
+    # This suite shares a process with other services in CI. Their metrics
+    # do not appear in a standalone browser service scrape.
+    metrics = MetricsCollector()
+    monkeypatch.setattr(service, "METRICS", metrics)
+    monkeypatch.setattr(stage_metrics, "METRICS", metrics)
     monkeypatch.setattr(service, "_sessions", {})
     monkeypatch.setattr(service, "_owners", {})
     monkeypatch.setattr(service, "_shutting_down", False)
