@@ -15,10 +15,12 @@ from agent import worker
 from agent.app import app
 from agent.experimental.source_scope import SourceScope
 from agent.job_execution import JobExecutionCoordinator
+from agent.models import AgentRequest
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_shadow import ShadowJob, run_shadow_challenge
 from agent.research.claim_shadow_store import read_shadow_receipt, write_shadow_receipt
 from agent.research_memory import EMBED_DIM
+from agent.routes.agent import fingerprint_from_agent_request
 from hosted_m13_fixture import (
     check_url,
     fixture,
@@ -118,20 +120,27 @@ async def qualify(captured, logs):
         worker.run_research = shadowed
         try:
             shadowed_report = await submit(api, {**default, "force_fresh": True})
-            replay = await submit(api, default)
-            stream = await api.post("/v2/agent", json={**default, "stream": True})
-            stream.raise_for_status()
-            assert stream.headers["content-type"].startswith("text/event-stream")
-            assert '"type":"done"' in stream.text.replace(" ", "")
-            assert preliminary in stream.text
-            assert_clean(stream.text, "public replay events")
-            metrics = await api.get("/metrics")
-            metrics.raise_for_status()
-            assert "# EOF" in metrics.text and "# TYPE" in metrics.text
-            assert_clean(metrics.text, "OpenMetrics")
         finally:
             worker.run_research = ordinary
-    assert calls == 1
+        # Qdrant acknowledges the write before the vector is necessarily searchable.
+        fingerprint = fingerprint_from_agent_request(AgentRequest.model_validate(default))
+        async with asyncio.timeout(10):
+            while not (await app.state.research_memory.query(
+                QUESTION, fingerprint=fingerprint,
+            ))["hit"]:
+                await asyncio.sleep(0.1)
+        replay = await submit(api, default)
+        stream = await api.post("/v2/agent", json={**default, "stream": True})
+        stream.raise_for_status()
+        assert stream.headers["content-type"].startswith("text/event-stream")
+        assert '"type":"done"' in stream.text.replace(" ", "")
+        assert preliminary in stream.text
+        assert_clean(stream.text, "public replay events")
+        metrics = await api.get("/metrics")
+        metrics.raise_for_status()
+        assert "# EOF" in metrics.text and "# TYPE" in metrics.text
+        assert_clean(metrics.text, "OpenMetrics")
+    assert calls == 1, calls
     assert replay["from_cache"] is True
     assert baseline["result"] == shadowed_report["result"] == replay["result"]
     assert baseline["sources"] == shadowed_report["sources"]
