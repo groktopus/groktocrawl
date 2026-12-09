@@ -49,6 +49,19 @@ def seal_receipts(root, certificate, output):
         encrypted.unlink(missing_ok=True)
 
 
+def known_ungradable_pair(receipts, case):
+    directory = receipts / f"deep-{case}"
+    try:
+        verified = json.loads((directory / "verified.json").read_bytes())
+        pair = [json.loads((directory / f"{arm}.json").read_bytes())
+                for arm in ("control", "treatment")]
+    except (OSError, ValueError):
+        return False
+    return verified == {"endpoint_revisions_verified": True} and any(
+        row.get("status") in {"failed", "deadline", "cancelled"} for row in pair
+    )
+
+
 def execute_batch(root, launch, launch_sha, policy):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
@@ -68,6 +81,10 @@ def execute_batch(root, launch, launch_sha, policy):
     policy["baseline_revision"] = manifest["baseline_revision"]
     policy["search_config"] = Path(os.environ["M13_SEARCH_CONFIG"])
     statuses = {}
+    # Stop only when the existing 90 percent gate is unreachable even if
+    # every remaining allocation yields a gradable pair.
+    required_pairs = (9 * len(entries) + 9) // 10
+    known_failures = 0
     for row in manifest["trials"]:
         case = f"{row['case_id']}-{row['repetition']:02d}"
         journal = observed / f"{case}.intent.json"
@@ -87,7 +104,11 @@ def execute_batch(root, launch, launch_sha, policy):
             json.dump({"trial": case, "outcome": status}, file)
             file.flush()
             os.fsync(file.fileno())
-    return statuses
+        if manifest["purpose"] == "decision":
+            known_failures += known_ungradable_pair(trials / case / "receipts", case)
+            if len(entries) - known_failures < required_pairs:
+                return statuses, "combined_reliability_unreachable"
+    return statuses, None
 
 
 def main():
@@ -111,8 +132,12 @@ def main():
     unpack_capsule(capsule.encode(), launch, args.launch_sha256)
     del capsule
     try:
-        statuses = execute_batch(args.root, launch, args.launch_sha256, policy)
-        print(json.dumps({"launch_sha256": args.launch_sha256, "trial_outcomes": statuses}))
+        statuses, stop_reason = execute_batch(args.root, launch, args.launch_sha256, policy)
+        print(json.dumps({
+            "launch_sha256": args.launch_sha256,
+            "trial_outcomes": statuses,
+            "stop_reason": stop_reason,
+        }))
     finally:
         if (args.root / "trial-status").exists():
             seal_receipts(args.root, args.certificate, args.encrypted_output)
