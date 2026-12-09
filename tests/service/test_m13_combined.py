@@ -29,10 +29,45 @@ from .test_claim_shadow_http import MARKER, ORIGINAL, PROPOSAL, SHADOW_URL
 from .test_job_execution_recovery import valkey_url as valkey_url
 
 
+@pytest.fixture
+def allocation():
+    return BaselineAllocation(
+        schema_version="claim-baseline-allocation/1",
+        objective="Who may access the release?",
+        scope_id="http-combined",
+        research_id="pair-fixture",
+        policy_version="fixture-1",
+        total_searches=3,
+        total_credits=4,
+        deadline_ms=5_000,
+        followup=ChallengeBudget(
+            search_queries=1,
+            fetch_attempts=1,
+            scrape_credits=1,
+            model_attempts=2,
+            elapsed_ms=2_000,
+        ),
+    )
+
+
+@pytest.fixture
+def first_pass():
+    capture = FollowupCapture(
+        "https://example.test/release",
+        ORIGINAL,
+        "first-pass",
+        text_digest(ORIGINAL),
+        search_ids=["first-search"],
+    )
+    return FirstPassSnapshot(
+        captures=(capture,), search_attempts=1, fetch_attempts=1, credits_used=1
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("valid_verdict", [True, False])
 async def test_disposable_combined_job_checks_and_polls(
-    valkey_url, monkeypatch, tmp_path, valid_verdict
+    valkey_url, monkeypatch, tmp_path, valid_verdict, allocation, first_pass
 ):
     config = AgentSettings.model_validate(
         {"VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": urlsplit(valkey_url).port}
@@ -47,56 +82,37 @@ async def test_disposable_combined_job_checks_and_polls(
     memory = AsyncMock()
     memory.store.return_value = "combined-fixture"
     app.state.research_memory = memory
-    budget = ChallengeBudget(
-        search_queries=1,
-        fetch_attempts=1,
-        scrape_credits=1,
-        model_attempts=2,
-        elapsed_ms=2_000,
-    )
-    allocation = BaselineAllocation(
-        schema_version="claim-baseline-allocation/1",
-        objective="Who may access the release?",
-        scope_id="http-combined",
-        research_id="pair-fixture",
-        policy_version="fixture-1",
-        total_searches=3,
-        total_credits=4,
-        deadline_ms=5_000,
-        followup=budget,
-    )
     receipt_dir = tmp_path / "combined"
     ordinary_calls = []
-    first_capture = FollowupCapture(
-        "https://example.test/release",
-        ORIGINAL,
-        "first-pass",
-        text_digest(ORIGINAL),
-        search_ids=["first-search"],
-    )
+    planner_started = asyncio.Event()
+    ordinary_continued = asyncio.Event()
 
     async def ordinary(**kwargs):
         ordinary_calls.append(
             (kwargs["max_searches_per_request"], kwargs["max_credits"])
         )
-        await kwargs["first_pass_observer"](
-            FirstPassSnapshot(
-                captures=(first_capture,),
-                search_attempts=1,
-                fetch_attempts=1,
-                credits_used=1,
-            )
-        )
+        await kwargs["first_pass_observer"](first_pass)
+        await planner_started.wait()
+        ordinary_continued.set()
         return {"result": ORIGINAL, "sources": [], "source_details": []}
 
     planner = AsyncMock(spec=LLMClient)
     planner.model = "planner"
-    planner.generate_with_provenance.return_value = LLMCompletion(
-        json.dumps(
-            {"schema_version": "claim-challenge-proposals/1", "proposals": [PROPOSAL]}
-        ),
-        resolved_model="planner",
-    )
+
+    async def plan(**_kwargs):
+        planner_started.set()
+        await ordinary_continued.wait()
+        return LLMCompletion(
+            json.dumps(
+                {
+                    "schema_version": "claim-challenge-proposals/1",
+                    "proposals": [PROPOSAL],
+                }
+            ),
+            resolved_model="planner",
+        )
+
+    planner.generate_with_provenance.side_effect = plan
     verifier = AsyncMock(spec=LLMClient)
     verifier.model = "verifier"
 
@@ -194,3 +210,55 @@ async def test_disposable_combined_job_checks_and_polls(
         await app.state.scraper_client.close()
         await app.state.searxng_client.close()
         await app.state.llm_client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_request", [False, True])
+async def test_combined_job_stops_challenge_with_ordinary_work(
+    monkeypatch, tmp_path, cancel_request, allocation, first_pass
+):
+    challenge_started = asyncio.Event()
+    challenge_stopped = asyncio.Event()
+
+    async def ordinary(**kwargs):
+        await kwargs["first_pass_observer"](first_pass)
+        await challenge_started.wait()
+        if not cancel_request:
+            raise RuntimeError("ordinary synthesis failed")
+        await asyncio.Future()
+
+    @asynccontextmanager
+    async def fixture_adapters():
+        yield None
+
+    async def block_challenge(_job, _adapters):
+        challenge_started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            challenge_stopped.set()
+
+    monkeypatch.setattr(serve_m13_candidate, "open_shadow_adapters", fixture_adapters)
+    monkeypatch.setattr(serve_m13_candidate, "run_shadow_challenge", block_challenge)
+    directory = tmp_path / "private"
+    candidate = serve_m13_candidate.combined_research(ordinary, allocation, directory)
+    job = asyncio.create_task(
+        candidate(
+            prompt=allocation.objective,
+            search_type="deep",
+            max_credits=allocation.total_credits,
+        )
+    )
+    async with asyncio.timeout(2):
+        await challenge_started.wait()
+        if cancel_request:
+            job.cancel()
+        expected = asyncio.CancelledError if cancel_request else RuntimeError
+        with pytest.raises(expected):
+            await job
+
+    assert challenge_stopped.is_set()
+    assert (
+        json.loads((directory / "provider-calls.json").read_bytes())["outcome"]
+        == "failed"
+    )
