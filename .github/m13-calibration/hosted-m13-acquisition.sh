@@ -30,6 +30,7 @@ from urllib.parse import parse_qs, urlsplit
 
 ALLOWED = "http://m13-paper.test:8085/article"
 TITLE = "Synthetic Aurora Release Correction"
+counts = {"allowed_article_requests": 0, "undeclared_host_requests": 0}
 CONTENT = """<!DOCTYPE html><html><head><title>Synthetic Aurora Release Correction</title></head>
 <body><main><h1>Synthetic Aurora Release Correction</h1>
 <p>The fixture release remains an invitation-only preview for selected tenants.
@@ -49,6 +50,10 @@ class Origin(BaseHTTPRequestHandler):
 
     def do_GET(self):
         request = urlsplit(self.path)
+        if self.headers.get("Host", "").partition(":")[0] == "m13-undeclared-paper.test":
+            counts["undeclared_host_requests"] += 1
+            self.send_error(403)
+            return
         if request.path == "/res/v1/web/search":
             if (self.headers.get("X-Subscription-Token") != "synthetic-brave-key"
                 or parse_qs(request.query).get("q") != ["synthetic Aurora correction"]):
@@ -60,7 +65,10 @@ class Origin(BaseHTTPRequestHandler):
             content_type = "application/json"
         elif request.path == "/robots.txt":
             body, content_type = b"User-agent: *\nAllow: /\n", "text/plain"
+        elif request.path == "/calibration-counts":
+            body, content_type = json.dumps(counts).encode(), "application/json"
         elif request.path == "/article":
+            counts["allowed_article_requests"] += 1
             body, content_type = CONTENT.encode(), "text/html; charset=utf-8"
         else:
             self.send_error(404)
@@ -145,6 +153,10 @@ async def compare():
             "http://m13-undeclared-paper.test:8085/article", lightweight_only=True
         )
         assert not refused["success"], "scraper accepted an unapproved private fixture host"
+        with urlopen("http://m13-paper.test:8085/calibration-counts", timeout=2) as response:
+            counts = json.load(response)
+        assert counts["allowed_article_requests"] > 0
+        assert counts["undeclared_host_requests"] == 0, "unapproved origin received HTTP traffic"
     finally:
         await search.close()
         await scraper.close()
@@ -156,5 +168,5 @@ jq -n --arg search "$search" --arg scraper "$scraper" --arg agent "$BASE_IMAGE" 
   {schema_version:"m13-pinned-acquisition-calibration/1",search_image:$search,
    scraper_image:$scraper,consumer_image:$agent,internal_network:true,
    brave_fixture_result_through_search_api:true,retained_fixture_passage:true,
-   undeclared_fixture_host_refused:true,production_credentials_used:false,
+   undeclared_fixture_host_refused:true,undeclared_origin_requests:0,production_credentials_used:false,
    paid_calls:0,held_out_cases:0}' > m13-pinned-acquisition-calibration.json
