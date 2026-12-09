@@ -10,6 +10,7 @@ import pytest
 from agent import app as application
 from agent import worker
 from agent.experimental.source_scope import SourceScope
+from agent.job_execution import JobExecutionCoordinator
 from agent.llm import LLMClient, LLMCompletion
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
@@ -54,6 +55,9 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
     monkeypatch.setattr(application, "load_settings", lambda: config)
     monkeypatch.setattr(worker, "_get_worker_settings", lambda: config)
     app = application.create_app()
+    app.state.job_executor = JobExecutionCoordinator(
+        app.state.job_store, app.state.task_tracker, app
+    )
     memory = AsyncMock()
     memory.query.return_value = {"hit": False}
     memory.store.return_value = "fixture-memory"
@@ -178,6 +182,9 @@ async def test_public_job_keeps_shadow_evidence_out_of_response_memory_and_outpu
                 status = await api.get(f"/v2/agent/{created.json()['id']}")
                 assert status.is_success, status.text
                 if status.json()["status"] == "completed":
+                    stored_job = app.state.job_store.get_job(created.json()["id"])
+                    assert stored_job["execution"]["checkpoint"]["kind"] == "terminal"
+                    assert stored_job["execution"]["state"] == "completed"
                     return status.json()["data"]
                 assert status.json()["status"] == "processing", status.text
                 await asyncio.sleep(0.01)
