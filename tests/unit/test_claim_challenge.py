@@ -1,9 +1,14 @@
 import json
+from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
+import pytest_asyncio
+from agent.exceptions import ProviderOutputError
 from agent.experimental.answer_units import SourcePassage
 from agent.experimental.knowledge import text_digest
 from agent.experimental.knowledge_context import ContentReference
+from agent.llm import LLMClient, LLMCompletion
 from agent.research.claim_challenge import (
     CapturedEvidence,
     ChallengeBudget,
@@ -12,6 +17,7 @@ from agent.research.claim_challenge import (
     ClaimProposal,
     EvidenceObligation,
 )
+from agent.research.claim_verifier import VerifierRoute, verify_challenge
 from pydantic import ValidationError
 
 SOURCE = "Édition notes: availability is limited to the preview."
@@ -164,3 +170,138 @@ def test_planner_cannot_supply_execution_authority(packet):
     raw["budget"] = {"search_queries": 100}
     with pytest.raises(ValidationError, match="Extra inputs"):
         ClaimProposal.model_validate_json(json.dumps(raw))
+
+
+def _verifier(packet, *, model="actual-verifier", verdict="supported", span_id=None):
+    llm = AsyncMock(spec=LLMClient)
+    llm.model = "verification-alias"
+    span_id = span_id or packet.evidence[0].passages[0].passage_id
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-verdict/1",
+                "verdict": verdict,
+                "evidence_span_ids": [span_id],
+                "contradiction_span_ids": [],
+                "confidence": 92,
+                "reason": "The retained release note limits availability.",
+            }
+        ),
+        resolved_model=model,
+    )
+    return llm
+
+
+@pytest.mark.asyncio
+async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
+    llm = _verifier(packet)
+    receipt = await verify_challenge(
+        llm,
+        packet,
+        route=VerifierRoute(name="independent-route", expected_model="actual-verifier"),
+        generator_models=frozenset({"planner-model", "generator-model"}),
+    )
+    sent = json.loads(llm.generate_with_provenance.call_args.kwargs["user_prompt"])
+    assert set(sent) == {"claim", "obligation", "evidence"}
+    assert sent["evidence"] == [
+        {
+            "span_id": packet.evidence[0].passages[0].passage_id,
+            "text": "limited to the preview",
+            "origin_id": "release-publisher",
+        }
+    ]
+    assert receipt.input_digest == packet.input_digest()
+    assert receipt.status == "assessed"
+    assert receipt.resolved_model == "actual-verifier"
+    assert receipt.assessment is not None and receipt.assessment.verdict == "supported"
+    llm.generate_with_provenance.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "verdict", "span_id", "expected"),
+    [
+        ("actual-verifier", "supported", "unknown", "invalid_output"),
+        ("actual-verifier", "contradicted", None, "invalid_output"),
+        (None, "supported", None, "not_independent"),
+        ("generator-model", "supported", None, "not_independent"),
+    ],
+)
+async def test_verifier_cannot_promote_invalid_or_fallback_results(
+    packet, model, verdict, span_id, expected
+):
+    llm = _verifier(packet, model=model, verdict=verdict, span_id=span_id)
+    receipt = await verify_challenge(
+        llm,
+        packet,
+        route=VerifierRoute(name="independent-route", expected_model="actual-verifier"),
+        generator_models=frozenset({"generator-model"}),
+    )
+    assert receipt.status == expected
+    assert receipt.resolved_model == model
+    assert receipt.assessment is None
+
+
+@pytest.mark.asyncio
+async def test_verifier_skips_a_shared_route_and_reports_a_provider_failure(packet):
+    llm = _verifier(packet)
+    llm.generate_with_provenance.side_effect = ProviderOutputError(detail="unavailable")
+    route = VerifierRoute(name="independent-route", expected_model="actual-verifier")
+    shared = await verify_challenge(
+        llm, packet, route=route, generator_models=frozenset({"actual-verifier"})
+    )
+    assert shared.status == "not_independent"
+    llm.generate_with_provenance.assert_not_awaited()
+    failed = await verify_challenge(
+        llm, packet, route=route, generator_models=frozenset({"generator-model"})
+    )
+    assert failed.status == "provider_failure"
+    assert failed.assessment is None
+    llm.generate_with_provenance.assert_awaited_once()
+
+
+@pytest_asyncio.fixture
+async def verifier_transport():
+    client = LLMClient(base_url="http://llm.test/v1", model="verification-alias")
+    try:
+        yield client
+    finally:
+        await client.close()
+
+
+class TestLLMCompletionProvenance:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "expected"),
+        [("actual-model", "actual-model"), (None, None), ({}, None), (" ", None)],
+    )
+    async def test_reports_only_the_provider_model(
+        self, verifier_transport, model, expected
+    ):
+        response = httpx.Response(
+            200,
+            json={
+                "model": model,
+                "choices": [
+                    {"message": {"content": "result"}, "finish_reason": "stop"}
+                ],
+            },
+        )
+        with patch.object(verifier_transport._client, "post", return_value=response):
+            result = await verifier_transport.generate_with_provenance(
+                "system", "question"
+            )
+            assert await verifier_transport.generate("system", "question") == "result"
+        assert result.content == "result"
+        assert result.resolved_model == expected
+
+    @pytest.mark.asyncio
+    async def test_provider_error_does_not_log_the_response_body(
+        self, verifier_transport, caplog
+    ):
+        response = httpx.Response(500, text="private shadow material")
+        with patch.object(verifier_transport._client, "post", return_value=response):
+            with pytest.raises(ProviderOutputError):
+                await verifier_transport.generate_with_provenance("system", "question")
+        assert "LLM API error 500" in caplog.text
+        assert "private shadow material" not in caplog.text
