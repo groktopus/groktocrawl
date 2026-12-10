@@ -293,14 +293,14 @@ jobs:
           mkdir "$scratch/scripts"
           cp "$stage/m13_brave_meter.py" "$stage/m13_brave_budget.py" "$scratch/scripts/"
           cp scripts/run_m13_deep_pair.py scripts/prepare_m13_work_order.py "$scratch/scripts/"
-          cp "$stage/check_brave_budget.py" "$stage/check_brave_volume.py" "$scratch/"
+          cp "$stage/check_brave_budget.py" "$stage/check_brave_volume.py" "$stage/check_campaign_volume.py" "$scratch/"
           cat > "$scratch/Dockerfile" <<'DOCKERFILE'
           ARG BASE_IMAGE
           FROM ${BASE_IMAGE}
           ENV PYTHONPATH=/stage PYTHONDONTWRITEBYTECODE=1
           WORKDIR /stage
           COPY scripts/ scripts/
-          COPY check_brave_budget.py check_brave_volume.py ./
+          COPY check_brave_budget.py check_brave_volume.py check_campaign_volume.py ./
           DOCKERFILE
           docker build --pull --build-arg "BASE_IMAGE=$BASE_IMAGE" -t "$image" "$scratch"
           common=(
@@ -311,6 +311,8 @@ jobs:
           docker run "${common[@]}" "$image" /stage/check_brave_budget.py > "$RUNNER_TEMP/m13-brave-cap-concurrency.json"
           docker run "${common[@]}" "$image" /stage/check_brave_volume.py reserve
           docker run "${common[@]}" "$image" /stage/check_brave_volume.py verify > "$RUNNER_TEMP/m13-brave-cap-volume.json"
+          docker run "${common[@]}" "$image" /stage/check_campaign_volume.py prepare
+          docker run "${common[@]}" "$image" /stage/check_campaign_volume.py verify > "$RUNNER_TEMP/m13-campaign-admission.json"
           docker volume rm "$volume" >/dev/null
           docker image rm "$image" >/dev/null
           rm -rf -- "$scratch"
@@ -322,6 +324,7 @@ jobs:
           path: |
             ${{ runner.temp }}/m13-brave-cap-concurrency.json
             ${{ runner.temp }}/m13-brave-cap-volume.json
+            ${{ runner.temp }}/m13-campaign-admission.json
           retention-days: 7
           if-no-files-found: error
 
