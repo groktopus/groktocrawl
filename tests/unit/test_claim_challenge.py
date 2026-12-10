@@ -247,22 +247,23 @@ async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("status_code", "unexpected", "expected_status"),
+    ("status_code", "confidence", "unexpected", "expected_status"),
     [
-        (200, {}, "assessed"),
-        (200, {"extra": True}, "invalid_output"),
-        (422, {}, "provider_failure"),
+        (200, 95, {}, "assessed"),
+        (200, 5, {}, "assessed"),
+        (200, 95, {"extra": True}, "invalid_output"),
+        (422, 95, {}, "provider_failure"),
     ],
 )
 async def test_qualified_verifier_sends_strict_schema_without_fallback(
-    packet, status_code, unexpected, expected_status
+    packet, status_code, confidence, unexpected, expected_status
 ):
     evidence_verdict = {
         "schema_version": "claim-challenge-verdict/1",
         "verdict": "supported",
         "evidence_span_ids": ["p1"],
         "contradiction_span_ids": [],
-        "confidence": 95,
+        "confidence": confidence,
         "reason": "The quoted text supports the preview restriction.",
     }
     route = VerifierRoute(
@@ -300,8 +301,21 @@ async def test_qualified_verifier_sends_strict_schema_without_fallback(
         assert schema["additionalProperties"] is False
         assert set(schema["required"]) == set(evidence_verdict)
         assert schema["properties"]["evidence_span_ids"]["items"]["enum"] == ["p1"]
+        assert schema["properties"]["confidence"] == {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Confidence on the integer scale from 0 (no confidence) to 100 (complete confidence).",
+        }
+        assert (
+            "Report confidence as an integer from 0 to 100"
+            in request["messages"][0]["content"]
+        )
         assert receipt.response_format == "json_schema"
+        assert receipt.prompt_version == "claim-challenge-verifier/5"
         assert receipt.status == expected_status
+        if confidence == 5:
+            assert assess_claim(packet, receipt).disposition == "unresolved"
         if unexpected:
             assert receipt.invalid_output_stage == "record"
         old_receipt = receipt.model_dump(exclude={"response_format"})
