@@ -60,9 +60,10 @@ async def run_fixed_control(
                 for packet, digest in zip(packets, packet_hashes, strict=True):
                     if not any(source.passages for source in packet.evidence):
                         break
+                    payload, _ = assessment_payload(packet)
                     response = await llm.generate_with_provenance(
                         system_prompt=_SYSTEM_PROMPT,
-                        user_prompt=assessment_payload(packet),
+                        user_prompt=payload,
                         stage="synthesis",
                     )
                     if not response.content.strip():

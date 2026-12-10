@@ -133,6 +133,15 @@ case and arm. Treat an intent without a receipt as an interrupted trial and
 retain it for adjudication. A recorded result can be partial or unresolved.
 Its status is not a benchmark verdict.
 
+Verifier prompt version 3 asks whether the admitted evidence establishes each
+material qualifier, including exclusions and preconditions. Both fixed-packet
+arms receive the same ordered passage labels and source text. The verifier
+resolves labels back to the stable passage IDs before writing a receipt. An
+explicit contradiction label counts as a citation even when it appears only
+in the contradiction list. Unknown or duplicate labels within a list fail
+validation. A supported verdict that also cites direct counterevidence becomes
+indeterminate. Record the prompt version before a fresh live comparison.
+
 ## Preparing the common first pass
 
 Use `--prepare-baseline` with a `claim-baseline-allocation/1` JSON input. Set

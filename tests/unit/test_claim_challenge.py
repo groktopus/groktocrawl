@@ -182,10 +182,10 @@ def test_planner_cannot_supply_execution_authority(packet):
         ClaimProposal.model_validate_json(json.dumps(raw))
 
 
-def _verifier(packet, *, model="actual-verifier", verdict="supported", span_id=None):
+def _verifier(*, model="actual-verifier", verdict="supported", span_id=None):
     llm = AsyncMock(spec=LLMClient)
     llm.model = "verification-alias"
-    span_id = span_id or packet.evidence[0].passages[0].passage_id
+    span_id = span_id or "p1"
     llm.generate_with_provenance.return_value = LLMCompletion(
         json.dumps(
             {
@@ -204,7 +204,7 @@ def _verifier(packet, *, model="actual-verifier", verdict="supported", span_id=N
 
 @pytest.mark.asyncio
 async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
-    llm = _verifier(packet)
+    llm = _verifier()
     receipt = await verify_challenge(
         llm,
         packet,
@@ -215,22 +215,24 @@ async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
     assert set(sent) == {"claim", "obligation", "evidence"}
     assert sent["evidence"] == [
         {
-            "span_id": packet.evidence[0].passages[0].passage_id,
+            "span_id": "p1",
             "text": "limited to the preview",
             "origin_id": "release-publisher",
         }
     ]
-    properties = llm.generate_with_provenance.call_args.kwargs["schema"]["properties"]
-    assert "Copy every item" in properties["evidence_span_ids"]["description"]
-    assert (
-        "subset of evidence_span_ids"
-        in properties["contradiction_span_ids"]["description"]
-    )
+    request = llm.generate_with_provenance.call_args.kwargs
+    properties = request["schema"]["properties"]
+    for field in ("evidence_span_ids", "contradiction_span_ids"):
+        assert properties[field]["items"]["enum"] == ["p1"]
+    assert "Check each material qualifier" in request["system_prompt"]
     assert receipt.input_digest == packet.input_digest()
-    assert receipt.prompt_version == "claim-challenge-verifier/2"
+    assert receipt.prompt_version == "claim-challenge-verifier/3"
     assert receipt.status == "assessed"
     assert receipt.resolved_model == "actual-verifier"
     assert receipt.assessment is not None and receipt.assessment.verdict == "supported"
+    assert receipt.assessment.evidence_span_ids == (
+        packet.evidence[0].passages[0].passage_id,
+    )
     llm.generate_with_provenance.assert_awaited_once()
 
 
@@ -259,7 +261,7 @@ async def test_blinded_packet_keeps_shared_origin_and_stale_source_text_distinct
             ),
         }
     )
-    llm = _verifier(packet, verdict="insufficient")
+    llm = _verifier(verdict="insufficient")
     receipt = await verify_challenge(
         llm,
         packet,
@@ -294,7 +296,7 @@ async def test_blinded_packet_keeps_shared_origin_and_stale_source_text_distinct
 async def test_verifier_cannot_promote_invalid_or_fallback_results(
     packet, model, verdict, span_id, expected
 ):
-    llm = _verifier(packet, model=model, verdict=verdict, span_id=span_id)
+    llm = _verifier(model=model, verdict=verdict, span_id=span_id)
     receipt = await verify_challenge(
         llm,
         packet,
@@ -310,26 +312,53 @@ async def test_verifier_cannot_promote_invalid_or_fallback_results(
 
 
 @pytest.mark.asyncio
-async def test_verifier_rejects_contradiction_omitted_from_cited_evidence(packet):
-    llm = _verifier(packet, verdict="contradicted")
+@pytest.mark.parametrize(
+    ("verdict", "evidence", "contrary", "status", "expected"),
+    [
+        ("contradicted", [], ["p1"], "assessed", "contradicted"),
+        ("contradicted", ["p1"], ["p1"], "assessed", "contradicted"),
+        ("supported", ["p1"], ["p2"], "assessed", "indeterminate"),
+        ("supported", ["p1"], ["p1"], "invalid_output", None),
+        ("contradicted", [], ["p3"], "invalid_output", None),
+        ("contradicted", [], ["p1", "p1"], "invalid_output", None),
+        ("supported", ["p1", "p1"], [], "invalid_output", None),
+    ],
+)
+async def test_verifier_normalizes_only_known_passages(
+    packet, verdict, evidence, contrary, status, expected
+):
+    second = _capture("different-snapshot", "Feature graduates.", "Feature graduates.")
+    packet = packet.model_copy(update={"evidence": (*packet.evidence, second)})
+    llm = _verifier(verdict=verdict)
     original = llm.generate_with_provenance.return_value
     body = json.loads(original.content)
-    body["contradiction_span_ids"] = body["evidence_span_ids"]
-    body["evidence_span_ids"] = []
+    body.update(evidence_span_ids=evidence, contradiction_span_ids=contrary)
     llm.generate_with_provenance.return_value = LLMCompletion(
         json.dumps(body), resolved_model="actual-verifier"
     )
-
     receipt = await verify_challenge(
         llm,
         packet,
         route=VerifierRoute(name="independent-route", expected_model="actual-verifier"),
         generator_models=frozenset({"generator-model"}),
     )
-
-    assert receipt.status == "invalid_output"
-    assert receipt.invalid_output_stage == "passages"
-    assert receipt.assessment is None
+    assert receipt.status == status
+    if expected is None:
+        assert receipt.assessment is None
+        assert receipt.invalid_output_stage == "passages"
+    else:
+        assert receipt.assessment is not None
+        assert receipt.assessment.verdict == expected
+        stable = tuple(source.passages[0].passage_id for source in packet.evidence)
+        assert receipt.assessment.evidence_span_ids == (
+            stable if expected == "indeterminate" else stable[:1]
+        )
+        assert receipt.assessment.contradiction_span_ids == (
+            stable[1:] if expected == "indeterminate" else stable[:1]
+        )
+        assert assess_claim(packet, receipt).disposition == (
+            "unresolved" if expected == "indeterminate" else "contradicted"
+        )
 
 
 @pytest.mark.asyncio
@@ -346,7 +375,7 @@ async def test_verifier_rejects_contradiction_omitted_from_cited_evidence(packet
 async def test_verifier_records_the_rejection_stage_without_retaining_output(
     packet, body, stage
 ):
-    llm = _verifier(packet)
+    llm = _verifier()
     llm.generate_with_provenance.return_value = LLMCompletion(
         json.dumps(body), resolved_model="actual-verifier"
     )
@@ -367,7 +396,7 @@ async def test_verifier_records_the_rejection_stage_without_retaining_output(
 
 @pytest.mark.asyncio
 async def test_verifier_skips_a_shared_route_and_reports_a_provider_failure(packet):
-    llm = _verifier(packet)
+    llm = _verifier()
     llm.generate_with_provenance.side_effect = ProviderOutputError(detail="unavailable")
     route = VerifierRoute(name="independent-route", expected_model="actual-verifier")
     shared = await verify_challenge(
