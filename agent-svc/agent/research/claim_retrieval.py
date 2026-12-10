@@ -91,12 +91,29 @@ class FollowupResult:
 
 
 def challenge_queries(proposal: ClaimProposal) -> tuple[str, ...]:
-    """Propose search text. The application still admits and meters each query."""
+    """Use the claim and its evidence cue even when only one search is allowed."""
+    claim = " ".join(proposal.claim.split())
+    cue = " ".join(proposal.disconfirming_or_narrowing_evidence.split())
+    # Share the bound when both are long, and lend unused space to the other field.
+    claim_limit = max(MAX_QUERY_CHARS // 2, MAX_QUERY_CHARS - len(cue) - 1)
+    subject = _clip_query_text(claim, claim_limit)
+    cue_limit = MAX_QUERY_CHARS - len(subject) - 1
+    primary = f"{subject} {_clip_query_text(cue, cue_limit)}".strip()
     return (
-        f"{proposal.claim} correction exception effective date",
-        proposal.disconfirming_or_narrowing_evidence,
+        primary,
+        f"{claim} correction exception effective date",
+        cue,
         *proposal.alternatives,
     )
+
+
+def _clip_query_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    prefix = text[:limit]
+    if text[limit] == " ":
+        return prefix
+    return prefix.rpartition(" ")[0] or prefix
 
 
 def _normalize_queries(queries: tuple[str, ...]) -> list[str]:
