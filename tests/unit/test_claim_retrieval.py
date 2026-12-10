@@ -165,6 +165,78 @@ async def test_deadline_and_cooperative_cancellation_stop_followup():
 
 
 @pytest.mark.asyncio
+async def test_followup_overlaps_only_admitted_fetches_and_retains_rank_order():
+    mirror = "https://mirror.example/copy"
+    excess = "https://release.example/excess"
+    mirror_completed = asyncio.Event()
+
+    async def fetch(url):
+        if url == ADDRESS:
+            await mirror_completed.wait()
+            return _done(RELEASE)
+        assert url == mirror
+        mirror_completed.set()
+        return _done(RELEASE)
+
+    search = AsyncMock(
+        return_value=([{"url": u} for u in (ADDRESS, mirror, excess)], SearchHealth())
+    )
+    recorder = AsyncMock(side_effect=fetch)
+    result = await retrieve_followup(
+        ("query",),
+        budget=BUDGET.model_copy(update={"fetch_attempts": 2}),
+        scope=SourceScope(),
+        existing=(),
+        search=search,
+        fetch=recorder,
+    )
+
+    assert result.stop_reason == "budget"
+    assert result.fetch_attempts == result.credits_used == 2
+    assert result.fetch_outcomes == {ADDRESS: "captured", mirror: "reused"}
+    recorder.assert_has_awaits([call(ADDRESS), call(mirror)])
+    (capture,) = result.captures
+    assert capture.url == ADDRESS
+    assert capture.discovered_urls == [ADDRESS, mirror]
+
+
+@pytest.mark.asyncio
+async def test_followup_deadline_drains_inflight_fetch_and_retains_completed_peer():
+    fast = "https://release.example/fast"
+    excess = "https://release.example/excess"
+    drained = asyncio.Event()
+
+    async def fetch(url):
+        if url == ADDRESS:
+            try:
+                await asyncio.Future()
+            finally:
+                drained.set()
+        assert url == fast
+        return _done(RELEASE)
+
+    search = AsyncMock(
+        return_value=([{"url": u} for u in (ADDRESS, fast, excess)], SearchHealth())
+    )
+    recorder = AsyncMock(side_effect=fetch)
+    result = await retrieve_followup(
+        ("query",),
+        budget=BUDGET.model_copy(update={"elapsed_ms": 50}),
+        scope=SourceScope(),
+        existing=(),
+        search=search,
+        fetch=recorder,
+    )
+
+    assert result.stop_reason == "deadline"
+    assert drained.is_set()
+    assert result.fetch_attempts == result.credits_used == 2
+    assert result.fetch_outcomes == {ADDRESS: "failed", fast: "captured"}
+    assert [capture.url for capture in result.captures] == [fast]
+    assert recorder.await_args_list == [call(ADDRESS), call(fast)]
+
+
+@pytest.mark.asyncio
 async def test_shadow_fetch_suppresses_inherited_output_capture(monkeypatch):
     monkeypatch.setenv("M13_TEST_OUTPUT_KEY", "fixture")
     service = OutputService(
