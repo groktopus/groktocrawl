@@ -50,6 +50,7 @@ class WorkOrder(Record):
     total_searches: Annotated[int, Field(ge=1, le=50)]
     preparation_search_limit: Annotated[int, Field(ge=1, le=50)] | None = None
     reuse_combined_first_pass: bool = False
+    reuse_combined_claim_plan: bool = False
     total_credits: Annotated[int, Field(ge=1, le=100)]
     deadline_ms: Annotated[int, Field(ge=1, le=300_000)]
     followup: Allowance
@@ -75,6 +76,10 @@ class WorkOrder(Record):
             or self.followup.elapsed_ms > self.deadline_ms
         ):
             raise ValueError("follow-up allowance cannot exceed the total allocation")
+        if self.reuse_combined_claim_plan and not self.reuse_combined_first_pass:
+            raise ValueError(
+                "combined claim-plan reuse requires combined first-pass reuse"
+            )
         if self.reuse_combined_first_pass and self.preparation_search_limit is not None:
             raise ValueError(
                 "combined first-pass reuse has no separate preparation search"
@@ -141,6 +146,8 @@ def materialize(raw: bytes, launch_dir: Path) -> dict:
                 allocation["preparation_search_limit"] = order.preparation_search_limit
             if order.reuse_combined_first_pass:
                 allocation["reuse_combined_first_pass"] = True
+            if order.reuse_combined_claim_plan:
+                allocation["reuse_combined_claim_plan"] = True
             data = _json(allocation)
             _write_new(cases_dir, f"{trial_id}.json", data)
             discovery = (

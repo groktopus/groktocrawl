@@ -109,8 +109,8 @@ async def run_shadow_challenge(
     supplied search/fetch adapters must already be approved for the experiment.
     The result belongs to the isolated evidence harness, including partial work.
     """
-    if prepare_only and (job.arm != "fixed_packet" or shared_plan is not None):
-        raise ValueError("only the original fixed-packet arm can prepare packets")
+    if prepare_only and job.arm != "fixed_packet":
+        raise ValueError("only the fixed-packet arm can prepare packets")
     result = ShadowRun(arm=job.arm, used_shared_plan=shared_plan is not None)
     if job.source_scope.constrained:
         result.outcome = "scope"
@@ -275,7 +275,9 @@ async def assess_prepared_fixed_packets(
         or not prepared.prepared_packets
     ):
         raise ValueError("fixed treatment requires a complete packet preparation")
-    result = ShadowRun(arm=job.arm, plan=prepared.plan)
+    result = ShadowRun(
+        arm=job.arm, plan=prepared.plan, used_shared_plan=prepared.used_shared_plan
+    )
     generator = prepared.plan.resolved_model
     generators = frozenset({generator}) if generator else frozenset()
     time_left = max(0, job.budget.elapsed_ms - prepared.elapsed_ms)
