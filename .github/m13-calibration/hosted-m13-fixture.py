@@ -40,10 +40,10 @@ def fixture(arm):
             parsed = urlsplit(self.path)
             if parsed.path == "/search":
                 query = parse_qs(parsed.query).get("q", [""])[0]
-                if query.startswith("fixture ordinary"):
-                    url = original_url
-                else:
-                    url = check_url
+                expected_query = (
+                    f"{proposal['claim']} {proposal['disconfirming_or_narrowing_evidence']}"
+                )
+                url = check_url if query == expected_query else original_url
                 requests_by_arm[arm].append(("search", url))
                 self.send_json(
                     {

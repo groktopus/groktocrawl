@@ -271,7 +271,7 @@ jq -n --arg revision "$CANDIDATE_REVISION" --arg baseline "$BASE_REVISION" --arg
   '{schema_version:"m13-hosted-container-isolation/1",candidate_revision:$revision,baseline_revision:$baseline,
     valkey_image:$store,private_arm_routes:true,cross_arm_store_and_provider_denied:true,
     direct_fixture_network_denied:true,worker_published_ports:0,combined_pair_completed:true,
-    identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,
+    identical_component_packets:true,shared_discovery_plan:true,redacted_scrape_failure:true,targeted_query_cue_required:true,
     treatment_cannot_read_control_receipt:true,held_out_cases:0,paid_calls:0}' \
   > m13-container-isolation-calibration.json
 

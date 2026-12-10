@@ -14,12 +14,12 @@ jobs:
     timeout-minutes: 25
     env:
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
-      CANDIDATE_REVISION: 7998ff653175e068f546024d9e71e812495c45f5
+      CANDIDATE_REVISION: 4cd76cd897fff9fd85abacd1179dbff1b9254d51
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 7998ff653175e068f546024d9e71e812495c45f5
+          ref: 4cd76cd897fff9fd85abacd1179dbff1b9254d51
           fetch-depth: 0
           persist-credentials: false
 
@@ -30,6 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_REVISION"
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           source_tree=$(git rev-parse 'HEAD^{tree}')
+          test "$source_tree" = a2be02f8d70cab0d7443bd1abd40076198d9dd38
           scratch=$(mktemp -d)
           image=m13-local-calibration
           trap 'docker image rm "$image" >/dev/null 2>&1 || true; rm -rf -- "$scratch"' EXIT
