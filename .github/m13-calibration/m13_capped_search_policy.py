@@ -68,7 +68,7 @@ def validate_search_plan(
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166)
+        or reserved_prior_attempts not in (157, 166, 178)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (
@@ -94,6 +94,11 @@ def validate_search_plan(
         allocation = json.loads(contents)
         if require_reuse and allocation.get("reuse_combined_first_pass") is not True:
             raise ValueError("Every reduced trial must reuse the combined first pass")
+        if split_discovery and reserved_prior_attempts == 178 and (
+            allocation["followup"]["elapsed_ms"] != 45_000
+            or allocation["deadline_ms"] != 120_000
+        ):
+            raise ValueError("The repaired candidate requires its rehearsed time allowance")
         limits = expected_search_limits(allocation)
         if (
             not isinstance(configured_limits, dict)

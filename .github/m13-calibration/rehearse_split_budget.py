@@ -72,18 +72,40 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         else:
             raise AssertionError("Stopped split launch bypassed the fence")
 
+    for index in range(12):
+        assert ledger.reserve(f"stopped-replacement-{index}", decision_retry=replacement)
+    repaired = "8" * 64
+    for token, prior, allowance in ((repaired, split, 180), (repaired, replacement, 181)):
+        try:
+            ledger.admit_split_repair(token, prior, proof, allowance)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid repaired candidate admission")
+    ledger.admit_split_repair(repaired, replacement, proof, 180)
+    assert not ledger.reserve("stale-replacement", decision_retry=replacement)
+    with closing(ledger.connect()) as db, db:
+        try:
+            db.execute(
+                "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                " VALUES (?, ?, ?, ?)", ("stale-replacement-insert", launch, proof, replacement),
+            )
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Stopped replacement bypassed the repair spend fence")
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=replacement),
+                lambda index: ledger.reserve(f"split-{index}", decision_retry=repaired),
                 range(200),
             )
         )
     assert sum(admitted) == 180
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=replacement)
-    assert ledger.status()["attempted_requests"] == 346
+    assert not ledger.reserve("attempt-181", decision_retry=repaired)
+    assert ledger.status()["attempted_requests"] == 358
 sys.stdout.write(
     "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
 )
