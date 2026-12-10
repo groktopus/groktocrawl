@@ -225,13 +225,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 2fb869a0146ec8775df901ccbabfa3854b926aba
+      M13_CANDIDATE_REVISION: 2905d1ea410cb74953577a87c5c1b4ad4841a691
       M13_CANDIDATE_IMAGE: m13-contract-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2fb869a0146ec8775df901ccbabfa3854b926aba
+          ref: 2905d1ea410cb74953577a87c5c1b4ad4841a691
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -245,7 +245,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = 85044d605ed4cbee452aef7dee3b9b5d24993056
+          test "$tree" = d3b50a134ffdb7459350cd059fafbc20c65a3875
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -258,14 +258,14 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Exercise one planner and up to two verifier calls with zero Brave
+      - name: Compare six development-only verifier responses with zero Brave
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
           M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
-        run: python3 qualification/.github/m13-calibration/m13_quoted_model_probe.py
+        run: python3 qualification/.github/m13-calibration/m13_verifier_response_probe.py
       - name: Retain aggregate model contract evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
