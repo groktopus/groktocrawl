@@ -161,6 +161,57 @@ class BraveBudget:
                 (phase, digest, projected),
             )
 
+    def admit_captured_decision(
+        self, digest, projected, requalification, replay, revision
+    ):
+        """Admit the fresh decision after a search-free repair qualification."""
+        if (
+            any(
+                not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (digest, requalification, replay)
+            )
+            or len({digest, requalification, replay}) != 3
+            or type(projected) is not int
+            or projected != 315
+            or not isinstance(revision, str)
+            or not re.fullmatch(r"[a-f0-9]{40}", revision)
+        ):
+            raise ValueError("Invalid captured qualification or decision binding")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT phase, request_allowance, qualified FROM milestone_launches"
+            ).fetchall()
+            used, attempted = connection.execute(
+                "SELECT COALESCE(SUM(1 - nonbillable), 0), COUNT(*) FROM dispatches"
+            ).fetchone()
+            if (
+                prior != [("calibration", 14, 0)]
+                or self.recovery(connection) != (requalification, 9, 7, 0)
+                or used != 16
+                or attempted != 16
+                or attempted + projected > REQUEST_LIMIT
+            ):
+                raise ValueError(
+                    "Captured qualification requires the two settled failed live phases"
+                )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS captured_qualification ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "decision_manifest_sha256 TEXT NOT NULL UNIQUE, "
+                "replay_sha256 TEXT NOT NULL UNIQUE, "
+                "candidate_revision TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO captured_qualification VALUES (1, ?, ?, ?)",
+                (digest, replay, revision),
+            )
+            connection.execute(
+                "INSERT INTO milestone_launches (phase, manifest_sha256, request_allowance) "
+                "VALUES ('decision', ?, ?)",
+                (digest, projected),
+            )
+
     def mark_calibration_qualified(self, digest):
         with closing(self.connect()) as connection, connection:
             changed = connection.execute(

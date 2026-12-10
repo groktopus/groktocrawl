@@ -128,7 +128,13 @@ def ungradable_comparisons(receipts, case):
 
 
 def campaign_ledger(
-    action, *, launch_sha=None, phase=None, projected=None, original_calibration=None
+    action,
+    *,
+    launch_sha=None,
+    phase=None,
+    projected=None,
+    original_calibration=None,
+    captured_replay=None,
 ):
     # The named budget ledger is provisioned once on the approved runner.
     # A paid job refuses a missing volume instead of creating a fresh balance.
@@ -148,6 +154,12 @@ if config["action"] == "admit":
         budget.admit_requalification(
             config["digest"], original["launch_sha256"], original["settled_attempts"],
             config["projected"],
+        )
+    elif config["phase"] == "decision" and config["captured_replay"] is not None:
+        captured = config["captured_replay"]
+        budget.admit_captured_decision(
+            config["digest"], config["projected"], captured["requalification_sha256"],
+            captured["receipt_sha256"], captured["candidate_revision"],
         )
     else:
         budget.admit_launch(config["phase"], config["digest"], config["projected"])
@@ -185,6 +197,7 @@ print(json.dumps(budget.status(), sort_keys=True))
                     "phase": phase,
                     "projected": projected,
                     "original": original_calibration,
+                    "captured_replay": captured_replay,
                 }
             ).encode(),
         )
@@ -239,6 +252,22 @@ def execute_batch(root, launch, launch_sha, policy):
     budget = campaign_ledger("status")
     phase = manifest["purpose"]
     original = policy.get("requalify_after")
+    captured = policy.get("captured_replay")
+    if captured is not None and (
+        phase != "decision"
+        or set(captured)
+        != {
+            "requalification_sha256",
+            "receipt_sha256",
+            "candidate_revision",
+            "candidate_tree",
+        }
+        or captured["candidate_revision"] != manifest["candidate_revision"]
+        or captured["candidate_tree"] != os.environ.get("M13_CANDIDATE_TREE")
+    ):
+        raise ValueError(
+            "Captured qualification differs from the pinned decision candidate"
+        )
     prior = sum(
         row.get("settled_attempts", row["ceiling"])
         for row in budget["phase_allocations"].values()
@@ -259,6 +288,7 @@ def execute_batch(root, launch, launch_sha, policy):
         phase=phase,
         projected=projected,
         original_calibration=original,
+        captured_replay=captured,
     )
     statuses = {}
     # Stop only when the existing 90 percent gate is unreachable even if
