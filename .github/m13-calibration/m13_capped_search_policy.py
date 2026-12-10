@@ -6,6 +6,7 @@ from pathlib import Path
 
 MILESTONE_LIMIT = 332
 EXTENSION_LIMIT = 384
+CONFIDENCE_SPLIT_LIMIT = 406
 PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
 EXPECTED_PREPARATION = 1
 EXPECTED_FOLLOWUP = 1
@@ -64,11 +65,13 @@ def validate_search_plan(
     ceiling = (
         EXTENSION_LIMIT if approved_extension or split_discovery else MILESTONE_LIMIT
     )
+    if split_discovery and reserved_prior_attempts == 226:
+        ceiling = CONFIDENCE_SPLIT_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (

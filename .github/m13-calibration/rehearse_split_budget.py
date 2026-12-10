@@ -116,18 +116,54 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
                 continue
             raise AssertionError("Stale identity bypassed the strict spend fence")
 
+    for index in range(26):
+        assert ledger.reserve(f"stopped-strict-{index}", decision_retry=strict)
+    confidence = "0" * 64
+    for token, prior, allowance in ((confidence, repaired, 180), (confidence, strict, 181)):
+        try:
+            ledger.admit_split_confidence(token, prior, proof, allowance)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid confidence-scale admission")
+    ledger.admit_split_confidence(confidence, strict, proof, 180)
+    assert not ledger.reserve("stale-strict", decision_retry=strict)
+    with closing(ledger.connect()) as db, db:
+        for stale_launch, stale_proof, stale_extension in (
+            (strict, proof, launch),
+            (confidence, launch, launch),
+            (confidence, proof, strict),
+        ):
+            try:
+                db.execute(
+                    "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                    " VALUES (?, ?, ?, ?)",
+                    ("stale-strict-insert", stale_extension, stale_proof, stale_launch),
+                )
+            except sqlite3.IntegrityError:
+                continue
+            raise AssertionError("Stale identity bypassed the confidence-scale spend fence")
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=strict),
+                lambda index: ledger.reserve(f"split-{index}", decision_retry=confidence),
                 range(200),
             )
         )
     assert sum(admitted) == 180
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=strict)
-    assert ledger.status()["attempted_requests"] == 380
+    assert not ledger.reserve("attempt-181", decision_retry=confidence)
+    with closing(ledger.connect()) as db, db:
+        try:
+            db.execute(
+                "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                " VALUES (?, ?, ?, ?)", ("direct-attempt-181", launch, proof, confidence),
+            )
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Direct dispatch exceeded the attempt limit")
+    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 406
 sys.stdout.write(
     "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
 )

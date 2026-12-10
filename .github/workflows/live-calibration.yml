@@ -458,8 +458,8 @@ jobs:
       contents: read
     env:
       M13_ADMITTED_PHASE: split-decision
-      M13_CANDIDATE_REVISION: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
-      M13_CANDIDATE_TREE: ba48d56e1a37edb8eef19e5cccff655f675bdcd0
+      M13_CANDIDATE_REVISION: 497bfbd4c17910801165811bf497f17200772398
+      M13_CANDIDATE_TREE: 17aec5375a6a7962788f893bbbb0028a9d41e9f2
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -469,7 +469,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+          ref: 497bfbd4c17910801165811bf497f17200772398
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -517,8 +517,8 @@ jobs:
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 86}
-          assert status["retained_reservations"] == status["attempted_requests"] == 200
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 112}
+          assert status["retained_reservations"] == status["attempted_requests"] == 226
           '
       - name: Execute the sealed held-out pairs
         shell: bash
