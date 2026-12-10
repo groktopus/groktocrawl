@@ -16,7 +16,6 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-
 from scripts.run_m13_deep_pair import write_receipt
 
 _MAX_REQUEST_BYTES = 24_576
@@ -118,10 +117,10 @@ def create_meter(
         raise ValueError(
             "meter needs authentication, admitted models and a call ceiling"
         )
-    if max_calls != 3 or len(models) != 2 or "local" not in models:
-        raise ValueError(
-            "Priced calibration requires exactly two admitted routes and three attempts"
-        )
+    verifier_only = max_calls == 6 and models == frozenset({"local"})
+    priced_calibration = max_calls == 3 and len(models) == 2 and "local" in models
+    if not (verifier_only or priced_calibration):
+        raise ValueError("Meter requires an admitted model calibration configuration")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.post("/v1/chat/completions")
@@ -170,24 +169,30 @@ def create_meter(
             path: json.loads(path.read_bytes())["model"]
             for path in ledger.glob("*.intent.json")
         }
-        (earlier_planner,) = [
-            path for path, route in previous.items() if route != "local"
-        ] or [None]
-        if model == "local":
-            if earlier_planner is None or list(previous.values()).count("local") >= 2:
-                return JSONResponse(
-                    {"error": "Verifier call outside fixture allowance"},
-                    status_code=429,
+        if priced_calibration:
+            (earlier_planner,) = [
+                path for path, route in previous.items() if route != "local"
+            ] or [None]
+            if model == "local":
+                if (
+                    earlier_planner is None
+                    or list(previous.values()).count("local") >= 2
+                ):
+                    return JSONResponse(
+                        {"error": "Verifier call outside fixture allowance"},
+                        status_code=429,
+                    )
+                path = earlier_planner.with_name(
+                    earlier_planner.name.removesuffix(".intent.json") + ".json"
                 )
-            path = earlier_planner.with_name(
-                earlier_planner.name.removesuffix(".intent.json") + ".json"
-            )
-            if not path.is_file():
+                if not path.is_file():
+                    return JSONResponse(
+                        {"error": "Planner has no terminal receipt"}, status_code=429
+                    )
+            elif previous:
                 return JSONResponse(
-                    {"error": "Planner has no terminal receipt"}, status_code=429
+                    {"error": "Duplicate planner attempt"}, status_code=429
                 )
-        elif previous:
-            return JSONResponse({"error": "Duplicate planner attempt"}, status_code=429)
 
         for intent in previous:
             path = intent.with_name(intent.name.removesuffix(".intent.json") + ".json")
