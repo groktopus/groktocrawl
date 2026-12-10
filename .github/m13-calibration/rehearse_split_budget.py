@@ -168,6 +168,22 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             except sqlite3.IntegrityError:
                 continue
             raise AssertionError("Stale identity bypassed the retained-plan spend fence")
+    for index in range(4):
+        assert ledger.reserve(f"before-continuation-{index}", decision_retry=plan_reuse)
+    archive = "2" * 64
+    try:
+        ledger.resume_split_plan(plan_reuse, archive, 180)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("The continuation repriced the completed serving pair")
+    ledger.resume_split_plan(plan_reuse, archive, 176)
+    try:
+        ledger.resume_split_plan(plan_reuse, archive, 176)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("The continuation could be admitted twice")
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
@@ -175,15 +191,15 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
                 range(200),
             )
         )
-    assert sum(admitted) == 180
+    assert sum(admitted) == 176
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=plan_reuse)
+    assert not ledger.reserve("attempt-177", decision_retry=plan_reuse)
     with closing(ledger.connect()) as db, db:
         try:
             db.execute(
                 "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
-                " VALUES (?, ?, ?, ?)", ("direct-attempt-181", launch, proof, plan_reuse),
+                " VALUES (?, ?, ?, ?)", ("direct-attempt-177", launch, proof, plan_reuse),
             )
         except sqlite3.IntegrityError:
             pass
@@ -191,5 +207,5 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             raise AssertionError("Direct dispatch exceeded the attempt limit")
     assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 424
 sys.stdout.write(
-    "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
+    "Four original attempts retained; 176 continuation attempts admitted; concurrent attempt 177 refused.\n"
 )

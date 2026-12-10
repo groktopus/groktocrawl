@@ -410,7 +410,8 @@ def check_development_component_receipts(receipts, trial_id):
         raise ValueError("Development fixed-packet arms did not assess the same input")
 
 
-def run_components(options, allocation, root, trial):
+def run_components(options, allocation, root, trial, *, retained_preparation=None):
+    component_image = options.get("component_candidate", options["candidate"])
     shared_receipt = None
     if options["reuse_combined_first_pass"]:
         shared = (
@@ -427,19 +428,23 @@ def run_components(options, allocation, root, trial):
     with contextlib.ExitStack() as stack:
         arm, settings = open_arm(stack, options, "components", root / "component-meter")
         mount, keeper = isolate_allocation(
-            arm, options["candidate"], allocation, "launch"
+            arm, component_image, allocation, "launch"
         )
         if shared_receipt is not None:
             docker("cp", str(shared_receipt), f"{keeper}:/proof/receipts/")
+        if retained_preparation is not None:
+            docker("cp", str(retained_preparation), f"{keeper}:/proof/receipts/")
         worker = arm.create_worker(
             "worker",
-            options["candidate"],
+            component_image,
             shadow_settings(options, arm, settings),
             args=("sleep", "infinity"),
             mounts=(mount,),
         )
         verify_worker(arm, worker)
-        sequence = [(1, None), (2, "--prepare-fixed")]
+        sequence = [(1, None)]
+        if retained_preparation is None:
+            sequence.append((2, "--prepare-fixed"))
         order = (
             ("--fixed-control", None)
             if trial["commands"][1]["fixed_control_first"]
@@ -481,7 +486,7 @@ def run_components(options, allocation, root, trial):
             check_development_component_receipts(root / "receipts", options["trial_id"])
 
 
-def execute(launch, digest, trial_id, root, policy):
+def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, digest)
     if not re.fullmatch(r"m13-[0-9a-f]{12}-[0-9]{2}", trial_id):
@@ -498,7 +503,10 @@ def execute(launch, digest, trial_id, root, policy):
     if hashlib.sha256(raw).hexdigest() != entries[expected_path]:
         raise ValueError("Trial allocation changed")
     params = json.loads(raw)
-    root.mkdir(mode=0o700, exist_ok=False)
+    if retained_preparation is None:
+        root.mkdir(mode=0o700, exist_ok=False)
+    elif retained_preparation.parent != root / "receipts":
+        raise ValueError("Retained preparation belongs to a different trial")
     private = root / "private-input"
     (private / "cases").mkdir(mode=0o700, parents=True)
     (private / "launch.json").write_bytes(manifest_bytes)
@@ -524,8 +532,9 @@ def execute(launch, digest, trial_id, root, policy):
         "deadline_ms": params["deadline_ms"],
     }
     try:
-        run_combined(options, private, root)
-        run_components(options, private, root, trial)
+        if retained_preparation is None:
+            run_combined(options, private, root)
+        run_components(options, private, root, trial, retained_preparation=retained_preparation)
     finally:
         shutil.rmtree(private)
 

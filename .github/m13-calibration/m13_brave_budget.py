@@ -819,6 +819,35 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the retained-plan allowance'); END"
             )
 
+    def resume_split_plan(self, launch, archive, remaining):
+        if not all(re.fullmatch(r"[a-f0-9]{64}", value) for value in (launch, archive)):
+            raise ValueError("Invalid retained-prefix binding")
+        if remaining != 176:
+            raise ValueError("The continuation cannot change the remaining allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (
+                self.split_plan_reuse_admission(connection) != (launch, 244, 180)
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
+                    "SUM(CASE WHEN split_launch = ? THEN 1 ELSE 0 END) FROM dispatches",
+                    (launch,),
+                ).fetchone()
+                != (248, 248, 4)
+                or connection.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name = 'split_plan_resume'"
+                ).fetchone() is not None
+            ):
+                raise ValueError("Retained-plan continuation requires the exact settled prefix")
+            connection.execute(
+                "CREATE TABLE split_plan_resume ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, archive_sha256 TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO split_plan_resume VALUES (1, ?, ?)", (launch, archive)
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")

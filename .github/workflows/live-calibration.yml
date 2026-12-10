@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_resume]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -119,6 +119,8 @@ jobs:
     permissions:
       contents: read
     env:
+      M13_COMPONENT_FIX_REVISION: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
+      M13_COMPONENT_IMAGE: m13-retained-component:${{ github.run_id }}
       M13_CANDIDATE_REVISION: 664d29bfb12f2c33a9e1d3250f18dc1cfb3b2cb3
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
@@ -134,6 +136,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: qualification
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
+          path: component-fix
+          fetch-depth: 2
           persist-credentials: false
       - name: Build exact follow-up candidate and disposable relay runtime
         shell: bash
@@ -157,6 +165,10 @@ jobs:
           cp qualification/.github/m13-calibration/m13_bing_discovery.py "$scratch/meter/"
           printf 'FROM %s\nCOPY *.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+          bash qualification/.github/m13-calibration/build-retained-control.sh component-fix             "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" "$M13_COMPONENT_FIX_REVISION"
+      - name: Rehearse retained fixed-control packet in the exact overlay
+        shell: bash
+        run: docker run --rm -i --network none --entrypoint python "$M13_COMPONENT_IMAGE" - < qualification/.github/m13-calibration/rehearse-retained-control-overlay.py
       - name: Verify the retry entry points without network
         shell: bash
         run: |
@@ -217,7 +229,7 @@ jobs:
       - name: Remove task-owned images
         if: always()
         shell: bash
-        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" >/dev/null 2>&1 || true
 
   model-contract-smoke:
     if: >-
@@ -453,7 +465,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_split_resume'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -463,8 +475,10 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: split-decision
+      M13_ADMITTED_PHASE: retained-plan-resume
       M13_CANDIDATE_REVISION: 664d29bfb12f2c33a9e1d3250f18dc1cfb3b2cb3
+      M13_COMPONENT_FIX_REVISION: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
+      M13_COMPONENT_IMAGE: m13-retained-component:${{ github.run_id }}
       M13_CANDIDATE_TREE: f50ca2cf408c580ab2efbe5931792fdd09cc6f86
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
@@ -482,6 +496,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           path: qualification
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
+          path: component-fix
+          fetch-depth: 2
           persist-credentials: false
       - name: Build exact source and metered transport
         shell: bash
@@ -504,6 +524,7 @@ jobs:
           cp "$source/m13_brave_meter.py" "$source/m13_brave_budget.py" "$source/m13_bing_discovery.py" "$scratch/meter/"
           printf 'FROM %s\nCOPY *.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+          bash qualification/.github/m13-calibration/build-retained-control.sh component-fix             "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" "$M13_COMPONENT_FIX_REVISION"
       - name: Verify the original campaign ledger without network
         shell: bash
         run: |
@@ -516,15 +537,15 @@ jobs:
           from pathlib import Path
           from scripts.m13_brave_budget import BraveBudget
           status = BraveBudget(Path("/milestone-budget/brave.sqlite3")).status()
-          assert status["request_limit"] == 406
+          assert status["request_limit"] == 424
           assert status["phase_allocations"] == {
               "calibration": {"ceiling": 14, "qualified": False, "settled_attempts": 9},
               "requalification": {"ceiling": 7, "qualified": False},
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 130}
-          assert status["retained_reservations"] == status["attempted_requests"] == 244
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 134}
+          assert status["retained_reservations"] == status["attempted_requests"] == 248
           '
       - name: Execute the sealed held-out pairs
         shell: bash
@@ -574,7 +595,8 @@ jobs:
         if: always()
         shell: bash
         run: |
-          docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+          docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" >/dev/null 2>&1 || true
+          docker volume rm groktocrawl-m13-retained-prefix-48662154244 >/dev/null 2>&1 || true
           if docker volume inspect groktocrawl-m13-brave-budget >/dev/null 2>&1; then
             printf '%s\n' 'The shared Brave ledger was retained.'
           fi
