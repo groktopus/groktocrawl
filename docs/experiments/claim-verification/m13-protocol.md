@@ -178,6 +178,15 @@ gap plan are unavailable, record a missing component result. A recorded empty
 gap plan remains valid. Both discovery arms get the same captures, independently
 metered follow-up allowances, and the existing counterbalanced order.
 
+A work order using the combined first pass can also opt into
+`reuse_combined_claim_plan: true`. Its retained first-pass receipt carries
+the combined job's admitted claim plan. Fixed-packet preparation rechecks the
+planner input digest against its own reconstructed evidence before using
+the plan, and both discovery arms reuse that same prepared plan. No component
+planner call replaces a missing or invalid plan. The combined job retains its
+original planner and verifier accounting. Record this dependency in the
+work order before freezing the decision.
+
 Record this reuse before freezing a fresh decision set. The component comparisons
 share acquisition input with the combined candidate, so their results are related
 within a case. Preserve case-level resampling and report the acquisition charge

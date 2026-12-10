@@ -72,14 +72,25 @@ def first_pass():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("reuse_first_pass", "valid_verdict", "slow_planner", "challenge_window_ms"),
+    (
+        "reuse_first_pass",
+        "valid_verdict",
+        "slow_planner",
+        "challenge_window_ms",
+        "reuse_claim_plan",
+    ),
     [
-        (True, True, False, 2_000),
-        (True, False, False, 2_000),
-        (False, True, False, 2_000),
-        (False, False, False, 2_000),
-        pytest.param(True, True, True, 3_500, id="observed-tail-exhausts-window"),
-        pytest.param(True, True, True, 4_500, id="observed-tail-leaves-verifier-room"),
+        (True, True, False, 2_000, False),
+        (True, False, False, 2_000, False),
+        pytest.param(True, True, False, 2_000, True, id="retained-plan"),
+        (False, True, False, 2_000, False),
+        (False, False, False, 2_000, False),
+        pytest.param(
+            True, True, True, 3_500, False, id="observed-tail-exhausts-window"
+        ),
+        pytest.param(
+            True, True, True, 4_500, False, id="observed-tail-leaves-verifier-room"
+        ),
     ],
 )
 async def test_disposable_combined_job_checks_and_polls(
@@ -90,12 +101,14 @@ async def test_disposable_combined_job_checks_and_polls(
     reuse_first_pass,
     slow_planner,
     challenge_window_ms,
+    reuse_claim_plan,
     allocation,
     first_pass,
 ):
     allocation = allocation.model_copy(
         update={
             "reuse_combined_first_pass": reuse_first_pass,
+            "reuse_combined_claim_plan": reuse_claim_plan,
             "followup": allocation.followup.model_copy(
                 update={"elapsed_ms": challenge_window_ms}
             ),
@@ -272,6 +285,55 @@ async def test_disposable_combined_job_checks_and_polls(
             with pytest.raises(FileNotFoundError):
                 await run_m13_claim_shadow._run(args)
             setup.assert_not_awaited()
+            if reuse_claim_plan:
+                assert prepared.combined_claim_plan is not None
+                assert prepared.combined_claim_plan.status == "proposed"
+                monkeypatch.setattr(
+                    run_m13_claim_shadow, "open_shadow_adapters", fixture_adapters
+                )
+                monkeypatch.setattr(
+                    run_m13_claim_shadow,
+                    "read_launch_step",
+                    lambda *_a, **_kw: (
+                        allocation.model_dump_json(),
+                        LaunchStep(mode="fixed_packet", fixed_control_first=True),
+                    ),
+                )
+                args.launch_dir = component
+                args.step = 2
+                args.prepare_fixed = True
+                assert await run_m13_claim_shadow._run(args) == "complete"
+                packets = read_shadow_receipt(
+                    component / "receipts",
+                    scope_id=allocation.scope_id,
+                    research_id=allocation.research_id,
+                    arm="fixed_packet",
+                    preparation=True,
+                )
+                assert packets.result.plan == prepared.combined_claim_plan
+                assert packets.result.prepared_packets
+                assert packets.result.used_shared_plan
+                assert packets.result.model_attempts_reserved == len(
+                    packets.result.prepared_packets
+                )
+                mismatch = tmp_path / "different-plan"
+                shutil.copytree(shared, mismatch / "receipts")
+                wrong_plan = prepared.combined_claim_plan.model_copy(
+                    update={"input_digest": "a" * 64}
+                )
+                monkeypatch.setattr(
+                    run_m13_claim_shadow,
+                    "read_baseline_preparation",
+                    lambda *_a: prepared.model_copy(
+                        update={"combined_claim_plan": wrong_plan}
+                    ),
+                )
+                args.launch_dir = mismatch
+                with pytest.raises(ValueError, match="different first-pass input"):
+                    await run_m13_claim_shadow._run(args)
+                planner.generate_with_provenance.assert_awaited_once()
+            else:
+                assert prepared.combined_claim_plan is None
         else:
             assert not shared.exists()
         assert ordinary_calls == [(2, 3)]

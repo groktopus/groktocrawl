@@ -74,6 +74,14 @@ def combined_research(
             "combined job requires an ordinary allocation and at most three challenge calls"
         )
 
+    async def wait_for_challenge(task: asyncio.Task[None]) -> None:
+        try:
+            await task
+        except JobCancelledError:
+            raise
+        except Exception:
+            raise RuntimeError("Unassessed combined benchmark job") from None
+
     async def run(**kwargs) -> dict[str, Any]:
         if (
             kwargs["prompt"] != allocation.objective
@@ -152,6 +160,12 @@ def combined_research(
                     # separate allowance. The ordinary path can finish concurrently.
                     try:
                         result = await ordinary(**kwargs)
+                        ordinary_elapsed_ms = int((time.monotonic() - started) * 1000)
+                        if (
+                            allocation.reuse_combined_claim_plan
+                            and challenge_task is not None
+                        ):
+                            await wait_for_challenge(challenge_task)
                         if (
                             allocation.reuse_combined_first_pass
                             and first_pass is not None
@@ -167,19 +181,21 @@ def combined_research(
                                     first_pass,
                                     gap_queries,
                                     first_pass_elapsed_ms=first_pass_elapsed_ms,
-                                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                                    elapsed_ms=ordinary_elapsed_ms,
                                     control=result,
+                                    combined_claim_plan=(
+                                        checked.plan
+                                        if allocation.reuse_combined_claim_plan
+                                        and checked is not None
+                                        else None
+                                    ),
                                 ),
                             )
-                        if challenge_task is not None:
-                            try:
-                                await challenge_task
-                            except JobCancelledError:
-                                raise
-                            except Exception:
-                                raise RuntimeError(
-                                    "Unassessed combined benchmark job"
-                                ) from None
+                        if (
+                            challenge_task is not None
+                            and not allocation.reuse_combined_claim_plan
+                        ):
+                            await wait_for_challenge(challenge_task)
                     finally:
                         if challenge_task is not None:
                             challenge_task.cancel()

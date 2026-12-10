@@ -182,6 +182,18 @@ async def _run(args: argparse.Namespace) -> str:
     else:
         job = TypeAdapter(ShadowJob).validate_json(raw)
     shared_plan = None
+    if (
+        args.prepare_fixed
+        and args.prepared_arm
+        and allocation.reuse_combined_claim_plan
+    ):
+        shared_plan = prepared.combined_claim_plan
+        if (
+            shared_plan is None
+            or shared_plan.status != "proposed"
+            or not shared_plan.proposals
+        ):
+            raise ValueError("combined claim-plan receipt has no admitted proposals")
     if args.reuse_plan_from:
         shared = read_shadow_receipt(
             args.receipt_dir,

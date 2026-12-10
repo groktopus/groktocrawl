@@ -41,9 +41,9 @@ class ShadowReceiptBundle(StrictRecord):
             self.job.arm != "fixed_packet"
             or self.result.assessments
             or self.result.followup is not None
-            or self.result.used_shared_plan
             or self.result.plan is None
-            or self.result.model_attempts_reserved != len(packets) + 1
+            or self.result.model_attempts_reserved
+            != len(packets) + int(not self.result.used_shared_plan)
             or self.result.model_attempts_reserved > self.job.budget.model_attempts
             or len(packets) > 2
         ):

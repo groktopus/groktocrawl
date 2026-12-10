@@ -13,6 +13,7 @@ from ..experimental.source_scope import SourceScope
 from ..llm import ProviderCall, collect_provider_calls
 from ..outputs.service import defer_source_capture
 from .claim_challenge import ChallengeBudget
+from .claim_planner import ClaimPlanResult
 from .claim_retrieval import FirstPassSnapshot
 from .claim_shadow import ShadowJob
 from .loop import run_research
@@ -27,12 +28,17 @@ class BaselineAllocation(StrictRecord):
     total_searches: Annotated[int, Field(ge=1, le=50)]
     preparation_search_limit: Annotated[int, Field(ge=1, le=50)] | None = None
     reuse_combined_first_pass: bool = False
+    reuse_combined_claim_plan: bool = False
     total_credits: Annotated[int, Field(ge=1, le=100)]
     deadline_ms: Annotated[int, Field(ge=1, le=300_000)]
     followup: ChallengeBudget
 
     @model_validator(mode="after")
     def reserve_followup_searches(self) -> Self:
+        if self.reuse_combined_claim_plan and not self.reuse_combined_first_pass:
+            raise ValueError(
+                "combined claim-plan reuse requires combined first-pass reuse"
+            )
         if self.reuse_combined_first_pass and self.preparation_search_limit is not None:
             raise ValueError(
                 "combined first-pass reuse has no separate preparation search"
@@ -68,6 +74,7 @@ class BaselinePreparation(StrictRecord):
     control: dict[str, Any] | None = None
     elapsed_ms: Count
     first_pass_elapsed_ms: Count | None = None
+    combined_claim_plan: ClaimPlanResult | None = None
     provider_calls: tuple[ProviderCall, ...] = ()
 
 
@@ -153,6 +160,7 @@ def bind_shadow_baseline(
     elapsed_ms: int,
     control: dict[str, Any],
     provider_calls: tuple[ProviderCall, ...] = (),
+    combined_claim_plan: ClaimPlanResult | None = None,
 ) -> BaselinePreparation:
     """Bind the discovery arms to one measured ordinary first pass."""
     granted = allocation.followup
@@ -184,6 +192,7 @@ def bind_shadow_baseline(
         first_pass_elapsed_ms=first_pass_elapsed_ms,
         outcome="complete",
         control=control,
+        combined_claim_plan=combined_claim_plan,
         elapsed_ms=elapsed_ms,
         provider_calls=provider_calls,
     )
