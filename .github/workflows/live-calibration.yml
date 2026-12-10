@@ -514,8 +514,8 @@ jobs:
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 43}
-          assert status["retained_reservations"] == status["attempted_requests"] == 157
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 52}
+          assert status["retained_reservations"] == status["attempted_requests"] == 166
           '
       - name: Execute the sealed held-out pairs
         shell: bash

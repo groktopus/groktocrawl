@@ -68,7 +68,7 @@ def validate_search_plan(
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts != 157
+        or reserved_prior_attempts not in (157, 166)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (

@@ -50,18 +50,40 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         else:
             raise AssertionError("Stale dispatcher bypassed the split fence")
 
+    for index in range(9):
+        assert ledger.reserve(f"stopped-{index}", decision_retry=split)
+    replacement = "7" * 64
+    try:
+        ledger.admit_split_recovery(replacement, split, proof, 181)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Replacement admitted above its attempt ceiling")
+    ledger.admit_split_recovery(replacement, split, proof, 180)
+    assert not ledger.reserve("stale-split", decision_retry=split)
+    with closing(ledger.connect()) as db, db:
+        try:
+            db.execute(
+                "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                " VALUES (?, ?, ?, ?)", ("stale-split-insert", launch, proof, split),
+            )
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Stopped split launch bypassed the fence")
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=split),
+                lambda index: ledger.reserve(f"split-{index}", decision_retry=replacement),
                 range(200),
             )
         )
     assert sum(admitted) == 180
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=split)
-    assert ledger.status()["attempted_requests"] == 337
+    assert not ledger.reserve("attempt-181", decision_retry=replacement)
+    assert ledger.status()["attempted_requests"] == 346
 sys.stdout.write(
     "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
 )
