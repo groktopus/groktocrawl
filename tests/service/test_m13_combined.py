@@ -71,19 +71,35 @@ def first_pass():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("valid_verdict", [True, False])
-@pytest.mark.parametrize("reuse_first_pass", [True, False])
+@pytest.mark.parametrize(
+    ("reuse_first_pass", "valid_verdict", "slow_planner", "challenge_window_ms"),
+    [
+        (True, True, False, 2_000),
+        (True, False, False, 2_000),
+        (False, True, False, 2_000),
+        (False, False, False, 2_000),
+        pytest.param(True, True, True, 3_500, id="observed-tail-exhausts-window"),
+        pytest.param(True, True, True, 4_500, id="observed-tail-leaves-verifier-room"),
+    ],
+)
 async def test_disposable_combined_job_checks_and_polls(
     valkey_url,
     monkeypatch,
     tmp_path,
     valid_verdict,
     reuse_first_pass,
+    slow_planner,
+    challenge_window_ms,
     allocation,
     first_pass,
 ):
     allocation = allocation.model_copy(
-        update={"reuse_combined_first_pass": reuse_first_pass}
+        update={
+            "reuse_combined_first_pass": reuse_first_pass,
+            "followup": allocation.followup.model_copy(
+                update={"elapsed_ms": challenge_window_ms}
+            ),
+        }
     )
     config = AgentSettings.model_validate(
         {"VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": urlsplit(valkey_url).port}
@@ -125,6 +141,10 @@ async def test_disposable_combined_job_checks_and_polls(
     async def plan(**_kwargs):
         planner_started.set()
         await ordinary_continued.wait()
+        if slow_planner:
+            # One tenth of the 31.282 s planner and 6.370/7.886 s verifier
+            # timings in the stopped live allocation.
+            await asyncio.sleep(3.1282)
         return LLMCompletion(
             json.dumps(
                 {
@@ -145,6 +165,8 @@ async def test_disposable_combined_job_checks_and_polls(
             second_verifier_started.set()
         else:
             await second_verifier_started.wait()
+        if slow_planner:
+            await asyncio.sleep(0.7886 if packet["claim"] == second_claim else 0.6370)
         valid = valid_verdict or packet["claim"] != second_claim
         falsely_supported = packet["claim"] != second_claim
         span = next(
@@ -263,7 +285,12 @@ async def test_disposable_combined_job_checks_and_polls(
             research_id=allocation.research_id,
             arm="targeted_followup",
         )
-        if valid_verdict:
+        if slow_planner and challenge_window_ms == 3_500:
+            assert status["status"] == "failed", status
+            assert status.get("data") is None
+            assert bundle.result.outcome == "deadline"
+            assert bundle.result.assessments == []
+        elif valid_verdict:
             assert status["status"] == "completed", status
             report = status["data"]["result"]
             assert report.startswith(f"{synthesis}\n\n")
@@ -281,6 +308,9 @@ async def test_disposable_combined_job_checks_and_polls(
                 "assessed",
                 "invalid_output",
             ]
+            assert (
+                bundle.result.assessments[1].attempt.invalid_output_stage == "passages"
+            )
         with pytest.raises(FileExistsError):
             await candidate(
                 prompt=allocation.objective,

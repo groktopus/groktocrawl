@@ -224,9 +224,18 @@ async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
     properties = request["schema"]["properties"]
     for field in ("evidence_span_ids", "contradiction_span_ids"):
         assert properties[field]["items"]["enum"] == ["p1"]
+        assert properties[field]["uniqueItems"] is True
+    assert "Supporting or contextual" in properties["evidence_span_ids"]["description"]
+    assert (
+        "Direct counterevidence" in properties["contradiction_span_ids"]["description"]
+    )
     assert "Check each material qualifier" in request["system_prompt"]
+    assert (
+        "A contradicted verdict requires a counterevidence label"
+        in request["system_prompt"]
+    )
     assert receipt.input_digest == packet.input_digest()
-    assert receipt.prompt_version == "claim-challenge-verifier/3"
+    assert receipt.prompt_version == "claim-challenge-verifier/4"
     assert receipt.status == "assessed"
     assert receipt.resolved_model == "actual-verifier"
     assert receipt.assessment is not None and receipt.assessment.verdict == "supported"
