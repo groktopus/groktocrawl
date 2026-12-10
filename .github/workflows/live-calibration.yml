@@ -216,9 +216,9 @@ jobs:
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
       github.run_attempt == 1 && inputs.mode == 'priced_model_contract'
-    runs-on: [self-hosted, groktopus, docker]
+    runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
-      group: groktocrawl-integration-${{ github.repository }}
+      group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
     timeout-minutes: 12
     environment: m13-benchmark-once
