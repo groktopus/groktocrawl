@@ -115,6 +115,22 @@ def test_seals_component_preparation_limit_in_every_allocation(order, tmp_path):
             )
 
 
+def test_seals_combined_first_pass_reuse_without_a_preparation_search(order, tmp_path):
+    order["reuse_combined_first_pass"] = True
+    directory = tmp_path / "reuse"
+    manifest = materialize(encoded(order), directory)
+    for trial in manifest["trials"]:
+        data = (directory / trial["allocation_path"]).read_bytes()
+        allocation = BaselineAllocation.model_validate_json(data)
+        assert allocation.reuse_combined_first_pass
+        assert allocation.preparation_search_limit is None
+        assert hashlib.sha256(data).hexdigest() == trial["allocation_sha256"]
+    with pytest.raises(ValidationError, match="no separate preparation search"):
+        materialize(
+            encoded(order | {"preparation_search_limit": 1}), tmp_path / "conflict"
+        )
+
+
 @pytest.mark.parametrize(
     "changes, message",
     [

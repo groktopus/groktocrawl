@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import shutil
+from argparse import Namespace
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
@@ -17,12 +19,16 @@ from agent.research.claim_baseline import BaselineAllocation
 from agent.research.claim_challenge import ChallengeBudget
 from agent.research.claim_retrieval import FirstPassSnapshot, FollowupCapture
 from agent.research.claim_shadow import ShadowAdapters
-from agent.research.claim_shadow_store import read_shadow_receipt
+from agent.research.claim_shadow_store import (
+    read_baseline_preparation,
+    read_shadow_receipt,
+)
 from agent.research.claim_verifier import VerifierRoute
 from agent.searxng_client import SearchHealth
 from agent.settings import AgentSettings
 
-from scripts import serve_m13_candidate
+from scripts import run_m13_claim_shadow, serve_m13_candidate
+from scripts.prepare_m13_work_order import LaunchStep
 from scripts.run_m13_deep_pair import deep_request
 
 from .test_claim_shadow_http import MARKER, ORIGINAL, PROPOSAL, SHADOW_URL
@@ -66,9 +72,19 @@ def first_pass():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("valid_verdict", [True, False])
+@pytest.mark.parametrize("reuse_first_pass", [True, False])
 async def test_disposable_combined_job_checks_and_polls(
-    valkey_url, monkeypatch, tmp_path, valid_verdict, allocation, first_pass
+    valkey_url,
+    monkeypatch,
+    tmp_path,
+    valid_verdict,
+    reuse_first_pass,
+    allocation,
+    first_pass,
 ):
+    allocation = allocation.model_copy(
+        update={"reuse_combined_first_pass": reuse_first_pass}
+    )
     config = AgentSettings.model_validate(
         {"VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": urlsplit(valkey_url).port}
     )
@@ -95,6 +111,10 @@ async def test_disposable_combined_job_checks_and_polls(
             (kwargs["max_searches_per_request"], kwargs["max_credits"])
         )
         await kwargs["first_pass_observer"](first_pass)
+        if reuse_first_pass:
+            await kwargs["gap_plan_observer"](("ordinary gap query",))
+        else:
+            assert "gap_plan_observer" not in kwargs
         await planner_started.wait()
         ordinary_continued.set()
         return {"result": synthesis, "sources": [], "source_details": []}
@@ -191,6 +211,47 @@ async def test_disposable_combined_job_checks_and_polls(
                     if status["status"] in ("completed", "failed"):
                         break
                     await asyncio.sleep(0.01)
+        shared = receipt_dir / "component-baseline"
+        if reuse_first_pass:
+            component = tmp_path / "components"
+            shutil.copytree(shared, component / "receipts")
+            prepared = read_baseline_preparation(component / "receipts", allocation)
+            assert prepared.first_pass == first_pass
+            assert prepared.ordinary_job is not None
+            assert prepared.ordinary_job.baseline_captures == first_pass.captures
+            assert prepared.ordinary_job.ordinary_queries == ("ordinary gap query",)
+            assert prepared.ordinary_job.budget == allocation.followup
+            assert prepared.provider_calls == ()
+            monkeypatch.setattr(
+                run_m13_claim_shadow, "source_revision", lambda *_a, **_kw: "fixture"
+            )
+            monkeypatch.setattr(
+                run_m13_claim_shadow,
+                "read_launch_step",
+                lambda *_a, **_kw: (
+                    allocation.model_dump_json(),
+                    LaunchStep(mode="prepare_baseline"),
+                ),
+            )
+            setup = AsyncMock(
+                side_effect=AssertionError("reuse dispatched a new baseline")
+            )
+            monkeypatch.setattr(run_m13_claim_shadow, "prepare_shadow_baseline", setup)
+            args = Namespace(
+                launch_dir=component,
+                launch_sha256="fixture",
+                trial="fixture",
+                step=1,
+                image=False,
+                fixed_control=False,
+            )
+            assert await run_m13_claim_shadow._run(args) == "complete"
+            args.launch_dir = tmp_path / "missing-receipt"
+            with pytest.raises(FileNotFoundError):
+                await run_m13_claim_shadow._run(args)
+            setup.assert_not_awaited()
+        else:
+            assert not shared.exists()
         assert ordinary_calls == [(2, 3)]
         search.assert_awaited_once()
         fetch.assert_awaited_once()

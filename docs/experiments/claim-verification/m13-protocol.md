@@ -169,6 +169,21 @@ eligible first-pass captures is retained as an unavailable trial. This
 command exercises the research loop directly. Separately qualify the combined
 job at the public create-and-poll boundary.
 
+A fresh work order may explicitly set `reuse_combined_first_pass: true`.
+In this mode the combined candidate seals the ordinary research leg's first-pass
+captures and gap queries before either discovery arm runs. Copy only its private
+`component-baseline` receipt into the component receipt directory. Step 1 reads
+that allocation-bound receipt and dispatches no providers. If the captures or
+gap plan are unavailable, record a missing component result. A recorded empty
+gap plan remains valid. Both discovery arms get the same captures, independently
+metered follow-up allowances, and the existing counterbalanced order.
+
+Record this reuse before freezing a fresh decision set. The component comparisons
+share acquisition input with the combined candidate, so their results are related
+within a case. Preserve case-level resampling and report the acquisition charge
+on the combined job's ledger. A reuse work order has no separate
+`preparation_search_limit`.
+
 ## Materializing the isolated work order
 
 Use a private `m13-shadow-work-order/1` JSON document. Supply `purpose`
