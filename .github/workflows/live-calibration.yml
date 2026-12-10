@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_extension]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_continuation]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -170,7 +170,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm -i --network none --entrypoint python "$M13_METER_IMAGE" -             < qualification/.github/m13-calibration/rehearse_decision_extension.py
+          docker run --rm -i --network none --entrypoint python "$M13_METER_IMAGE" -             < qualification/.github/m13-calibration/rehearse_continuation_budget.py
       - name: Exercise the offline allocation without production credentials
         if: inputs.mode == 'offline_fixture'
         shell: bash
@@ -423,7 +423,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_extension'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_continuation'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -433,7 +433,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: decision-extension
+      M13_ADMITTED_PHASE: decision-continuation
       M13_CANDIDATE_REVISION: f14bfd35c9bead335287d30d67e1ab1008f9a00f
       M13_CANDIDATE_TREE: 1efe863693eeee57c95dfa1bed8b581113b65a61
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
@@ -486,15 +486,15 @@ jobs:
           from pathlib import Path
           from scripts.m13_brave_budget import BraveBudget
           status = BraveBudget(Path("/milestone-budget/brave.sqlite3")).status()
-          assert status["request_limit"] == 332
+          assert status["request_limit"] == 384
           assert status["phase_allocations"] == {
               "calibration": {"ceiling": 14, "qualified": False, "settled_attempts": 9},
               "requalification": {"ceiling": 7, "qualified": False},
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] is None
-          assert status["retained_reservations"] == status["attempted_requests"] == 114
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 15}
+          assert status["retained_reservations"] == status["attempted_requests"] == 129
           '
       - name: Execute the sealed held-out pairs
         shell: bash

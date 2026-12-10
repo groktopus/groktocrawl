@@ -13,8 +13,10 @@ from collections import Counter
 from pathlib import Path
 
 from m13_capped_search_policy import validate_search_plan
+from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
+from m13_reconcile_completed_stages import reconciled_counts
 from m13_trial_capsule import unpack_capsule, verified_entries
 
 
@@ -131,12 +133,12 @@ def combined_completion_counts_available(trial_root, case, research_id):
         record = json.loads(path.read_bytes())
     except (OSError, ValueError):
         return False
-    return (
-        isinstance(record, dict)
-        and record.get("research_id") == research_id
-        and record.get("outcome") == "complete"
-        and isinstance(record.get("calls"), list)
-    )
+    if not isinstance(record, dict) or record.get("research_id") != research_id:
+        return False
+    if record.get("outcome") == "complete":
+        return isinstance(record.get("calls"), list)
+    ledger = trial_root / "meter" / "treatment" / "model"
+    return reconciled_counts(record, research_id, ledger) is not None
 
 
 def ungradable_comparisons(receipts, case):
@@ -230,6 +232,11 @@ if config["action"] == "admit":
             raise ValueError("Unexpected decision extension allowance")
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
+        )
+    elif config["phase"] == "decision-continuation":
+        previous = config["decision_retry"]
+        budget.admit_decision_continuation(
+            config["digest"], previous["proof"], previous["attempts"], config["projected"],
         )
     elif config["phase"] == "requalification":
         original = config["original"]
@@ -357,7 +364,22 @@ def execute_batch(root, launch, launch_sha, policy):
     )
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     retry = policy.get("decision_retry")
-    if workflow_phase in ("decision-retry", "decision-extension"):
+    continuation = policy.get("continuation")
+    pending = manifest["trials"]
+    known_failures: Counter[str] = Counter()
+    if workflow_phase == "decision-continuation":
+        if retry is not None or original is not None or captured is not None:
+            raise ValueError("A continuation cannot alter the admitted decision")
+        proof, known_failures, pending = validate_continuation(
+            continuation, manifest, launch_sha
+        )
+        phase = workflow_phase
+        prior = 114
+        retry = {"proof": proof, "attempts": continuation["attempts"]}
+        policy["decision_retry_manifest"] = proof
+    elif continuation is not None:
+        raise ValueError("A sealed prefix requires continuation mode")
+    elif workflow_phase in ("decision-retry", "decision-extension"):
         if (
             phase != "decision"
             or original is not None
@@ -398,8 +420,12 @@ def execute_batch(root, launch, launch_sha, policy):
         policy["search_max"],
         prior,
         require_reuse=retry is not None,
-        approved_extension=phase == "decision-extension",
+        approved_extension=phase in ("decision-extension", "decision-continuation"),
     )
+    if phase == "decision-continuation":
+        if projected != 270:
+            raise ValueError("The original decision envelope changed")
+        projected = 6 * len(pending)
     campaign_ledger(
         "admit",
         launch_sha=launch_sha,
@@ -412,8 +438,7 @@ def execute_batch(root, launch, launch_sha, policy):
     statuses = {}
     # Stop once the frozen reliability or complete accounting gate is unreachable.
     required_pairs = (9 * len(entries) + 9) // 10
-    known_failures: Counter[str] = Counter()
-    for row in manifest["trials"]:
+    for row in pending:
         case = f"{row['case_id']}-{row['repetition']:02d}"
         journal = observed / f"{case}.intent.json"
         with journal.open("x") as file:
@@ -482,6 +507,7 @@ def main():
             "requalification": "calibration",
             "decision-retry": "decision",
             "decision-extension": "decision",
+            "decision-continuation": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:
             raise ValueError("The launch phase does not match the workflow")

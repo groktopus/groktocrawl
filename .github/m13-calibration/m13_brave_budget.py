@@ -390,6 +390,66 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the approved decision extension'); END"
             )
 
+    @staticmethod
+    def continuation_admission(connection):
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'decision_continuation'"
+            ).fetchone()
+            is None
+        ):
+            return None
+        return connection.execute(
+            "SELECT proof_sha256, prior_attempts, allowance FROM decision_continuation"
+        ).fetchone()
+
+    def admit_decision_continuation(self, digest, proof, previous_attempts, allowance):
+        if (
+            digest == proof
+            or any(
+                not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (digest, proof)
+            )
+            or type(previous_attempts) is not int
+            or previous_attempts != 129
+            or type(allowance) is not int
+            or allowance != 246
+        ):
+            raise ValueError("Invalid stopped decision continuation")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (
+                self.extension_admission(connection) != (digest, 114, 270)
+                or self.continuation_admission(connection) is not None
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0) FROM dispatches"
+                ).fetchone()
+                != (previous_attempts, previous_attempts)
+            ):
+                raise ValueError("The live ledger differs from the sealed stop")
+            connection.execute(
+                "CREATE TABLE decision_continuation ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "proof_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts = 129), "
+                "allowance INTEGER NOT NULL CHECK(allowance = 246))"
+            )
+            connection.execute(
+                "INSERT INTO decision_continuation VALUES (1, ?, ?, ?)",
+                (proof, previous_attempts, allowance),
+            )
+            connection.execute(
+                "ALTER TABLE dispatches ADD COLUMN continuation_proof TEXT"
+            )
+            connection.execute(
+                "CREATE TRIGGER require_continuation_proof BEFORE INSERT ON dispatches "
+                "WHEN NEW.continuation_proof IS NOT "
+                "(SELECT proof_sha256 FROM decision_continuation WHERE singleton = 1) OR "
+                "(SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM decision_continuation WHERE singleton = 1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the sealed decision continuation'); END"
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -399,7 +459,23 @@ class BraveBudget:
                 attempted = connection.execute(
                     "SELECT count(*) FROM dispatches"
                 ).fetchone()[0]
-                if decision_retry != digest or attempted - prior_attempts >= allowance:
+                continuation = self.continuation_admission(connection)
+                if attempted - prior_attempts >= allowance:
+                    return False
+                if continuation is not None:
+                    proof, previous_attempts, continuation_allowance = continuation
+                    if (
+                        decision_retry != proof
+                        or attempted - previous_attempts >= continuation_allowance
+                    ):
+                        return False
+                    connection.execute(
+                        "INSERT INTO dispatches (request_id, extension_launch, continuation_proof) "
+                        "VALUES (?, ?, ?)",
+                        (identity, digest, proof),
+                    )
+                    return True
+                if decision_retry != digest:
                     return False
                 connection.execute(
                     "INSERT INTO dispatches (request_id, extension_launch) VALUES (?, ?)",
