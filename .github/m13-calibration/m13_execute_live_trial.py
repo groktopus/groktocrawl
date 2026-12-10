@@ -43,6 +43,8 @@ def open_arm(stack, options, leaf, terminal):
     arm = stack.enter_context(Window(options["prefix"], leaf, options["scratch"]))
     model_ledger, model_keeper = arm.seed_volume("model-ledger", options["meter"])
     search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
+    bing = leaf == "components" and options.get("split_discovery") is True
+    search_leaf = "bing-discovery" if bing else "brave-meter"
     for name, module, volume, port, settings, argv in (
         (
             "model-meter",
@@ -83,6 +85,17 @@ def open_arm(stack, options, leaf, terminal):
             ),
         ),
     ):
+        if bing and name == "brave-meter":
+            arm.broker(
+                search_leaf,
+                options["meter"],
+                "scripts.m13_bing_discovery",
+                {},
+                ("--ledger", "/proof"),
+                search_ledger,
+            )
+            verify_bing_relay(arm, search_leaf)
+            continue
         arm.broker(
             name,
             options["meter"],
@@ -100,8 +113,10 @@ def open_arm(stack, options, leaf, terminal):
             ),
             volume,
         )
-    stack.callback(seal_meter_windows, arm, terminal, model_keeper, search_keeper)
-    settings = arm.acquisition(options["search_config"])
+    stack.callback(
+        seal_meter_windows, arm, terminal, model_keeper, search_keeper, search_leaf
+    )
+    settings = arm.acquisition(options["search_config"], bing=bing)
     settings.update(
         {
             "LLM_MODEL": options["incumbent"],
@@ -118,8 +133,11 @@ def open_arm(stack, options, leaf, terminal):
         {
             arm.name("store"): 6379,
             arm.name("model-meter"): 19101,
-            arm.name("brave-meter"): 19102,
-            arm.name("search"): 8080,
+            **(
+                {arm.name(search_leaf): 8080}
+                if bing
+                else {arm.name("brave-meter"): 19102, arm.name("search"): 8080}
+            ),
             arm.name("scraper"): 8001,
         },
     )
@@ -145,11 +163,25 @@ def wait_services(image, network, targets):
     )
 
 
-def seal_meter_windows(arm, target, model_keeper, search_keeper):
+def verify_bing_relay(arm, leaf):
+    (relay,) = json.loads(docker("inspect", arm.name(leaf)))
+    if (
+        set(relay["NetworkSettings"]["Networks"]) != {arm.private, arm.egress}
+        or relay["HostConfig"]["PortBindings"]
+        or any(mount["Destination"] != "/proof" for mount in relay["Mounts"])
+        or any(
+            "BRAVE" in setting.split("=", 1)[0] for setting in relay["Config"]["Env"]
+        )
+        or docker("ps", "-aq", "--filter", f"name=^/{arm.name('brave-meter')}$").strip()
+    ):
+        raise IsolationFailure("Alternate discovery is not isolated from Brave")
+
+
+def seal_meter_windows(arm, target, model_keeper, search_keeper, search_leaf):
     target.mkdir(mode=0o700, exist_ok=False)
     for name, leaf, keeper in (
         ("model", "model-meter", model_keeper),
-        ("search", "brave-meter", search_keeper),
+        ("search", search_leaf, search_keeper),
     ):
         docker("stop", "--time", "15", arm.name(leaf))
         destination = target / name

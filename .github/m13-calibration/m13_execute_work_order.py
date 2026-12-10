@@ -233,6 +233,10 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "split-decision":
+        budget.admit_split_decision(
+            config["digest"], config["decision_retry"]["proof"], config["projected"],
+        )
     elif config["phase"] == "decision-continuation":
         previous = config["decision_retry"]
         budget.admit_decision_continuation(
@@ -367,7 +371,30 @@ def execute_batch(root, launch, launch_sha, policy):
     continuation = policy.get("continuation")
     pending = manifest["trials"]
     known_failures: Counter[str] = Counter()
-    if workflow_phase == "decision-continuation":
+    policy["split_discovery"] = workflow_phase == "split-decision"
+    if policy.get("discovery_engine") != (
+        "bing-rss" if policy["split_discovery"] else None
+    ):
+        raise ValueError("Unexpected discovery engine for the admitted phase")
+    if workflow_phase == "split-decision":
+        if (
+            phase != "decision"
+            or retry is not None
+            or original is not None
+            or captured is not None
+            or continuation is not None
+            or budget["retained_reservations"] != 157
+        ):
+            raise ValueError(
+                "Split discovery requires a fresh decision after the settled run"
+            )
+        phase = workflow_phase
+        prior = 157
+        retry = {
+            "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183"
+        }
+        policy["decision_retry_manifest"] = launch_sha
+    elif workflow_phase == "decision-continuation":
         if retry is not None or original is not None or captured is not None:
             raise ValueError("A continuation cannot alter the admitted decision")
         proof, known_failures, pending = validate_continuation(
@@ -421,6 +448,7 @@ def execute_batch(root, launch, launch_sha, policy):
         prior,
         require_reuse=retry is not None,
         approved_extension=phase in ("decision-extension", "decision-continuation"),
+        split_discovery=phase == "split-decision",
     )
     if phase == "decision-continuation":
         if projected != 270:
@@ -508,6 +536,7 @@ def main():
             "decision-retry": "decision",
             "decision-extension": "decision",
             "decision-continuation": "decision",
+            "split-decision": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:
             raise ValueError("The launch phase does not match the workflow")

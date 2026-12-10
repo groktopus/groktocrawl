@@ -450,6 +450,63 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the sealed decision continuation'); END"
             )
 
+    @staticmethod
+    def split_admission(connection):
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_decision'"
+            ).fetchone()
+            is None
+        ):
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM split_decision"
+        ).fetchone()
+
+    def admit_split_decision(self, launch, continuation_proof, projected):
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", launch)
+            or not re.fullmatch(r"[a-f0-9]{64}", continuation_proof)
+            or launch == continuation_proof
+            or projected != 180
+        ):
+            raise ValueError("Invalid split decision allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            extension = self.extension_admission(connection)
+            if (
+                extension is None
+                or extension[1:] != (114, 270)
+                or launch == extension[0]
+                or self.continuation_admission(connection)
+                != (continuation_proof, 129, 246)
+                or self.split_admission(connection) is not None
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0) FROM dispatches"
+                ).fetchone()
+                != (157, 157)
+            ):
+                raise ValueError("Split decision requires the settled prior campaign")
+            connection.execute(
+                "CREATE TABLE split_decision ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts = 157), "
+                "allowance INTEGER NOT NULL CHECK(allowance = 180))"
+            )
+            connection.execute(
+                "INSERT INTO split_decision VALUES (1, ?, 157, 180)", (launch,)
+            )
+            connection.execute("ALTER TABLE dispatches ADD COLUMN split_launch TEXT")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM split_decision WHERE singleton = 1) OR "
+                "(SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM split_decision WHERE singleton = 1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the split decision allowance'); END"
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -464,6 +521,21 @@ class BraveBudget:
                     return False
                 if continuation is not None:
                     proof, previous_attempts, continuation_allowance = continuation
+                    split = self.split_admission(connection)
+                    if split is not None:
+                        launch, split_prior, split_allowance = split
+                        if (
+                            decision_retry != launch
+                            or attempted - split_prior >= split_allowance
+                        ):
+                            return False
+                        connection.execute(
+                            "INSERT INTO dispatches "
+                            "(request_id, extension_launch, continuation_proof, split_launch) "
+                            "VALUES (?, ?, ?, ?)",
+                            (identity, digest, proof, launch),
+                        )
+                        return True
                     if (
                         decision_retry != proof
                         or attempted - previous_attempts >= continuation_allowance

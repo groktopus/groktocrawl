@@ -46,6 +46,7 @@ def validate_search_plan(
     *,
     require_reuse=False,
     approved_extension=False,
+    split_discovery=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -60,7 +61,16 @@ def validate_search_plan(
         purpose == "decision" and len(trials) != 45
     ):
         raise ValueError("The launch count is outside the approved phase")
-    ceiling = EXTENSION_LIMIT if approved_extension else MILESTONE_LIMIT
+    ceiling = (
+        EXTENSION_LIMIT if approved_extension or split_discovery else MILESTONE_LIMIT
+    )
+    if split_discovery and (
+        approved_extension
+        or purpose != "decision"
+        or not require_reuse
+        or reserved_prior_attempts != 157
+    ):
+        raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
     ):
@@ -93,9 +103,15 @@ def validate_search_plan(
             raise ValueError(
                 "The runner's metered calls do not match the sealed trials"
             )
-        projected += sum(limits.values())
+        projected += (
+            limits["control"] + limits["treatment"]
+            if split_discovery
+            else sum(limits.values())
+        )
     if projected + reserved_prior_attempts > ceiling:
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
+    if split_discovery and projected != 180:
+        raise ValueError("Split decision must cap Brave at 180 attempts")
     return projected

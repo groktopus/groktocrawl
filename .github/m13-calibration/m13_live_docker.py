@@ -164,7 +164,7 @@ class Window:
             self.brave_meter_url = f"http://{ipaddress.IPv4Address(address)}:19102/res/v1/web/search"
         return process
 
-    def acquisition(self, config_file):
+    def _brave_search(self, config_file):
         engine_config = json.loads(config_file.read_text())
         if not self.brave_meter_url:
             raise RuntimeError("The private Brave meter address must be resolved first")
@@ -175,33 +175,53 @@ class Window:
         (local_cfg / "config.yaml").write_text(json.dumps(engine_config))
         (local_cfg / "config.yaml").chmod(0o644)
         self.create_worker(
-            "store", STORE, {"NO_PROXY": "*"},
-            args=("valkey-server", "--save", "", "--appendonly", "no", "--dir", "/tmp"),
-            user="999:1000",
-        )
-        self.create_worker(
-            "search", SEARCH,
+            "search",
+            SEARCH,
             {
                 "VALKEY_URL": f"redis://{self.name('store')}:6379/2",
                 "ENGINE_BRAVE_BASE_URL": self.brave_meter_url,
                 "ENGINE_BRAVE_API_KEY": self.search_key,
                 "NO_PROXY": "*",
-                "HTTP_PROXY": "", "HTTPS_PROXY": "", "ALL_PROXY": "",
-                "http_proxy": "", "https_proxy": "", "all_proxy": "",
+                "HTTP_PROXY": "",
+                "HTTPS_PROXY": "",
+                "ALL_PROXY": "",
+                "http_proxy": "",
+                "https_proxy": "",
+                "all_proxy": "",
             },
             setup=lambda name: docker("cp", str(local_cfg), f"{name}:/etc/"),
         )
+        return f"http://{self.name('search')}:8080"
+
+    def acquisition(self, config_file, *, bing=False):
+        self.create_worker(
+            "store",
+            STORE,
+            {"NO_PROXY": "*"},
+            args=("valkey-server", "--save", "", "--appendonly", "no", "--dir", "/tmp"),
+            user="999:1000",
+        )
+        search_url = (
+            f"http://{self.name('bing-discovery')}:8080"
+            if bing
+            else self._brave_search(config_file)
+        )
         scraper = self.create_worker(
-            "scraper", SCRAPER,
-            {"VALKEY_HOST": self.name("store"), "VALKEY_DB": "3",
-             "SCRAPER_POLITENESS_ENABLED": "1", "NO_PROXY": "*"},
+            "scraper",
+            SCRAPER,
+            {
+                "VALKEY_HOST": self.name("store"),
+                "VALKEY_DB": "3",
+                "SCRAPER_POLITENESS_ENABLED": "1",
+                "NO_PROXY": "*",
+            },
         )
         docker("network", "connect", "--gw-priority", "1", self.egress, scraper)
         return {
             "API_KEY": self.api_key,
             "LLM_BASE_URL": f"http://{self.name('model-meter')}:19101/v1",
             "LLM_API_KEY": self.model_key,
-            "SEARXNG_URL": f"http://{self.name('search')}:8080",
+            "SEARXNG_URL": search_url,
             "SCRAPER_URL": f"http://{self.name('scraper')}:8001",
             "VALKEY_HOST": self.name("store"),
             "NO_PROXY": "*",
