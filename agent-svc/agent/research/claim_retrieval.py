@@ -21,6 +21,7 @@ MAX_QUERY_CHARS = 300
 MAX_RESULTS_PER_QUERY = 8
 MAX_FOLLOWUP_QUERIES = 8
 MAX_FOLLOWUP_FETCHES = 20
+FOLLOWUP_FETCH_CONCURRENCY = 2
 MAX_CAPTURE_CHARS = 200_000
 MAX_PASSAGES = 20
 
@@ -158,90 +159,144 @@ async def retrieve_followup(
         result.stop_reason = "budget"
         return result
 
-    existing_urls = {
-        url for capture in existing for url in (capture.url, *capture.discovered_urls)
-    }
-    existing_digests = {capture.digest for capture in existing}
-    seen_text: dict[str, FollowupCapture] = {}
     try:
         async with asyncio.timeout(budget.elapsed_ms / 1_000):
-            for query in unique_queries[:max_queries]:
-                raise_if_cancelled()
-                result.queries_started += 1
-                search_id = "followup-" + text_digest(query)
-                try:
-                    rows, health = await search(query, MAX_RESULTS_PER_QUERY)
-                except JobCancelledError:
-                    raise
-                except Exception:
-                    result.failed_searches += 1
-                    continue
-                if not rows and not health.empty_result:
-                    result.failed_searches += 1
-                if health.degraded:
-                    result.degraded_searches += 1
-                for row in rows[:MAX_RESULTS_PER_QUERY]:
-                    if url := _eligible_url(row.get("url"), scope):
-                        result.discovered_by.setdefault(url, []).append(search_id)
-
-            for url, source_ids in result.discovered_by.items():
-                raise_if_cancelled()
-                if url in existing_urls:
-                    result.fetch_outcomes[url] = "reused"
-                    continue
-                if result.fetch_attempts >= max_fetch:
-                    result.stop_reason = "budget"
-                    break
-                result.fetch_attempts += 1
-                result.credits_used += 1
-                # Reserve credit before dispatch and retain it after an unknown
-                # or failed result. This is an internal allowance, not billing.
-                result.fetch_outcomes[url] = "failed"
-                try:
-                    with defer_source_capture():
-                        response = await fetch(url)
-                except JobCancelledError:
-                    raise
-                except Exception:
-                    continue
-                if is_barrier_flagged(response):
-                    result.fetch_outcomes[url] = "refused"
-                    continue
-                data = response.get("data") or {}
-                text = data.get("markdown")
-                if (
-                    not response.get("success")
-                    or not isinstance(text, str)
-                    or not text.strip()
-                    or len(text) > MAX_CAPTURE_CHARS
-                ):
-                    continue
-                metadata = data.get("metadata") or {}
-                final_url = _eligible_url(
-                    metadata.get("sourceURL") or metadata.get("url") or url, scope
-                )
-                if final_url is None:
-                    result.fetch_outcomes[url] = "out_of_scope"
-                    continue
-                digest = text_digest(text)
-                if digest in seen_text:
-                    _record_lineage(seen_text[digest], url, source_ids)
-                    result.fetch_outcomes[url] = "reused"
-                    continue
-                if digest in existing_digests:
-                    result.fetch_outcomes[url] = "reused"
-                    continue
-                snapshot_id = "followup-" + text_digest(f"{digest}:{final_url}")
-                capture = FollowupCapture(final_url, text, snapshot_id, digest)
-                _record_lineage(capture, url, source_ids)
-                seen_text[digest] = capture
-                result.captures.append(capture)
-                result.fetch_outcomes[url] = "captured"
+            await _discover_followup(
+                result, unique_queries[:max_queries], scope, search
+            )
+            await _acquire_followup(result, existing, scope, fetch, max_fetch)
             if len(unique_queries) > result.queries_started:
                 result.stop_reason = "budget"
     except TimeoutError:
         result.stop_reason = "deadline"
     return result
+
+
+async def _discover_followup(
+    result: FollowupResult, queries: list[str], scope: SourceScope, search: Search
+) -> None:
+    for query in queries:
+        raise_if_cancelled()
+        result.queries_started += 1
+        search_id = "followup-" + text_digest(query)
+        try:
+            rows, health = await search(query, MAX_RESULTS_PER_QUERY)
+        except JobCancelledError:
+            raise
+        except Exception:
+            result.failed_searches += 1
+            continue
+        if not rows and not health.empty_result:
+            result.failed_searches += 1
+        if health.degraded:
+            result.degraded_searches += 1
+        for row in rows[:MAX_RESULTS_PER_QUERY]:
+            if url := _eligible_url(row.get("url"), scope):
+                result.discovered_by.setdefault(url, []).append(search_id)
+
+
+async def _acquire_followup(
+    result: FollowupResult,
+    existing: tuple[FollowupCapture, ...],
+    scope: SourceScope,
+    fetch: Fetch,
+    max_fetch: int,
+) -> None:
+    existing_urls = {
+        url for capture in existing for url in (capture.url, *capture.discovered_urls)
+    }
+    existing_digests = {capture.digest for capture in existing}
+    seen_text: dict[str, FollowupCapture] = {}
+    batch: list[str] = []
+
+    async def fetch_one(url: str) -> dict | None:
+        raise_if_cancelled()
+        # Debit before dispatch, including attempts that fail or time out.
+        result.fetch_attempts += 1
+        result.credits_used += 1
+        result.fetch_outcomes[url] = "failed"
+        try:
+            with defer_source_capture():
+                return await fetch(url)
+        except JobCancelledError:
+            raise
+        except Exception:
+            return None
+
+    async def flush() -> None:
+        tasks = [asyncio.create_task(fetch_one(url)) for url in batch]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            replies = await asyncio.gather(*tasks, return_exceptions=True)
+            # Completion order must not change evidence ordering or dedup lineage.
+            for url, reply in zip(batch, replies, strict=True):
+                if isinstance(reply, dict):
+                    _retain_followup(
+                        result, url, reply, scope, existing_digests, seen_text
+                    )
+            batch.clear()
+
+    for url in result.discovered_by:
+        raise_if_cancelled()
+        if url in existing_urls:
+            result.fetch_outcomes[url] = "reused"
+            continue
+        if result.fetch_attempts + len(batch) >= max_fetch:
+            result.stop_reason = "budget"
+            break
+        batch.append(url)
+        if len(batch) == FOLLOWUP_FETCH_CONCURRENCY:
+            await flush()
+    if batch:
+        await flush()
+
+
+def _retain_followup(
+    result: FollowupResult,
+    url: str,
+    response: dict,
+    scope: SourceScope,
+    existing_digests: set[str],
+    seen_text: dict[str, FollowupCapture],
+) -> None:
+    if is_barrier_flagged(response):
+        result.fetch_outcomes[url] = "refused"
+        return
+    data = response.get("data") or {}
+    text = data.get("markdown")
+    if (
+        not response.get("success")
+        or not isinstance(text, str)
+        or not text.strip()
+        or len(text) > MAX_CAPTURE_CHARS
+    ):
+        return
+    metadata = data.get("metadata") or {}
+    final_url = _eligible_url(
+        metadata.get("sourceURL") or metadata.get("url") or url, scope
+    )
+    if final_url is None:
+        result.fetch_outcomes[url] = "out_of_scope"
+        return
+    digest = text_digest(text)
+    source_ids = result.discovered_by[url]
+    if digest in seen_text:
+        _record_lineage(seen_text[digest], url, source_ids)
+        result.fetch_outcomes[url] = "reused"
+        return
+    if digest in existing_digests:
+        result.fetch_outcomes[url] = "reused"
+        return
+    snapshot_id = "followup-" + text_digest(f"{digest}:{final_url}")
+    capture = FollowupCapture(final_url, text, snapshot_id, digest)
+    _record_lineage(capture, url, source_ids)
+    seen_text[digest] = capture
+    result.captures.append(capture)
+    result.fetch_outcomes[url] = "captured"
 
 
 async def followup_passages(
