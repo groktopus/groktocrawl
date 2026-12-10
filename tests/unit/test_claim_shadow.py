@@ -8,8 +8,12 @@ import pytest
 from agent.experimental.knowledge import text_digest
 from agent.experimental.source_scope import SourceScope
 from agent.llm import LLMClient, LLMCompletion
-from agent.research.claim_challenge import ChallengeBudget
-from agent.research.claim_retrieval import FollowupCapture
+from agent.research.claim_challenge import ChallengeBudget, ClaimProposal
+from agent.research.claim_retrieval import (
+    MAX_QUERY_CHARS,
+    FollowupCapture,
+    challenge_queries,
+)
 from agent.research.claim_shadow import (
     ShadowAdapters,
     ShadowJob,
@@ -125,6 +129,42 @@ def adapters():
         search=AsyncMock(side_effect=search),
         fetch=AsyncMock(side_effect=fetch),
     )
+
+
+def test_targeted_query_preserves_both_long_fields_within_search_limit():
+    subject = "Version 2 is generally available "
+    scope_cue = "Release notes for invitation-only tenants "
+    proposal = ClaimProposal.model_validate_json(
+        json.dumps(
+            PROPOSAL
+            | {
+                "claim": subject * 12,
+                "disconfirming_or_narrowing_evidence": scope_cue * 12,
+            }
+        )
+    )
+
+    primary, *_ = challenge_queries(proposal)
+
+    assert len(primary) <= MAX_QUERY_CHARS
+    assert primary.startswith(subject)
+    assert scope_cue.strip() in primary
+    assert "correction exception effective date" not in primary
+
+
+@pytest.mark.asyncio
+async def test_targeted_followup_spends_first_search_on_the_planners_evidence_cue(
+    job, adapters
+):
+    result = await run_shadow_challenge(job, adapters)
+
+    adapters.search.assert_awaited_once_with(
+        f"{PROPOSAL['claim']} {PROPOSAL['disconfirming_or_narrowing_evidence']}",
+        8,
+    )
+    assert result.followup is not None
+    assert result.followup.queries_started == 1
+    assert result.assessments[0].finding.disposition == "contradicted"
 
 
 @pytest.mark.asyncio
