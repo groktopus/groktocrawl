@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_retry]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -119,7 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 47336509833bce494aebff12fbedccc9baba3866
+      M13_CANDIDATE_REVISION: 28a0469e097d7983903f02d54c9756b594a0b545
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 47336509833bce494aebff12fbedccc9baba3866
+          ref: 28a0469e097d7983903f02d54c9756b594a0b545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = c2136ada06e7263787c3a28a11cbe67062d5abba
+          test "$tree" = c1148d4fe182fc5224287ddec91fb3a715478834
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -418,7 +418,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_decision'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_retry'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -428,9 +428,9 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: decision
-      M13_CANDIDATE_REVISION: 2fb869a0146ec8775df901ccbabfa3854b926aba
-      M13_CANDIDATE_TREE: 85044d605ed4cbee452aef7dee3b9b5d24993056
+      M13_ADMITTED_PHASE: decision-retry
+      M13_CANDIDATE_REVISION: 28a0469e097d7983903f02d54c9756b594a0b545
+      M13_CANDIDATE_TREE: c1148d4fe182fc5224287ddec91fb3a715478834
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -440,7 +440,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2fb869a0146ec8775df901ccbabfa3854b926aba
+          ref: 28a0469e097d7983903f02d54c9756b594a0b545
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -469,7 +469,7 @@ jobs:
           cp "$source/m13_brave_meter.py" "$source/m13_brave_budget.py" "$scratch/meter/"
           printf 'FROM %s\nCOPY m13_brave*.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
-      - name: Verify both settled live development phases without network
+      - name: Verify the original campaign ledger without network
         shell: bash
         run: |
           set -euo pipefail
@@ -485,8 +485,10 @@ jobs:
           assert status["phase_allocations"] == {
               "calibration": {"ceiling": 14, "qualified": False, "settled_attempts": 9},
               "requalification": {"ceiling": 7, "qualified": False},
+              "decision": {"ceiling": 315, "qualified": False},
           }
-          assert status["retained_reservations"] == status["attempted_requests"] == 16
+          assert status["decision_retry"] is None
+          assert status["retained_reservations"] + 270 <= status["request_limit"]
           '
       - name: Execute the sealed held-out pairs
         shell: bash
