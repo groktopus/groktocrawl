@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -324,3 +324,79 @@ jobs:
             ${{ runner.temp }}/m13-brave-cap-volume.json
           retention-days: 7
           if-no-files-found: error
+
+  frozen-source-replay:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'frozen_source_replay'
+    runs-on: [self-hosted, groktopus, docker]
+    concurrency:
+      group: groktocrawl-integration-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    environment: m13-benchmark-once
+    permissions:
+      contents: read
+    env:
+      M13_FROZEN_IMAGE: m13-frozen-source:${{ github.run_id }}
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 64855b859615271fe1f1ac525763049d6a35b8d3
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Build the exact candidate and fixture loader
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision=64855b859615271fe1f1ac525763049d6a35b8d3
+          tree=a1505d2a692633df3fd309c16137f90f74139745
+          test "$(git rev-parse HEAD)" = "$revision"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            tar -xf - -C "$scratch"
+          stage="$PWD/qualification/.github/m13-calibration"
+          mkdir "$scratch/fixture"
+          cp "$stage"/{check_frozen_runner_input,frozen_acquisition_fixture,frozen_acquisition_http,offline_corpus_calibration,transport_frozen_input}.py "$scratch/fixture/"
+          printf '\nCOPY fixture/ /fixture/\n' >> "$scratch/deploy/m13-benchmark/Dockerfile"
+          docker build --pull --tag "$M13_FROZEN_IMAGE" \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "M13_REVISION=$revision" \
+            --build-arg "M13_SOURCE_TREE=$tree" \
+            --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
+      - name: Replay the label-free package with networking disabled
+        shell: bash
+        env:
+          ARCHIVE_A: ${{ secrets.M13_FROZEN_ARCHIVE_A }}
+          ARCHIVE_B: ${{ secrets.M13_FROZEN_ARCHIVE_B }}
+          ARCHIVE_C: ${{ secrets.M13_FROZEN_ARCHIVE_C }}
+        run: |
+          set -euo pipefail
+          test "${#ARCHIVE_A}" = 36000
+          test "${#ARCHIVE_B}" = 36000
+          test "${#ARCHIVE_C}" = 28768
+          printf '%s%s%s' "$ARCHIVE_A" "$ARCHIVE_B" "$ARCHIVE_C" | base64 --decode |
+            docker run --rm -i --network none --cap-drop ALL --security-opt no-new-privileges \
+              --entrypoint python "$M13_FROZEN_IMAGE" /fixture/check_frozen_runner_input.py \
+              --archive-sha256 830ed53a509cedc7508742e59a16f7a692e1f5a2d0c0e08f33d7f3ef23ea092e \
+              --input-sha256 fd900f9ac58636bd3d16f4451c35082c0068494108f4f0b95cdeb3353d0fc495 \
+              --expected-first-pass 843df55a694374bc6aac94c98de41feb754b09394b093be9677882c43e2c010c \
+              > "$RUNNER_TEMP/m13-frozen-source-replay.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-frozen-source-replay
+          path: ${{ runner.temp }}/m13-frozen-source-replay.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove the task-owned fixture image
+        if: always()
+        shell: bash
+        run: docker image rm "$M13_FROZEN_IMAGE" >/dev/null 2>&1 || true
