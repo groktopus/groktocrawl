@@ -8,7 +8,7 @@ import os
 import re
 import stat
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -22,6 +22,7 @@ Arm = Literal["control", "treatment"]
 _TERMINAL = {"cancelled", "completed", "failed"}
 _ACTIVE = {"processing", "retry_scheduled"}
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_ACCOUNTING_REQUEST_TIMEOUT = 5
 
 
 class RequestFields(BaseModel):
@@ -70,6 +71,20 @@ def deep_request(question: str, credits: int) -> dict:
     }
 
 
+def _settle_admitted_job(client: httpx.Client, job_id: str) -> str | None:
+    path = f"/v2/agent/{job_id}"
+    # Cancellation may have raced a terminal job or succeeded without a reply.
+    with suppress(ValueError, httpx.HTTPError):
+        _read_json(client, "DELETE", path, timeout=_ACCOUNTING_REQUEST_TIMEOUT)
+    try:
+        state = _read_json(
+            client, "GET", path, timeout=_ACCOUNTING_REQUEST_TIMEOUT
+        ).get("status")
+    except (ValueError, httpx.HTTPError):
+        return None
+    return state if isinstance(state, str) and state in _TERMINAL else None
+
+
 def _measure(
     client: httpx.Client, directory: Path, arm: Arm, fields: RequestFields
 ) -> None:
@@ -115,15 +130,19 @@ def _measure(
     except (ValueError, httpx.HTTPError):
         status = "submission_unconfirmed" if job_id is None else "poll_unavailable"
 
-    write_receipt(
-        directory / f"{arm}.json",
-        {
-            "job_id": job_id,
-            "status": status,
-            "elapsed_ms": round((time.monotonic() - start) * 1000),
-            "terminal_response": result,
-        },
-    )
+    receipt = {
+        "job_id": job_id,
+        "status": status,
+        "elapsed_ms": round((time.monotonic() - start) * 1000),
+        "terminal_response": result,
+    }
+    if job_id is not None and status in {"deadline", "poll_unavailable"}:
+        # Keep the measured outcome and latency as observed at the trial boundary.
+        # A later terminal state can settle the meter, but cannot supply a report.
+        accounting_status = _settle_admitted_job(client, job_id)
+        if accounting_status is not None:
+            receipt["accounting_terminal_status"] = accounting_status
+    write_receipt(directory / f"{arm}.json", receipt)
 
 
 def run_pair(
