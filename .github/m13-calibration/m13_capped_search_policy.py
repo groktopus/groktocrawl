@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 MILESTONE_LIMIT = 332
+EXTENSION_LIMIT = 384
 PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
 EXPECTED_PREPARATION = 1
 EXPECTED_FOLLOWUP = 1
@@ -44,6 +45,7 @@ def validate_search_plan(
     reserved_prior_attempts,
     *,
     require_reuse=False,
+    approved_extension=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -58,9 +60,14 @@ def validate_search_plan(
         purpose == "decision" and len(trials) != 45
     ):
         raise ValueError("The launch count is outside the approved phase")
+    ceiling = EXTENSION_LIMIT if approved_extension else MILESTONE_LIMIT
+    if approved_extension and (
+        purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
+    ):
+        raise ValueError("The extension must follow the exact retained decision")
     if (
         type(reserved_prior_attempts) is not int
-        or not 0 <= reserved_prior_attempts <= MILESTONE_LIMIT
+        or not 0 <= reserved_prior_attempts <= ceiling
     ):
         raise ValueError("The campaign's existing reservations must be known")
     projected = 0
@@ -87,6 +94,8 @@ def validate_search_plan(
                 "The runner's metered calls do not match the sealed trials"
             )
         projected += sum(limits.values())
-    if projected + reserved_prior_attempts > MILESTONE_LIMIT:
+    if projected + reserved_prior_attempts > ceiling:
         raise ValueError("The launch would exceed the remaining Brave budget")
+    if approved_extension and projected != 270:
+        raise ValueError("The extension requires the frozen 270-attempt allocation")
     return projected

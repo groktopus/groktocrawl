@@ -242,6 +242,7 @@ class BraveBudget:
             ).fetchall()
             recovery = self.recovery(connection)
             retry = self.retry_admission(connection)
+            extension = self.extension_admission(connection)
         phases = {
             phase: {"ceiling": ceiling, "qualified": bool(ready)}
             for phase, ceiling, ready in launches
@@ -251,12 +252,26 @@ class BraveBudget:
             phases["calibration"]["settled_attempts"] = settled
             phases["requalification"] = {"ceiling": allowance, "qualified": bool(ready)}
         return {
-            "request_limit": REQUEST_LIMIT,
+            "request_limit": REQUEST_LIMIT if extension is None else sum(extension[1:]),
+            "decision_extension": (
+                {
+                    "ceiling": extension[2],
+                    "attempted_requests": attempted - extension[1],
+                }
+                if extension is not None
+                else None
+            ),
             "retained_reservations": retained,
             "attempted_requests": attempted,
             "phase_allocations": phases,
             "decision_retry": (
-                {"ceiling": retry[2], "attempted_requests": attempted - retry[1]}
+                {
+                    "ceiling": retry[2],
+                    "attempted_requests": min(
+                        attempted, extension[1] if extension else attempted
+                    )
+                    - retry[1],
+                }
                 if retry is not None
                 else None
             ),
@@ -318,9 +333,79 @@ class BraveBudget:
                 (digest, stopped_digest, stopped_dossier, attempted, projected),
             )
 
+    @staticmethod
+    def extension_admission(connection):
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'decision_extension'"
+            ).fetchone()
+            is None
+        ):
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM decision_extension"
+        ).fetchone()
+
+    def admit_decision_extension(self, digest, stopped_digest, dossier_digest):
+        digests = (digest, stopped_digest, dossier_digest)
+        if len(set(digests)) != 3 or any(
+            not re.fullmatch(r"[a-f0-9]{64}", value) for value in digests
+        ):
+            raise ValueError("Invalid fresh decision binding")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            retry = self.retry_admission(connection)
+            retained, attempted = connection.execute(
+                "SELECT COALESCE(SUM(1 - nonbillable), 0), COUNT(*) FROM dispatches"
+            ).fetchone()
+            if (
+                retry != (stopped_digest, 31, 270)
+                or (retained, attempted) != (114, 114)
+                or self.extension_admission(connection) is not None
+            ):
+                raise ValueError("Expected the exact stopped retry and budget balance")
+            connection.execute(
+                "CREATE TABLE decision_extension ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, stopped_sha256 TEXT NOT NULL, "
+                "dossier_sha256 TEXT NOT NULL, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts = 114), "
+                "allowance INTEGER NOT NULL CHECK(allowance = 270))"
+            )
+            connection.execute(
+                "INSERT INTO decision_extension VALUES (1, ?, ?, ?, ?, 270)",
+                (digest, stopped_digest, dossier_digest, attempted),
+            )
+            connection.execute(
+                "ALTER TABLE dispatches ADD COLUMN extension_launch TEXT"
+            )
+            # Old meters omit this column. Apply the new authorization at the
+            # database boundary as well as in the updated meter.
+            connection.execute(
+                "CREATE TRIGGER require_extension_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.extension_launch IS NOT "
+                "(SELECT launch_sha256 FROM decision_extension WHERE singleton = 1) OR "
+                "(SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM decision_extension WHERE singleton = 1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the approved decision extension'); END"
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            extension = self.extension_admission(connection)
+            if extension is not None:
+                digest, prior_attempts, allowance = extension
+                attempted = connection.execute(
+                    "SELECT count(*) FROM dispatches"
+                ).fetchone()[0]
+                if decision_retry != digest or attempted - prior_attempts >= allowance:
+                    return False
+                connection.execute(
+                    "INSERT INTO dispatches (request_id, extension_launch) VALUES (?, ?)",
+                    (identity, digest),
+                )
+                return True
             used = connection.execute(
                 "SELECT count(*) FROM dispatches WHERE nonbillable = 0"
             ).fetchone()[0]

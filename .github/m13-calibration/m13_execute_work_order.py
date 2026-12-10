@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 from collections import Counter
 from pathlib import Path
@@ -68,6 +69,74 @@ def seal_receipts(root, certificate, output):
     finally:
         archive.unlink()
         encrypted.unlink(missing_ok=True)
+
+
+def combined_accounting_available(trial_root, case):
+    """Check the completed allocation before admitting any more paid work."""
+    terminal_states = ("completed", "failed", "cancelled")
+    pair = trial_root / "receipts" / f"deep-{case}"
+    try:
+        verified = json.loads((pair / "verified.json").read_bytes())
+        if verified != {"endpoint_revisions_verified": True}:
+            return False
+        for arm in ("control", "treatment"):
+            receipt = json.loads((pair / f"{arm}.json").read_bytes())
+            measured = receipt.get("status")
+            late = receipt.get("accounting_terminal_status")
+            elapsed = receipt.get("elapsed_ms")
+            if type(elapsed) is not int or elapsed < 0:
+                return False
+            if measured not in terminal_states and not (
+                measured in ("deadline", "poll_unavailable")
+                and late in terminal_states
+                and receipt.get("job_id")
+                and receipt.get("terminal_response") is None
+            ):
+                return False
+            window = trial_root / "meter" / arm
+            for service in ("search", "model"):
+                ledger = window / service
+                if not ledger.is_dir():
+                    return False
+                intents = list(ledger.glob("*.intent.json"))
+                if service == "model" and not intents:
+                    return False
+                for intent in intents:
+                    response_path = intent.with_name(
+                        intent.name.removesuffix(".intent.json") + ".json"
+                    )
+                    response = json.loads(response_path.read_bytes())
+                    if service == "search":
+                        if type(response.get("upstream_status")) is not int:
+                            return False
+                    else:
+                        alias = json.loads(intent.read_bytes())["model"]
+                        if response.get("requested_model") != alias or any(
+                            type(tokens) is not int or tokens < 0
+                            for tokens in (
+                                response.get("input_tokens"),
+                                response.get("output_tokens"),
+                            )
+                        ):
+                            return False
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return False
+    return True
+
+
+def combined_completion_counts_available(trial_root, case, research_id):
+    """Match the frozen scorer's eligibility for a treatment call count."""
+    path = trial_root / "receipts" / f"combined-{case}" / "provider-calls.json"
+    try:
+        record = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(record, dict)
+        and record.get("research_id") == research_id
+        and record.get("outcome") == "complete"
+        and isinstance(record.get("calls"), list)
+    )
 
 
 def ungradable_comparisons(receipts, case):
@@ -154,6 +223,13 @@ if config["action"] == "admit":
         budget.admit_decision_retry(
             config["digest"], retry["stopped_launch_sha256"], retry["stopped_dossier_sha256"],
             config["projected"], retry["prior_retained"],
+        )
+    elif config["phase"] == "decision-extension":
+        previous = config["decision_retry"]
+        if config["projected"] != 270 or previous["prior_retained"] != 114:
+            raise ValueError("Unexpected decision extension allowance")
+        budget.admit_decision_extension(
+            config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
     elif config["phase"] == "requalification":
         original = config["original"]
@@ -281,7 +357,7 @@ def execute_batch(root, launch, launch_sha, policy):
     )
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     retry = policy.get("decision_retry")
-    if workflow_phase == "decision-retry":
+    if workflow_phase in ("decision-retry", "decision-extension"):
         if (
             phase != "decision"
             or original is not None
@@ -296,6 +372,13 @@ def execute_batch(root, launch, launch_sha, policy):
             raise ValueError("Reduced decision lacks the stopped decision binding")
         phase = workflow_phase
         prior = budget["retained_reservations"]
+        if phase == "decision-extension" and retry != {
+            "stopped_launch_sha256": "986f346e06654fc1541e4b4d1a5ea3d1ff266353ec35f366c6d32826b7d0dae2",
+            "stopped_dossier_sha256": "39f8e08ef3798ba0cd9bd03040651935c805e73eecc20cb591383b9f23f1b086",
+        }:
+            raise ValueError(
+                "The extension is bound to the cancelled decision and its dossier"
+            )
         retry = {**retry, "prior_retained": prior}
         policy["decision_retry_manifest"] = launch_sha
     elif retry is not None:
@@ -310,7 +393,12 @@ def execute_batch(root, launch, launch_sha, policy):
     elif original is not None:
         raise ValueError("Recovery metadata belongs to the requalification phase")
     projected = validate_search_plan(
-        launch, launch_sha, policy["search_max"], prior, require_reuse=retry is not None
+        launch,
+        launch_sha,
+        policy["search_max"],
+        prior,
+        require_reuse=retry is not None,
+        approved_extension=phase == "decision-extension",
     )
     campaign_ledger(
         "admit",
@@ -322,8 +410,7 @@ def execute_batch(root, launch, launch_sha, policy):
         decision_retry=retry,
     )
     statuses = {}
-    # Stop only when the existing 90 percent gate is unreachable even if
-    # every remaining allocation yields a gradable pair.
+    # Stop once the frozen reliability or complete accounting gate is unreachable.
     required_pairs = (9 * len(entries) + 9) // 10
     known_failures: Counter[str] = Counter()
     for row in manifest["trials"]:
@@ -354,6 +441,12 @@ def execute_batch(root, launch, launch_sha, policy):
                 for count in known_failures.values()
             ):
                 return statuses, "pair_reliability_unreachable"
+            if not combined_accounting_available(trials / case, case):
+                return statuses, "combined_accounting_unavailable"
+            if not combined_completion_counts_available(
+                trials / case, case, row["research_id"]
+            ):
+                return statuses, "combined_completion_counts_unavailable"
     if manifest["purpose"] == "calibration":
         if not calibration_pairs_completed(root, manifest, statuses):
             return statuses, "calibration_incomplete"
@@ -385,9 +478,11 @@ def main():
         del capsule
         manifest = json.loads((launch / "launch.json").read_bytes())
         workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
-        purpose = {"requalification": "calibration", "decision-retry": "decision"}.get(
-            workflow_phase, workflow_phase
-        )
+        purpose = {
+            "requalification": "calibration",
+            "decision-retry": "decision",
+            "decision-extension": "decision",
+        }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:
             raise ValueError("The launch phase does not match the workflow")
         if manifest["candidate_revision"] != os.environ.get("M13_CANDIDATE_REVISION"):
@@ -395,7 +490,7 @@ def main():
         statuses, stop_reason = execute_batch(
             args.root, launch, args.launch_sha256, policy
         )
-        print(
+        sys.stdout.write(
             json.dumps(
                 {
                     "launch_sha256": args.launch_sha256,
@@ -404,6 +499,7 @@ def main():
                     "brave_campaign": campaign_ledger("status"),
                 }
             )
+            + "\n"
         )
         if stop_reason == "calibration_incomplete":
             raise SystemExit("Development qualification did not complete")

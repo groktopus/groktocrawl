@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_retry]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_extension]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -119,7 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 28a0469e097d7983903f02d54c9756b594a0b545
+      M13_CANDIDATE_REVISION: f14bfd35c9bead335287d30d67e1ab1008f9a00f
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 28a0469e097d7983903f02d54c9756b594a0b545
+          ref: f14bfd35c9bead335287d30d67e1ab1008f9a00f
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = c1148d4fe182fc5224287ddec91fb3a715478834
+          test "$tree" = 1efe863693eeee57c95dfa1bed8b581113b65a61
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -166,6 +166,11 @@ jobs:
           assert "reuse_combined_first_pass" in BaselineAllocation.model_fields
           assert "claim-challenge-verifier/3" in str(VerifierAttempt.model_fields["prompt_version"])
           '
+      - name: Verify the new allowance on a disposable offline ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network none --entrypoint python "$M13_METER_IMAGE" -             < qualification/.github/m13-calibration/rehearse_decision_extension.py
       - name: Exercise the offline allocation without production credentials
         if: inputs.mode == 'offline_fixture'
         shell: bash
@@ -418,7 +423,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_retry'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_extension'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -428,9 +433,9 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: decision-retry
-      M13_CANDIDATE_REVISION: 28a0469e097d7983903f02d54c9756b594a0b545
-      M13_CANDIDATE_TREE: c1148d4fe182fc5224287ddec91fb3a715478834
+      M13_ADMITTED_PHASE: decision-extension
+      M13_CANDIDATE_REVISION: f14bfd35c9bead335287d30d67e1ab1008f9a00f
+      M13_CANDIDATE_TREE: 1efe863693eeee57c95dfa1bed8b581113b65a61
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -440,7 +445,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 28a0469e097d7983903f02d54c9756b594a0b545
+          ref: f14bfd35c9bead335287d30d67e1ab1008f9a00f
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
