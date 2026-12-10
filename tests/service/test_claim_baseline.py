@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from agent.research import claim_baseline
 from agent.research.claim_baseline import (
     BaselineAllocation,
     BaselineProviders,
@@ -84,6 +85,34 @@ async def test_preparation_captures_first_pass_and_actual_gap_plan(
         read_baseline_preparation(
             directory, allocation.model_copy(update={"total_searches": 4})
         )
+
+
+@pytest.mark.asyncio
+async def test_sealed_preparation_search_limit_keeps_live_followup_allowance(
+    allocation, monkeypatch
+):
+    parameters = []
+    run_research = claim_baseline.run_research
+
+    async def record(*args, **kwargs):
+        parameters.append(kwargs["max_searches_per_request"])
+        return await run_research(*args, **kwargs)
+
+    monkeypatch.setattr(claim_baseline, "run_research", record)
+    all_clients = clients()
+    all_clients[0].search_attempts = 1
+    with _patch_research_clients(*all_clients, gaps=True):
+        result = await prepare_shadow_baseline(
+            allocation.model_copy(update={"preparation_search_limit": 1}), PROVIDERS
+        )
+
+    assert parameters == [1]
+    assert result.outcome == "complete"
+    assert result.first_pass is not None
+    assert result.first_pass.search_attempts == 1
+    assert result.ordinary_job is not None
+    assert result.ordinary_job.budget.search_queries == 2
+    assert result.ordinary_job.ordinary_queries == ("gap",)
 
 
 @pytest.mark.asyncio

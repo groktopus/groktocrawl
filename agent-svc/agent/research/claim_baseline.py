@@ -3,9 +3,9 @@
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from ..experimental.knowledge import Identity, Text
 from ..experimental.knowledge_context import Count, StrictRecord
@@ -25,9 +25,22 @@ class BaselineAllocation(StrictRecord):
     research_id: Identity
     policy_version: Identity
     total_searches: Annotated[int, Field(ge=1, le=50)]
+    preparation_search_limit: Annotated[int, Field(ge=1, le=50)] | None = None
     total_credits: Annotated[int, Field(ge=1, le=100)]
     deadline_ms: Annotated[int, Field(ge=1, le=300_000)]
     followup: ChallengeBudget
+
+    @model_validator(mode="after")
+    def reserve_followup_searches(self) -> Self:
+        if (
+            self.preparation_search_limit is not None
+            and self.preparation_search_limit + self.followup.search_queries
+            > self.total_searches
+        ):
+            raise ValueError(
+                "preparation search limit must preserve the follow-up allowance"
+            )
+        return self
 
 
 @dataclass(frozen=True)
@@ -88,7 +101,9 @@ async def prepare_shadow_baseline(
                     llm_model=providers.llm_model,
                     searxng_url=providers.search_url,
                     scraper_url=providers.scraper_url,
-                    max_searches_per_request=allocation.total_searches,
+                    max_searches_per_request=(
+                        allocation.preparation_search_limit or allocation.total_searches
+                    ),
                     max_credits=allocation.total_credits,
                     first_pass_observer=observe_first,
                     gap_plan_observer=observe_gap,

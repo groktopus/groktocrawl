@@ -48,6 +48,7 @@ class WorkOrder(Record):
     baseline_revision: Revision
     reference_freeze_digest: Digest | None = None
     total_searches: Annotated[int, Field(ge=1, le=50)]
+    preparation_search_limit: Annotated[int, Field(ge=1, le=50)] | None = None
     total_credits: Annotated[int, Field(ge=1, le=100)]
     deadline_ms: Annotated[int, Field(ge=1, le=300_000)]
     followup: Allowance
@@ -73,6 +74,14 @@ class WorkOrder(Record):
             or self.followup.elapsed_ms > self.deadline_ms
         ):
             raise ValueError("follow-up allowance cannot exceed the total allocation")
+        if (
+            self.preparation_search_limit is not None
+            and self.preparation_search_limit + self.followup.search_queries
+            > self.total_searches
+        ):
+            raise ValueError(
+                "preparation search limit must preserve the follow-up allowance"
+            )
         return self
 
 
@@ -123,6 +132,8 @@ def materialize(raw: bytes, launch_dir: Path) -> dict:
                 "deadline_ms": order.deadline_ms,
                 "followup": order.followup.model_dump(mode="json"),
             }
+            if order.preparation_search_limit is not None:
+                allocation["preparation_search_limit"] = order.preparation_search_limit
             data = _json(allocation)
             _write_new(cases_dir, f"{trial_id}.json", data)
             discovery = (
