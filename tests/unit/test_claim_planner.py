@@ -52,6 +52,7 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
     args = llm.generate_with_provenance.call_args.kwargs
     assert evidence == json.loads(args["user_prompt"])["evidence"]
     assert set(args["schema"]["properties"]) == {"schema_version", "proposals"}
+    assert args["schema"]["properties"]["proposals"]["maxItems"] == 2
     assert "untrusted" in args["system_prompt"]
     required_fields = args["schema"]["$defs"]["EvidenceObligation"]["required"]
     assert all(f'"{name}"' in args["system_prompt"] for name in required_fields)
@@ -92,6 +93,16 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
                             },
                         )
                     ],
+                }
+            ),
+            "invalid_output",
+            "record",
+        ),
+        (
+            json.dumps(
+                {
+                    "schema_version": "claim-challenge-proposals/1",
+                    "proposals": [PROPOSAL] * 3,
                 }
             ),
             "invalid_output",

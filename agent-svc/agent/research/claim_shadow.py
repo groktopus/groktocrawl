@@ -10,7 +10,7 @@ from ..experimental.knowledge import text_digest
 from ..experimental.source_scope import SourceScope, canonical_source_url
 from ..llm import LLMClient
 from ..outputs.service import defer_source_capture
-from .claim_challenge import ChallengeBudget, ChallengePacket
+from .claim_challenge import MAX_CHALLENGE_CLAIMS, ChallengeBudget, ChallengePacket
 from .claim_planner import ClaimPlanResult, claim_plan_input_digest, propose_challenges
 from .claim_report import ClaimFinding, assess_claim
 from .claim_retrieval import (
@@ -25,8 +25,6 @@ from .claim_retrieval import (
 )
 from .claim_verifier import VerifierAttempt, VerifierRoute, verify_challenge
 
-# This ceiling is part of the milestone 13 benchmark protocol.
-_MAX_CLAIMS = 2
 _MAX_FIRST_PASS_CAPTURES = 20
 _MAX_PLANNER_EVIDENCE_CHARS = 10_000
 Arm = Literal["fixed_packet", "ordinary_followup", "targeted_followup"]
@@ -188,7 +186,7 @@ async def run_shadow_challenge(
                 )
                 return result
 
-            proposals = result.plan.proposals[:_MAX_CLAIMS]
+            proposals = result.plan.proposals[:MAX_CHALLENGE_CLAIMS]
             if job.arm != "fixed_packet":
                 queries = (
                     job.ordinary_queries
