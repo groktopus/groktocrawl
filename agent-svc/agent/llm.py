@@ -567,8 +567,11 @@ class LLMClient:
         stage: str = "other",
         *,
         legacy_error_details: bool = False,
+        strict_schema_name: str | None = None,
     ) -> LLMCompletion:
         """Return provider provenance with sanitized failures by default."""
+        if strict_schema_name is not None and not (schema and any(schema)):
+            raise ValueError("A strict response format requires a schema")
         raise_if_cancelled()
         llm_weight = self._admission.weight_for("llm")
         try:
@@ -610,14 +613,21 @@ class LLMClient:
         if _llm_settings.llm_llama_cpp_disable_thinking:
             body["chat_template_kwargs"] = {"enable_thinking": False}
 
-        # If schema is provided, request structured JSON output
-        # Uses json_object mode (widely supported across providers) with
-        # schema injected into system prompt.  json_schema strict mode is
-        # provider-specific (DeepSeek, Anthropic, etc. may not support it).
-        # Empty schema {} is treated as no-schema — do not send response_format
+        # Keep JSON object mode on general routes. A route qualified for
+        # strict output can explicitly select the provider schema contract.
         if schema and any(schema):
-            body["response_format"] = {"type": "json_object"}
-            # Also inject schema into the system prompt as a fallback hint
+            if strict_schema_name is None:
+                body["response_format"] = {"type": "json_object"}
+            else:
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": strict_schema_name,
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
+            # Also inject the schema into the system prompt.
             messages[0]["content"] += (
                 f"\n\nYou MUST respond with valid JSON matching this schema:\n"
                 f"{json.dumps(schema, indent=2)}"
