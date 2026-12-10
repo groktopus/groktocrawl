@@ -133,6 +133,15 @@ case and arm. Treat an intent without a receipt as an interrupted trial and
 retain it for adjudication. A recorded result can be partial or unresolved.
 Its status is not a benchmark verdict.
 
+Verifier prompt version 3 asks whether the admitted evidence establishes each
+material qualifier, including exclusions and preconditions. Both fixed-packet
+arms receive the same ordered passage labels and source text. The verifier
+resolves labels back to the stable passage IDs before writing a receipt. An
+explicit contradiction label counts as a citation even when it appears only
+in the contradiction list. Unknown or duplicate labels within a list fail
+validation. A supported verdict that also cites direct counterevidence becomes
+indeterminate. Record the prompt version before a fresh live comparison.
+
 ## Preparing the common first pass
 
 Use `--prepare-baseline` with a `claim-baseline-allocation/1` JSON input. Set
@@ -159,6 +168,21 @@ Alternate their execution order across trials. A preparation with no
 eligible first-pass captures is retained as an unavailable trial. This
 command exercises the research loop directly. Separately qualify the combined
 job at the public create-and-poll boundary.
+
+A fresh work order may explicitly set `reuse_combined_first_pass: true`.
+In this mode the combined candidate seals the ordinary research leg's first-pass
+captures and gap queries before either discovery arm runs. Copy only its private
+`component-baseline` receipt into the component receipt directory. Step 1 reads
+that allocation-bound receipt and dispatches no providers. If the captures or
+gap plan are unavailable, record a missing component result. A recorded empty
+gap plan remains valid. Both discovery arms get the same captures, independently
+metered follow-up allowances, and the existing counterbalanced order.
+
+Record this reuse before freezing a fresh decision set. The component comparisons
+share acquisition input with the combined candidate, so their results are related
+within a case. Preserve case-level resampling and report the acquisition charge
+on the combined job's ledger. A reuse work order has no separate
+`preparation_search_limit`.
 
 ## Materializing the isolated work order
 

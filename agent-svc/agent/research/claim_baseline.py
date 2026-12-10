@@ -26,12 +26,17 @@ class BaselineAllocation(StrictRecord):
     policy_version: Identity
     total_searches: Annotated[int, Field(ge=1, le=50)]
     preparation_search_limit: Annotated[int, Field(ge=1, le=50)] | None = None
+    reuse_combined_first_pass: bool = False
     total_credits: Annotated[int, Field(ge=1, le=100)]
     deadline_ms: Annotated[int, Field(ge=1, le=300_000)]
     followup: ChallengeBudget
 
     @model_validator(mode="after")
     def reserve_followup_searches(self) -> Self:
+        if self.reuse_combined_first_pass and self.preparation_search_limit is not None:
+            raise ValueError(
+                "combined first-pass reuse has no separate preparation search"
+            )
         if (
             self.preparation_search_limit is not None
             and self.preparation_search_limit + self.followup.search_queries
@@ -70,6 +75,8 @@ async def prepare_shadow_baseline(
     allocation: BaselineAllocation, providers: BaselineProviders
 ) -> BaselinePreparation:
     """Capture ordinary deep research and preserve its unmodified result."""
+    if allocation.reuse_combined_first_pass:
+        raise ValueError("this allocation requires a retained combined first pass")
     started = time.monotonic()
     first_pass: FirstPassSnapshot | None = None
     first_pass_elapsed: int | None = None
@@ -126,6 +133,28 @@ async def prepare_shadow_baseline(
             provider_calls=tuple(provider_calls),
         )
 
+    return bind_shadow_baseline(
+        allocation,
+        first_pass,
+        ordinary_queries,
+        first_pass_elapsed_ms=first_pass_elapsed,
+        elapsed_ms=elapsed(),
+        control=control,
+        provider_calls=tuple(provider_calls),
+    )
+
+
+def bind_shadow_baseline(
+    allocation: BaselineAllocation,
+    first_pass: FirstPassSnapshot,
+    ordinary_queries: tuple[str, ...],
+    *,
+    first_pass_elapsed_ms: int,
+    elapsed_ms: int,
+    control: dict[str, Any],
+    provider_calls: tuple[ProviderCall, ...] = (),
+) -> BaselinePreparation:
+    """Bind the discovery arms to one measured ordinary first pass."""
     granted = allocation.followup
     search_remaining = max(0, allocation.total_searches - first_pass.search_attempts)
     credit_remaining = max(0, allocation.total_credits - first_pass.credits_used)
@@ -135,7 +164,7 @@ async def prepare_shadow_baseline(
         scrape_credits=min(granted.scrape_credits, credit_remaining),
         model_attempts=granted.model_attempts,
         elapsed_ms=min(
-            granted.elapsed_ms, max(0, allocation.deadline_ms - first_pass_elapsed)
+            granted.elapsed_ms, max(0, allocation.deadline_ms - first_pass_elapsed_ms)
         ),
     )
     return BaselinePreparation(
@@ -152,9 +181,9 @@ async def prepare_shadow_baseline(
             ordinary_queries=ordinary_queries,
         ),
         first_pass=first_pass,
-        first_pass_elapsed_ms=first_pass_elapsed,
+        first_pass_elapsed_ms=first_pass_elapsed_ms,
         outcome="complete",
         control=control,
-        elapsed_ms=elapsed(),
-        provider_calls=tuple(provider_calls),
+        elapsed_ms=elapsed_ms,
+        provider_calls=provider_calls,
     )

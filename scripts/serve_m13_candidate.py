@@ -24,11 +24,14 @@ from agent.cancel import JobCancelledError
 from agent.experimental.source_scope import SourceScope
 from agent.llm import ProviderCall, collect_provider_calls
 from agent.outputs.service import defer_source_capture
-from agent.research.claim_baseline import BaselineAllocation
+from agent.research.claim_baseline import BaselineAllocation, bind_shadow_baseline
 from agent.research.claim_report import render_claim_findings
 from agent.research.claim_retrieval import FirstPassSnapshot
 from agent.research.claim_shadow import ShadowJob, ShadowRun, run_shadow_challenge
-from agent.research.claim_shadow_store import write_shadow_receipt
+from agent.research.claim_shadow_store import (
+    write_baseline_preparation,
+    write_shadow_receipt,
+)
 
 from scripts.prepare_m13_work_order import read_launch_step, source_revision
 from scripts.run_m13_claim_shadow import open_shadow_adapters
@@ -84,7 +87,16 @@ def combined_research(
             os.fsync(fd)
         finally:
             os.close(fd)
-        deadline = time.monotonic() + allocation.deadline_ms / 1000
+        started = time.monotonic()
+        deadline = started + allocation.deadline_ms / 1000
+        first_pass: FirstPassSnapshot | None = None
+        first_pass_elapsed_ms = 0
+        gap_queries: tuple[str, ...] | None = None
+
+        async def retain_gap_plan(queries: tuple[str, ...]) -> None:
+            nonlocal gap_queries
+            gap_queries = queries
+
         checked: ShadowRun | None = None
         challenge_task: asyncio.Task[None] | None = None
         calls: list[ProviderCall] = []
@@ -115,8 +127,10 @@ def combined_research(
             checked = result
 
         async def start_challenge(snapshot: FirstPassSnapshot) -> None:
-            nonlocal challenge_task
+            nonlocal challenge_task, first_pass, first_pass_elapsed_ms
             if challenge_task is None:
+                first_pass = snapshot
+                first_pass_elapsed_ms = int((time.monotonic() - started) * 1000)
                 challenge_task = asyncio.create_task(challenge(snapshot))
 
         try:
@@ -132,10 +146,31 @@ def combined_research(
                         max_credits=first_credits,
                         first_pass_observer=start_challenge,
                     )
+                    if allocation.reuse_combined_first_pass:
+                        kwargs["gap_plan_observer"] = retain_gap_plan
                     # The observer owns only its frozen first-pass snapshot and
                     # separate allowance. The ordinary path can finish concurrently.
                     try:
                         result = await ordinary(**kwargs)
+                        if (
+                            allocation.reuse_combined_first_pass
+                            and first_pass is not None
+                            and first_pass.captures
+                            and gap_queries is not None
+                        ):
+                            shared = receipt_dir / "component-baseline"
+                            shared.mkdir(mode=0o700)
+                            write_baseline_preparation(
+                                shared,
+                                bind_shadow_baseline(
+                                    allocation,
+                                    first_pass,
+                                    gap_queries,
+                                    first_pass_elapsed_ms=first_pass_elapsed_ms,
+                                    elapsed_ms=int((time.monotonic() - started) * 1000),
+                                    control=result,
+                                ),
+                            )
                         if challenge_task is not None:
                             try:
                                 await challenge_task

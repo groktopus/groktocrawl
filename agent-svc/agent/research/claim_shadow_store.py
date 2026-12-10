@@ -212,6 +212,15 @@ def read_baseline_preparation(
         raise ValueError(
             "prepared comparison is not bound to retained first-pass input"
         )
+    if allocation.reuse_combined_first_pass and (
+        job is None
+        or not job.baseline_captures
+        or any(
+            text_digest(capture.text) != capture.digest
+            for capture in job.baseline_captures
+        )
+    ):
+        raise ValueError("combined first-pass receipt has no intact captures")
     return preparation
 
 
