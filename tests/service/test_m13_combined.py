@@ -135,8 +135,10 @@ async def test_disposable_combined_job_checks_and_polls(
                 {
                     "schema_version": "claim-challenge-verdict/1",
                     "verdict": "supported" if falsely_supported else "contradicted",
-                    "evidence_span_ids": [span] if valid else [],
-                    "contradiction_span_ids": [] if falsely_supported else [span],
+                    "evidence_span_ids": [span] if falsely_supported else [],
+                    "contradiction_span_ids": (
+                        [] if falsely_supported else [span if valid else "p99"]
+                    ),
                     "confidence": 99,
                     "reason": (
                         "The release is generally available."
