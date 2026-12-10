@@ -419,13 +419,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 9122ced3803c782179384697e41e7cab27823581
+      M13_CANDIDATE_REVISION: cf3c8c2d4fe391d8aae576e82bf05f3ef3207f1e
       M13_CANDIDATE_IMAGE: m13-replay-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9122ced3803c782179384697e41e7cab27823581
+          ref: cf3c8c2d4fe391d8aae576e82bf05f3ef3207f1e
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -439,7 +439,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = f27e583e4a0ae708c20d9dae0418fd94aa4eeb1f
+          test "$tree" = d04fbd41c5f315cb98cc59c2e59a48f939a6982e
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
