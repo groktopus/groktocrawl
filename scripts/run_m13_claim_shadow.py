@@ -76,9 +76,14 @@ def _read_case(path: Path) -> bytes:
 
 @asynccontextmanager
 async def open_shadow_adapters():
-    route = VerifierRoute(
-        name=_required("VERIFIER_ROUTE"),
-        expected_model=_required("VERIFIER_RESOLVED_MODEL"),
+    route = VerifierRoute.model_validate(
+        {
+            "name": _required("VERIFIER_ROUTE"),
+            "expected_model": _required("VERIFIER_RESOLVED_MODEL"),
+            "response_format": os.environ.get(
+                "GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT", "json_object"
+            ),
+        }
     )
     async with AsyncExitStack() as clients:
         planner = _model("PLANNER")

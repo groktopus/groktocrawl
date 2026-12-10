@@ -246,6 +246,73 @@ async def test_verifier_is_blinded_and_cites_only_the_admitted_packet(packet):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "unexpected", "expected_status"),
+    [
+        (200, {}, "assessed"),
+        (200, {"extra": True}, "invalid_output"),
+        (422, {}, "provider_failure"),
+    ],
+)
+async def test_qualified_verifier_sends_strict_schema_without_fallback(
+    packet, status_code, unexpected, expected_status
+):
+    evidence_verdict = {
+        "schema_version": "claim-challenge-verdict/1",
+        "verdict": "supported",
+        "evidence_span_ids": ["p1"],
+        "contradiction_span_ids": [],
+        "confidence": 95,
+        "reason": "The quoted text supports the preview restriction.",
+    }
+    route = VerifierRoute(
+        name="strict-route",
+        expected_model="actual-verifier",
+        response_format="json_schema",
+    )
+    llm = LLMClient("http://verifier.test/v1", model="configured-alias")
+    response = httpx.Response(
+        status_code,
+        json={
+            "model": "actual-verifier",
+            "choices": [
+                {"message": {"content": json.dumps(evidence_verdict | unexpected)}}
+            ],
+        },
+    )
+    try:
+        with patch.object(llm._client, "post", return_value=response) as post:
+            receipt = await verify_challenge(
+                llm,
+                packet,
+                route=route,
+                generator_models=frozenset({"generator-model"}),
+            )
+        post.assert_awaited_once()
+        request = post.call_args.kwargs["json"]
+        assert request["model"] == "configured-alias"
+        sent = request["response_format"]
+        assert sent["type"] == "json_schema"
+        specification = sent["json_schema"]
+        assert specification["strict"] is True
+        assert specification["name"] == "claim_verifier"
+        schema = specification["schema"]
+        assert schema["additionalProperties"] is False
+        assert set(schema["required"]) == set(evidence_verdict)
+        assert schema["properties"]["evidence_span_ids"]["items"]["enum"] == ["p1"]
+        assert receipt.response_format == "json_schema"
+        assert receipt.status == expected_status
+        if unexpected:
+            assert receipt.invalid_output_stage == "record"
+        old_receipt = receipt.model_dump(exclude={"response_format"})
+        assert (
+            VerifierAttempt.model_validate(old_receipt).response_format == "json_object"
+        )
+    finally:
+        await llm.close()
+
+
+@pytest.mark.asyncio
 async def test_blinded_packet_keeps_shared_origin_and_stale_source_text_distinct(
     packet,
 ):

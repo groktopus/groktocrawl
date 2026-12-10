@@ -67,11 +67,15 @@ class BlindedVerdict(StrictRecord):
             raise ValueError("contradicted verdict requires a contrary passage")
 
 
+VerifierResponseFormat = Literal["json_object", "json_schema"]
+
+
 class VerifierRoute(StrictRecord):
     """Operator-selected route and expected provider-reported model."""
 
     name: Identity
     expected_model: Identity
+    response_format: VerifierResponseFormat = "json_object"
 
 
 VerifierValidationStage = Literal["document", "record", "passages"]
@@ -98,6 +102,7 @@ class VerifierAttempt(StrictRecord):
         "claim-challenge-verifier/4",
     ] = "claim-challenge-verifier/1"
     route: Identity
+    response_format: VerifierResponseFormat = "json_object"
     requested_model: Identity
     resolved_model: Identity | None
     input_tokens: Count | None = None
@@ -147,6 +152,34 @@ def _verifier_schema(labels: list[str]) -> dict:
     return schema
 
 
+def _strict_verifier_schema(labels: list[str]) -> dict:
+    # Use the subset exercised against the configured gateway. The domain
+    # validator still enforces bounds, label uniqueness and verdict semantics.
+    properties = {
+        "schema_version": {"type": "string", "enum": [_SCHEMA]},
+        "verdict": {
+            "type": "string",
+            "enum": ["supported", "contradicted", "insufficient", "indeterminate"],
+        },
+        "evidence_span_ids": {
+            "type": "array",
+            "items": {"type": "string", "enum": labels},
+        },
+        "contradiction_span_ids": {
+            "type": "array",
+            "items": {"type": "string", "enum": labels},
+        },
+        "confidence": {"type": "integer"},
+        "reason": {"type": "string"},
+    }
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(properties),
+        "additionalProperties": False,
+    }
+
+
 async def verify_challenge(
     llm: LLMClient,
     packet: ChallengePacket,
@@ -169,6 +202,7 @@ async def verify_challenge(
             input_digest=input_digest,
             prompt_version=_PROMPT_VERSION,
             route=route.name,
+            response_format=route.response_format,
             requested_model=llm.model,
             resolved_model=completion.resolved_model if completion else None,
             input_tokens=completion.input_tokens if completion else None,
@@ -191,13 +225,17 @@ async def verify_challenge(
     remaining = packet.budget.elapsed_ms / 1_000 - (time.monotonic() - started)
     if remaining <= 0:
         return receipt("deadline")
+    labels = list(passage_ids)
+    strict = route.response_format == "json_schema"
+    schema = _strict_verifier_schema(labels) if strict else _verifier_schema(labels)
     try:
         async with asyncio.timeout(remaining):
             completion = await llm.generate_with_provenance(
                 system_prompt=_SYSTEM_PROMPT,
                 user_prompt=payload,
-                schema=_verifier_schema(list(passage_ids)),
+                schema=schema,
                 stage="claim_challenge_verifier",
+                strict_schema_name="claim_verifier" if strict else None,
             )
     except TimeoutError:
         return receipt("deadline")
