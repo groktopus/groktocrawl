@@ -7,6 +7,7 @@ from pathlib import Path
 MILESTONE_LIMIT = 332
 EXTENSION_LIMIT = 384
 CONFIDENCE_SPLIT_LIMIT = 406
+RETAINED_PLAN_SPLIT_LIMIT = 424
 PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
 EXPECTED_PREPARATION = 1
 EXPECTED_FOLLOWUP = 1
@@ -67,11 +68,13 @@ def validate_search_plan(
     )
     if split_discovery and reserved_prior_attempts == 226:
         ceiling = CONFIDENCE_SPLIT_LIMIT
+    if split_discovery and reserved_prior_attempts == 244:
+        ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (
@@ -102,6 +105,10 @@ def validate_search_plan(
             or allocation["deadline_ms"] != 120_000
         ):
             raise ValueError("The repaired candidate requires its rehearsed time allowance")
+        if split_discovery and reserved_prior_attempts == 244 and (
+            allocation.get("reuse_combined_claim_plan") is not True
+        ):
+            raise ValueError("Every retained-plan trial must use the serving planner receipt")
         limits = expected_search_limits(allocation)
         if (
             not isinstance(configured_limits, dict)

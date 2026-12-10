@@ -142,28 +142,54 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             except sqlite3.IntegrityError:
                 continue
             raise AssertionError("Stale identity bypassed the confidence-scale spend fence")
+    for index in range(18):
+        assert ledger.reserve(f"stopped-confidence-{index}", decision_retry=confidence)
+    plan_reuse = "1" * 64
+    for token, prior, allowance in ((plan_reuse, strict, 180), (plan_reuse, confidence, 181)):
+        try:
+            ledger.admit_split_plan_reuse(token, prior, proof, allowance)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid retained-plan admission")
+    ledger.admit_split_plan_reuse(plan_reuse, confidence, proof, 180)
+    assert not ledger.reserve("stale-confidence", decision_retry=confidence)
+    with closing(ledger.connect()) as db, db:
+        for stale_launch, stale_proof, stale_extension in (
+            (confidence, proof, launch),
+            (plan_reuse, launch, launch),
+            (plan_reuse, proof, confidence),
+        ):
+            try:
+                db.execute(
+                    "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                    " VALUES (?, ?, ?, ?)",
+                    ("stale-confidence-insert", stale_extension, stale_proof, stale_launch),
+                )
+            except sqlite3.IntegrityError:
+                continue
+            raise AssertionError("Stale identity bypassed the retained-plan spend fence")
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=confidence),
+                lambda index: ledger.reserve(f"split-{index}", decision_retry=plan_reuse),
                 range(200),
             )
         )
     assert sum(admitted) == 180
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=confidence)
+    assert not ledger.reserve("attempt-181", decision_retry=plan_reuse)
     with closing(ledger.connect()) as db, db:
         try:
             db.execute(
                 "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
-                " VALUES (?, ?, ?, ?)", ("direct-attempt-181", launch, proof, confidence),
+                " VALUES (?, ?, ?, ?)", ("direct-attempt-181", launch, proof, plan_reuse),
             )
         except sqlite3.IntegrityError:
             pass
         else:
             raise AssertionError("Direct dispatch exceeded the attempt limit")
-    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 406
+    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 424
 sys.stdout.write(
     "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
 )
