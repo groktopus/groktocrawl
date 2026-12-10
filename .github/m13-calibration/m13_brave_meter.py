@@ -13,8 +13,8 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-
 from scripts.m13_brave_budget import BraveBudget
+
 from scripts.run_m13_deep_pair import write_receipt
 
 PATH = "/res/v1/web/search"
@@ -60,13 +60,22 @@ def summarize(ledger, unit_microusd):
 
 
 def create_app(
-    upstream, ledger, meter_key, max_calls, *, milestone_budget=None, result_limit=None
+    upstream,
+    ledger,
+    meter_key,
+    max_calls,
+    *,
+    milestone_budget=None,
+    result_limit=None,
+    decision_retry=None,
 ):
     if result_limit is not None and (
         type(result_limit) is not int or not 1 <= result_limit <= 5
     ):
         raise ValueError("A capped campaign permits at most five results per search")
     check_ledger(ledger)
+    if decision_retry is not None and milestone_budget is None:
+        raise ValueError("Decision retry requires the persistent milestone ledger")
     if not meter_key or max_calls < 1:
         raise ValueError("meter credential and positive call ceiling required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -84,7 +93,9 @@ def create_app(
         if sum(1 for _ in ledger.glob("*.intent.json")) >= max_calls:
             return JSONResponse({"error": "Trial search ceiling reached"}, 429)
         identity = uuid4().hex
-        if milestone_budget is not None and not milestone_budget.reserve(identity):
+        if milestone_budget is not None and not milestone_budget.reserve(
+            identity, decision_retry=decision_retry
+        ):
             return JSONResponse({"error": "Milestone Brave ceiling reached"}, 429)
         write_receipt(ledger / f"{identity}.intent.json", {"endpoint": "brave-web"})
         fd = os.open(ledger, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -188,6 +199,7 @@ async def serve(args):
             args.max_calls,
             milestone_budget=BraveBudget(args.milestone_budget),
             result_limit=5,
+            decision_retry=args.decision_retry,
         )
         config = uvicorn.Config(
             app, host=args.bind_host, port=args.port, access_log=False
@@ -206,6 +218,7 @@ def main():
     )
     daemon.add_argument("--max-calls", type=int, required=True)
     daemon.add_argument("--milestone-budget", type=Path, required=True)
+    daemon.add_argument("--decision-retry")
     summary = sub.add_parser("summarize")
     summary.add_argument("--ledger", type=Path, required=True)
     summary.add_argument("--unit-microusd", type=int)

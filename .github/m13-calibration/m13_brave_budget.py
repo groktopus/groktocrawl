@@ -241,6 +241,7 @@ class BraveBudget:
                 "SELECT phase, request_allowance, qualified FROM milestone_launches ORDER BY phase"
             ).fetchall()
             recovery = self.recovery(connection)
+            retry = self.retry_admission(connection)
         phases = {
             phase: {"ceiling": ceiling, "qualified": bool(ready)}
             for phase, ceiling, ready in launches
@@ -254,9 +255,70 @@ class BraveBudget:
             "retained_reservations": retained,
             "attempted_requests": attempted,
             "phase_allocations": phases,
+            "decision_retry": (
+                {"ceiling": retry[2], "attempted_requests": attempted - retry[1]}
+                if retry is not None
+                else None
+            ),
         }
 
-    def reserve(self, identity):
+    @staticmethod
+    def retry_admission(connection):
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'decision_retry'"
+        ).fetchone()
+        if table is None:
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM decision_retry"
+        ).fetchone()
+
+    def admit_decision_retry(
+        self, digest, stopped_digest, stopped_dossier, projected, prior_retained
+    ):
+        """Record one fresh decision against the existing ledger without deleting history."""
+        digests = (digest, stopped_digest, stopped_dossier)
+        if (
+            any(
+                not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in digests
+            )
+            or len(set(digests)) != len(digests)
+            or type(projected) is not int
+            or projected != 270
+            or type(prior_retained) is not int
+            or not 0 <= prior_retained <= REQUEST_LIMIT
+        ):
+            raise ValueError("Invalid reduced decision binding")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            stopped = connection.execute(
+                "SELECT manifest_sha256, request_allowance, qualified "
+                "FROM milestone_launches WHERE phase = 'decision'"
+            ).fetchone()
+            retained, attempted = connection.execute(
+                "SELECT COALESCE(SUM(1 - nonbillable), 0), COUNT(*) FROM dispatches"
+            ).fetchone()
+            if (
+                stopped != (stopped_digest, 315, 0)
+                or retained != prior_retained
+                or self.retry_admission(connection) is not None
+                or retained + projected > REQUEST_LIMIT
+            ):
+                raise ValueError("Reduced decision is outside the remaining campaign")
+            connection.execute(
+                "CREATE TABLE decision_retry ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, stopped_sha256 TEXT NOT NULL, "
+                "dossier_sha256 TEXT NOT NULL, prior_attempts INTEGER NOT NULL, "
+                "allowance INTEGER NOT NULL CHECK(allowance > 0))"
+            )
+            connection.execute(
+                "INSERT INTO decision_retry VALUES (1, ?, ?, ?, ?, ?)",
+                (digest, stopped_digest, stopped_dossier, attempted, projected),
+            )
+
+    def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             used = connection.execute(
@@ -264,8 +326,18 @@ class BraveBudget:
             ).fetchone()[0]
             if used >= REQUEST_LIMIT:
                 return False
+            retry = self.retry_admission(connection)
+            if retry is not None:
+                digest, prior_attempts, allowance = retry
+                attempted = connection.execute(
+                    "SELECT count(*) FROM dispatches"
+                ).fetchone()[0]
+                if decision_retry != digest or attempted - prior_attempts >= allowance:
+                    return False
+            elif decision_retry is not None:
+                return False
             recovery = self.recovery(connection)
-            if recovery is not None:
+            if retry is None and recovery is not None:
                 _, settled, allowance, _ = recovery
                 decision = connection.execute(
                     "SELECT request_allowance FROM milestone_launches WHERE phase = 'decision'"

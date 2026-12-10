@@ -11,11 +11,10 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
-from m13_trial_capsule import unpack_capsule, verified_entries
-
 from m13_capped_search_policy import validate_search_plan
 from m13_execute_live_trial import IsolationFailure, execute
+from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
+from m13_trial_capsule import unpack_capsule, verified_entries
 
 
 def digest(body):
@@ -135,6 +134,7 @@ def campaign_ledger(
     projected=None,
     original_calibration=None,
     captured_replay=None,
+    decision_retry=None,
 ):
     # The named budget ledger is provisioned once on the approved runner.
     # A paid job refuses a missing volume instead of creating a fresh balance.
@@ -149,7 +149,13 @@ from scripts.m13_brave_budget import BraveBudget
 config = json.load(sys.stdin)
 budget = BraveBudget(Path(config["path"]))
 if config["action"] == "admit":
-    if config["phase"] == "requalification":
+    if config["phase"] == "decision-retry":
+        retry = config["decision_retry"]
+        budget.admit_decision_retry(
+            config["digest"], retry["stopped_launch_sha256"], retry["stopped_dossier_sha256"],
+            config["projected"], retry["prior_retained"],
+        )
+    elif config["phase"] == "requalification":
         original = config["original"]
         budget.admit_requalification(
             config["digest"], original["launch_sha256"], original["settled_attempts"],
@@ -198,6 +204,7 @@ print(json.dumps(budget.status(), sort_keys=True))
                     "projected": projected,
                     "original": original_calibration,
                     "captured_replay": captured_replay,
+                    "decision_retry": decision_retry,
                 }
             ).encode(),
         )
@@ -272,7 +279,28 @@ def execute_batch(root, launch, launch_sha, policy):
         row.get("settled_attempts", row["ceiling"])
         for row in budget["phase_allocations"].values()
     )
-    if os.environ.get("M13_ADMITTED_PHASE") == "requalification":
+    workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
+    retry = policy.get("decision_retry")
+    if workflow_phase == "decision-retry":
+        if (
+            phase != "decision"
+            or original is not None
+            or captured is not None
+            or not isinstance(retry, dict)
+            or set(retry) != {"stopped_launch_sha256", "stopped_dossier_sha256"}
+            or any(
+                not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in retry.values()
+            )
+        ):
+            raise ValueError("Reduced decision lacks the stopped decision binding")
+        phase = workflow_phase
+        prior = budget["retained_reservations"]
+        retry = {**retry, "prior_retained": prior}
+        policy["decision_retry_manifest"] = launch_sha
+    elif retry is not None:
+        raise ValueError("Stopped decision binding requires the reduced workflow")
+    elif workflow_phase == "requalification":
         if phase != "calibration" or len(entries) != 1 or original is None:
             raise ValueError(
                 "Requalification requires one retired development allocation"
@@ -281,7 +309,9 @@ def execute_batch(root, launch, launch_sha, policy):
         prior = original["settled_attempts"]
     elif original is not None:
         raise ValueError("Recovery metadata belongs to the requalification phase")
-    projected = validate_search_plan(launch, launch_sha, policy["search_max"], prior)
+    projected = validate_search_plan(
+        launch, launch_sha, policy["search_max"], prior, require_reuse=retry is not None
+    )
     campaign_ledger(
         "admit",
         launch_sha=launch_sha,
@@ -289,6 +319,7 @@ def execute_batch(root, launch, launch_sha, policy):
         projected=projected,
         original_calibration=original,
         captured_replay=captured,
+        decision_retry=retry,
     )
     statuses = {}
     # Stop only when the existing 90 percent gate is unreachable even if
@@ -354,8 +385,8 @@ def main():
         del capsule
         manifest = json.loads((launch / "launch.json").read_bytes())
         workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
-        purpose = (
-            "calibration" if workflow_phase == "requalification" else workflow_phase
+        purpose = {"requalification": "calibration", "decision-retry": "decision"}.get(
+            workflow_phase, workflow_phase
         )
         if manifest["purpose"] != purpose:
             raise ValueError("The launch phase does not match the workflow")

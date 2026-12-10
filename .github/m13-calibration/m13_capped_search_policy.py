@@ -14,14 +14,19 @@ EXPECTED_COMBINED_ARM = 2
 def expected_search_limits(allocation):
     try:
         combined = allocation["total_searches"]
-        preparation = allocation["preparation_search_limit"]
+        reuse = allocation.get("reuse_combined_first_pass", False)
+        if type(reuse) is not bool:
+            raise ValueError("Invalid first-pass reuse flag")
+        if reuse and "preparation_search_limit" in allocation:
+            raise ValueError("Reused first pass cannot reserve a separate search")
+        preparation = 0 if reuse else allocation["preparation_search_limit"]
         followup = allocation["followup"]["search_queries"]
     except (KeyError, TypeError) as exc:
         raise ValueError("The launch is missing its bound search allocation") from exc
     limits = (combined, preparation, followup)
     if any(type(value) is not int for value in limits) or limits != (
         EXPECTED_COMBINED_ARM,
-        EXPECTED_PREPARATION,
+        0 if reuse else EXPECTED_PREPARATION,
         EXPECTED_FOLLOWUP,
     ):
         raise ValueError("The allocation is outside the milestone search budget")
@@ -33,7 +38,12 @@ def expected_search_limits(allocation):
 
 
 def validate_search_plan(
-    launch_dir, launch_sha256, configured_limits, reserved_prior_attempts
+    launch_dir,
+    launch_sha256,
+    configured_limits,
+    reserved_prior_attempts,
+    *,
+    require_reuse=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -64,7 +74,10 @@ def validate_search_plan(
         contents = candidate.read_bytes()
         if hashlib.sha256(contents).hexdigest() != trial["allocation_sha256"]:
             raise ValueError("A trial input changed")
-        limits = expected_search_limits(json.loads(contents))
+        allocation = json.loads(contents)
+        if require_reuse and allocation.get("reuse_combined_first_pass") is not True:
+            raise ValueError("Every reduced trial must reuse the combined first pass")
+        limits = expected_search_limits(allocation)
         if (
             not isinstance(configured_limits, dict)
             or any(type(value) is not int for value in configured_limits.values())

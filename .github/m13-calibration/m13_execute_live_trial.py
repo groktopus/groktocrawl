@@ -7,7 +7,6 @@ import json
 import os
 import re
 import shutil
-import sys
 from pathlib import Path
 
 from m13_live_docker import RESTRICTIONS, Window, docker
@@ -73,7 +72,15 @@ def open_arm(stack, options, leaf, terminal):
                 "GROKTOCRAWL_M13_BRAVE_KEY": options["brave_key"],
                 "GROKTOCRAWL_M13_BRAVE_METER_KEY": arm.search_key,
             },
-            ("--max-calls", str(options["search_max"][leaf])),
+            (
+                "--max-calls",
+                str(options["search_max"][leaf]),
+                *(
+                    ("--decision-retry", options["decision_retry_manifest"])
+                    if options.get("decision_retry_manifest")
+                    else ()
+                ),
+            ),
         ),
     ):
         arm.broker(
@@ -369,11 +376,26 @@ def check_development_component_receipts(receipts, trial_id):
 
 
 def run_components(options, allocation, root, trial):
+    shared_receipt = None
+    if options["reuse_combined_first_pass"]:
+        shared = (
+            root / "receipts" / f"combined-{options['trial_id']}" / "component-baseline"
+        )
+        if shared.is_symlink() or not shared.is_dir():
+            raise ValueError("Retained first-pass receipt is unavailable")
+        receipts = list(shared.iterdir())
+        if len(receipts) != 1 or receipts[0].is_symlink() or not receipts[0].is_file():
+            raise ValueError("Expected one private first-pass receipt")
+        if not re.fullmatch(r"[0-9a-f]{64}\.json", receipts[0].name):
+            raise ValueError("Invalid first-pass receipt name")
+        shared_receipt = receipts[0]
     with contextlib.ExitStack() as stack:
         arm, settings = open_arm(stack, options, "components", root / "component-meter")
         mount, keeper = isolate_allocation(
             arm, options["candidate"], allocation, "launch"
         )
+        if shared_receipt is not None:
+            docker("cp", str(shared_receipt), f"{keeper}:/proof/receipts/")
         worker = arm.create_worker(
             "worker",
             options["candidate"],
@@ -463,6 +485,7 @@ def execute(launch, digest, trial_id, root, policy):
         "launch_sha": digest,
         "trial_id": trial_id,
         "total_searches": params["total_searches"],
+        "reuse_combined_first_pass": params.get("reuse_combined_first_pass", False),
         "deadline_ms": params["deadline_ms"],
     }
     try:
