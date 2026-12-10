@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from scripts import run_m13_claim_shadow
 from scripts.prepare_m13_work_order import materialize, read_launch_step
-from scripts.run_m13_deep_pair import run_pair
+from scripts.run_m13_deep_pair import RequestFields, _measure, run_pair
 
 
 @pytest.fixture
@@ -382,6 +382,51 @@ def test_deep_pair_records_missing_admission_without_a_second_dispatch(order, tm
     assert (
         json.loads((folder / "treatment.json").read_bytes())["status"]
         == "submission_unconfirmed"
+    )
+
+
+@pytest.mark.parametrize("observed", ["cancelled", "completed", "processing", None])
+def test_deep_pair_settles_admitted_timeout_for_accounting(tmp_path, observed):
+    job_id = "21ba7188-4f80-4d7a-9267-943703017d9c"
+    requests = []
+
+    def handler(request):
+        requests.append((request.method, request.url.path))
+        if request.method == "POST":
+            return httpx.Response(200, json={"success": True, "id": job_id})
+        if request.method == "DELETE":
+            if observed == "completed":
+                return httpx.Response(404, json={"detail": "already completed"})
+            if observed in ("processing", None):
+                raise httpx.ReadTimeout("ambiguous cancellation", request=request)
+            return httpx.Response(200, json={"success": True})
+        if len(requests) == 2 or observed is None:
+            raise httpx.ReadTimeout("no status response", request=request)
+        return httpx.Response(
+            200, json={"status": observed, "data": {"result": "late report"}}
+        )
+
+    with httpx.Client(
+        base_url="http://control", transport=httpx.MockTransport(handler)
+    ) as control:
+        _measure(
+            control,
+            tmp_path,
+            "control",
+            RequestFields(objective="Fixture", total_credits=7, deadline_ms=1000),
+        )
+
+    assert requests == [
+        ("POST", "/v2/agent"),
+        ("GET", f"/v2/agent/{job_id}"),
+        ("DELETE", f"/v2/agent/{job_id}"),
+        ("GET", f"/v2/agent/{job_id}"),
+    ]
+    receipt = json.loads((tmp_path / "control.json").read_bytes())
+    assert receipt["status"] == "deadline"
+    assert receipt["terminal_response"] is None
+    assert receipt.get("accounting_terminal_status") == (
+        observed if observed in ("cancelled", "completed") else None
     )
 
 
