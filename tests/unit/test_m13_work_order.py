@@ -79,6 +79,7 @@ def test_materializes_reproducible_private_prompt_only_trials(order, tmp_path):
         data = allocation_path.read_bytes()
         assert trial["allocation_sha256"] == hashlib.sha256(data).hexdigest()
         assert stat.S_IMODE(allocation_path.stat().st_mode) == 0o600
+        assert "preparation_search_limit" not in json.loads(data)
         allocation = BaselineAllocation.model_validate_json(data)
         assert allocation.research_id == trial["research_id"]
         assert [cmd["mode"] for cmd in trial["commands"]] == [
@@ -97,12 +98,30 @@ def test_materializes_reproducible_private_prompt_only_trials(order, tmp_path):
         materialize(raw, directory)
 
 
+def test_seals_component_preparation_limit_in_every_allocation(order, tmp_path):
+    order["preparation_search_limit"] = 2
+    directory = tmp_path / "run"
+    manifest = materialize(encoded(order), directory)
+    for trial in manifest["trials"]:
+        data = (directory / trial["allocation_path"]).read_bytes()
+        allocation = BaselineAllocation.model_validate_json(data)
+        assert allocation.preparation_search_limit == 2
+        assert allocation.total_searches == 4
+        assert allocation.followup.search_queries == 2
+        assert hashlib.sha256(data).hexdigest() == trial["allocation_sha256"]
+        with pytest.raises(ValidationError, match="preserve the follow-up allowance"):
+            BaselineAllocation.model_validate(
+                json.loads(data) | {"preparation_search_limit": 3}
+            )
+
+
 @pytest.mark.parametrize(
     "changes, message",
     [
         ({"purpose": "decision"}, "frozen reference digest"),
         ({"purpose": "draft"}, "calibration"),
         ({"total_searches": 1}, "follow-up allowance"),
+        ({"preparation_search_limit": 3}, "preserve the follow-up allowance"),
         ({"source_cutoff": "2026-11-01T00:00:00"}, "timezone"),
     ],
 )
