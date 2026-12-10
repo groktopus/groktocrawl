@@ -219,7 +219,7 @@ def run():
     if (
         accounting["attempted_calls"] != 2
         or (accounting["provider_cost_microusd"] or 0) > 10_000
-        or (accounting["estimated_cost_microusd"] or 0) > 10_000
+        or (accounting["known_quote_subtotal_microusd"] or 0) > 10_000
         or result.get("planner_status") != "proposed"
         or not result.get("synthetic_contradiction_recognized")
     ):

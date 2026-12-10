@@ -76,16 +76,22 @@ def summarize(ledger: Path) -> dict:
         row = json.loads(receipt.read_bytes())
         prompts = _count(row.get("input_tokens"))
         completions = _count(row.get("output_tokens"))
+        # The original verifier's zero gateway quote has no usable rate.
+        if row.get("requested_model") == "local":
+            continue
         if prompts is not None and completions is not None:
             token_estimates.append(
                 Decimal(prompts) * Decimal("0.10")
                 + Decimal(completions) * Decimal("0.50")
             )
     quote = sum(token_estimates, Decimal(0))
+    quoted_count = len(token_estimates)
     return {
         "estimated_cost_microusd": int(quote.to_integral_value(rounding=ROUND_HALF_UP))
         if intents and len(token_estimates) == len(intents)
         else None,
+        "known_quote_subtotal_microusd": int(quote.to_integral_value(rounding=ROUND_HALF_UP)) if quoted_count else None,
+        "calls_without_usable_rate_or_usage": len(intents) - quoted_count,
         "attempted_calls": len(intents),
         "reconciled_calls": reconciled,
         "provider_cost_microusd": int(
