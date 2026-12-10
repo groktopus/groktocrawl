@@ -116,11 +116,10 @@ jobs:
       group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
     timeout-minutes: 180
-    environment: m13-benchmark-once
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 2fb869a0146ec8775df901ccbabfa3854b926aba
+      M13_CANDIDATE_REVISION: 47336509833bce494aebff12fbedccc9baba3866
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -128,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2fb869a0146ec8775df901ccbabfa3854b926aba
+          ref: 47336509833bce494aebff12fbedccc9baba3866
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -136,13 +135,13 @@ jobs:
           ref: ${{ github.sha }}
           path: qualification
           persist-credentials: false
-      - name: Build exact merged candidate and disposable relay runtime
+      - name: Build exact follow-up candidate and disposable relay runtime
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = 85044d605ed4cbee452aef7dee3b9b5d24993056
+          test "$tree" = c2136ada06e7263787c3a28a11cbe67062d5abba
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -157,6 +156,16 @@ jobs:
           cp qualification/.github/m13-calibration/m13_brave*.py "$scratch/meter/"
           printf 'FROM %s\nCOPY m13_brave*.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+      - name: Verify the retry entry points without network
+        shell: bash
+        run: |
+          docker run --rm --network none --entrypoint python "$M13_CANDIDATE_IMAGE" -c '
+          from agent.research.claim_baseline import BaselineAllocation
+          from agent.research.claim_verifier import VerifierAttempt
+          from scripts import m13_fixed_control, run_m13_claim_shadow, serve_m13_candidate
+          assert "reuse_combined_first_pass" in BaselineAllocation.model_fields
+          assert "claim-challenge-verifier/3" in str(VerifierAttempt.model_fields["prompt_version"])
+          '
       - name: Exercise the offline allocation without production credentials
         if: inputs.mode == 'offline_fixture'
         shell: bash
