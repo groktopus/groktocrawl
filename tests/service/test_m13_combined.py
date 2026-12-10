@@ -77,19 +77,20 @@ def first_pass():
         "valid_verdict",
         "slow_planner",
         "challenge_window_ms",
-        "reuse_claim_plan",
+        "fixed_control_first",
     ),
     [
-        (True, True, False, 2_000, False),
-        (True, False, False, 2_000, False),
-        pytest.param(True, True, False, 2_000, True, id="retained-plan"),
-        (False, True, False, 2_000, False),
-        (False, False, False, 2_000, False),
+        (True, True, False, 2_000, None),
+        (True, False, False, 2_000, None),
+        pytest.param(True, True, False, 2_000, True, id="retained-plan-control-first"),
         pytest.param(
-            True, True, True, 3_500, False, id="observed-tail-exhausts-window"
+            True, True, False, 2_000, False, id="retained-plan-treatment-first"
         ),
+        (False, True, False, 2_000, None),
+        (False, False, False, 2_000, None),
+        pytest.param(True, True, True, 3_500, None, id="observed-tail-exhausts-window"),
         pytest.param(
-            True, True, True, 4_500, False, id="observed-tail-leaves-verifier-room"
+            True, True, True, 4_500, None, id="observed-tail-leaves-verifier-room"
         ),
     ],
 )
@@ -101,10 +102,11 @@ async def test_disposable_combined_job_checks_and_polls(
     reuse_first_pass,
     slow_planner,
     challenge_window_ms,
-    reuse_claim_plan,
+    fixed_control_first,
     allocation,
     first_pass,
 ):
+    reuse_claim_plan = fixed_control_first is not None
     allocation = allocation.model_copy(
         update={
             "reuse_combined_first_pass": reuse_first_pass,
@@ -183,7 +185,8 @@ async def test_disposable_combined_job_checks_and_polls(
         valid = valid_verdict or packet["claim"] != second_claim
         falsely_supported = packet["claim"] != second_claim
         span = next(
-            item["span_id"] for item in packet["evidence"] if MARKER in item["text"]
+            (item["span_id"] for item in packet["evidence"] if MARKER in item["text"]),
+            packet["evidence"][0]["span_id"],
         )
         return LLMCompletion(
             json.dumps(
@@ -296,7 +299,9 @@ async def test_disposable_combined_job_checks_and_polls(
                     "read_launch_step",
                     lambda *_a, **_kw: (
                         allocation.model_dump_json(),
-                        LaunchStep(mode="fixed_packet", fixed_control_first=True),
+                        LaunchStep(
+                            mode="fixed_packet", fixed_control_first=fixed_control_first
+                        ),
                     ),
                 )
                 args.launch_dir = component
@@ -316,6 +321,67 @@ async def test_disposable_combined_job_checks_and_polls(
                 assert packets.result.model_attempts_reserved == len(
                     packets.result.prepared_packets
                 )
+                fixed_control = AsyncMock(spec=LLMClient)
+                fixed_control.generate_with_provenance.return_value = LLMCompletion(
+                    synthesis, resolved_model="planner"
+                )
+                monkeypatch.setattr(
+                    run_m13_claim_shadow, "_model", lambda _role: fixed_control
+                )
+                args.prepare_fixed = False
+                for control in (fixed_control_first, not fixed_control_first):
+                    args.fixed_control = control
+                    assert await run_m13_claim_shadow._run(args) == "complete"
+                args.fixed_control = False
+                fixed_result = read_shadow_receipt(
+                    component / "receipts",
+                    scope_id=allocation.scope_id,
+                    research_id=allocation.research_id,
+                    arm="fixed_packet",
+                )
+                control_receipt = (
+                    component / "receipts" / "fixed-control-fixture" / "control.json"
+                )
+                assert json.loads(control_receipt.read_bytes())["packet_digests"] == [
+                    item.attempt.input_digest
+                    for item in fixed_result.result.assessments
+                ]
+                assert fixed_control.generate_with_provenance.await_count == 2
+                followup_order = ("ordinary_followup", "targeted_followup")
+                if not fixed_control_first:
+                    followup_order = tuple(reversed(followup_order))
+                for step, arm in enumerate(followup_order, 3):
+                    monkeypatch.setattr(
+                        run_m13_claim_shadow,
+                        "read_launch_step",
+                        lambda *_a, arm=arm, **_kw: (
+                            allocation.model_dump_json(),
+                            LaunchStep(mode=arm, reuse_plan_from="fixed_packet"),
+                        ),
+                    )
+                    args.step = step
+                    assert await run_m13_claim_shadow._run(args) == "complete"
+                    discovery = read_shadow_receipt(
+                        component / "receipts",
+                        scope_id=allocation.scope_id,
+                        research_id=allocation.research_id,
+                        arm=arm,
+                    )
+                    assert discovery.result.plan == prepared.combined_claim_plan
+                    assert discovery.result.followup is not None
+                    assert discovery.result.followup.queries_started == 1
+                monkeypatch.setattr(
+                    run_m13_claim_shadow,
+                    "read_launch_step",
+                    lambda *_a, **_kw: (
+                        allocation.model_dump_json(),
+                        LaunchStep(
+                            mode="fixed_packet", fixed_control_first=fixed_control_first
+                        ),
+                    ),
+                )
+                args.step = 2
+                args.prepare_fixed = True
                 mismatch = tmp_path / "different-plan"
                 shutil.copytree(shared, mismatch / "receipts")
                 wrong_plan = prepared.combined_claim_plan.model_copy(
@@ -337,9 +403,11 @@ async def test_disposable_combined_job_checks_and_polls(
         else:
             assert not shared.exists()
         assert ordinary_calls == [(2, 3)]
-        search.assert_awaited_once()
-        fetch.assert_awaited_once()
-        assert verifier.generate_with_provenance.await_count == 2
+        expected_acquisitions = 3 if reuse_claim_plan else 1
+        assert search.await_count == fetch.await_count == expected_acquisitions
+        assert verifier.generate_with_provenance.await_count == (
+            8 if reuse_claim_plan else 2
+        )
         assert (receipt_dir / "provider-calls.json").is_file()
         bundle = read_shadow_receipt(
             receipt_dir,

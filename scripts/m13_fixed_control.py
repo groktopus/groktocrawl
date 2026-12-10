@@ -34,7 +34,7 @@ async def run_fixed_control(
         raise ValueError(
             "fixed control requires the prepared verifier packets for this trial"
         )
-    if bundle.result.used_shared_plan or bundle.result.followup is not None:
+    if bundle.result.followup is not None:
         raise ValueError("fixed control requires the original acquisition packet")
     packets = bundle.result.prepared_packets
     if not 1 <= len(packets) <= 2:
