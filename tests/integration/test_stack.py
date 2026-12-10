@@ -768,6 +768,7 @@ NVD_DETAIL = f"https://nvd.nist.gov/vuln/detail/{CVE_KNOWN}"
 CVEORG_URL = f"https://cve.org/CVERecord?id={CVE_KNOWN}"
 
 
+@pytest.mark.external
 def test_nvd_adapter_known_cve():
     """Known CVE detail page should return structured markdown via NVD adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": NVD_DETAIL}, timeout=120)
@@ -781,6 +782,7 @@ def test_nvd_adapter_known_cve():
     assert len(md_full) > 100, f"Expected >100 chars, got {len(md_full)}"
 
 
+@pytest.mark.external
 def test_nvd_adapter_bare_cve_id():
     """Bare CVE ID (cve: prefix) should be handled by the NVD adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": f"cve:{CVE_KNOWN}"}, timeout=120)
@@ -790,6 +792,7 @@ def test_nvd_adapter_bare_cve_id():
     assert CVE_KNOWN in md, f"Expected {CVE_KNOWN} in response"
 
 
+@pytest.mark.external
 def test_cveorg_adapter_known_cve():
     """Known CVE on cve.org should return structured markdown via CVE Program adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": CVEORG_URL}, timeout=120)
