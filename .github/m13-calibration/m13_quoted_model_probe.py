@@ -9,99 +9,109 @@ from tempfile import TemporaryDirectory
 from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_rehearse_live_routes import READY, summarize
 
-PROBE = """
+PROBE = r"""
 import asyncio
-import hashlib
+from collections import Counter
 import json
 import sys
-import time
 
-from agent.experimental.answer_units import SourcePassage
 from agent.experimental.knowledge import text_digest
-from agent.experimental.knowledge_context import ContentReference
+from agent.experimental.source_scope import SourceScope
 from agent.llm import LLMClient
-from agent.research.claim_challenge import (
-    CapturedEvidence, ChallengeBudget, ChallengePacket, ClaimProposal, EvidenceObligation,
-)
-from agent.research.claim_planner import propose_challenges
-from agent.research.claim_verifier import VerifierRoute, verify_challenge
+from agent.research.claim_challenge import ChallengeBudget
+from agent.research.claim_retrieval import FollowupCapture
+from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
+from agent.research.claim_verifier import VerifierRoute
+from agent.searxng_client import SearchHealth
 
-FIXTURE = (
-    "Aurora library release notice, version 2.1, current deployment scope. "
-    "This release is available to approved preview tenants. The current release is "
-    "not generally available. General availability has not been scheduled."
-)
-
-def packet(budget):
-    digest = text_digest(FIXTURE)
-    return ChallengePacket(
-        scope_id="smoke-test", research_id="public-fixture", claim_id="availability",
-        claim_revision=1, policy_version="model-contract-smoke-1", budget=budget,
-        proposal=ClaimProposal(
-            claim="Aurora library 2.1 is generally available.",
-            relevance="Availability determines who can install it.",
-            alternatives=("Preview tenants only.",),
-            disconfirming_or_narrowing_evidence="A published notice restricting eligibility.",
-            obligation=EvidenceObligation(
-                authority="The publisher release notice", temporal_scope="Current 2.1 release",
-                applicability="Deployment eligibility", independence="Use the primary source.",
-            ),
-        ),
-        evidence=(CapturedEvidence(
-            content_ref=ContentReference(
-                scope_id="smoke-test", research_id="public-fixture", snapshot_id="current-release",
-            ),
-            source_id="synthetic-release-notice", content_digest=digest,
-            normalization_version="markdown-1", origin_id="synthetic-publisher",
-            acquisition_ids=("synthetic-input",),
-            passages=(SourcePassage(
-                passage_id=CapturedEvidence.passage_id("current-release", digest, 0, len(FIXTURE)),
-                snapshot_id="current-release", start=0, end=len(FIXTURE),
-                quote=FIXTURE, quote_digest=digest,
-            ),),
-        ),),
+MARKDOWN = (
+    "# Aurora library deployment record\n\n"
+    "Two provisional procurement assumptions are under review. The storefront "
+    "announcement suggested that Aurora 2.1 is generally available to all tenants "
+    "and supports encrypted archive import in every region. Rollout eligibility "
+    "and archive compatibility are separate approval decisions.\n\n"
+    + "\n\n".join(
+        f"## Regional deployment note {index}\n"
+        f"Office {index} uses a common inventory template for release eligibility "
+        "and archive import. During onboarding, operators update client certificates, "
+        "record the active software version, retain the original archive in read-only "
+        "storage, test recovery in staging, and verify access restrictions. "
+        "The overview has no authority to decide which release or region gets access."
+        for index in range(1, 22)
     )
+)
+NOTICE_URL = "https://synthetic.example.test/aurora/release-notice"
+NOTICE = (
+    "# Binding Aurora 2.1 release notes\n\n"
+    "The Aurora 2.1 release is available to approved preview tenants only. "
+    "The current release is not generally available.\n\n"
+    "Encrypted archive import in Aurora 2.1 is available in the West region only. "
+    "Customers outside the West region cannot import encrypted archives. "
+    "The two restrictions apply independently."
+)
+QUESTION = (
+    "Should the deployment team approve the two separate assumptions that "
+    "Aurora library release 2.1 is generally available and that encrypted archive "
+    "import works in every region? Treat deployment eligibility and regional "
+    "archive import as separate consequential claims."
+)
+
 
 async def examine(params):
-    budget = ChallengeBudget(search_queries=0, fetch_attempts=0, scrape_credits=0,
-                             model_attempts=1, elapsed_ms=25000)
     planner = LLMClient(params["base"], params["token"], params["planner"])
     verifier = LLMClient(params["base"], params["token"], params["verifier"])
-    started = time.monotonic()
+    observed = Counter()
+
+    async def search(query, limit):
+        observed["fixture_queries"] += 1
+        return [{"url": NOTICE_URL}], SearchHealth()
+
+    async def fetch(url):
+        if url != NOTICE_URL:
+            raise RuntimeError("Fixture rejected an unallocated URL")
+        observed["fixture_fetches"] += 1
+        return {"success": True, "data": {"markdown": NOTICE}}
+
+    job = ShadowJob(
+        objective=QUESTION, scope_id="long-fixture", research_id="public-calibration",
+        policy_version="m13-longer-fixture-1", source_scope=SourceScope(),
+        baseline_captures=(FollowupCapture(
+            "https://synthetic.example.test/aurora/deployment-overview", MARKDOWN,
+            "fixture-overview", text_digest(MARKDOWN), search_ids=["synthetic-first-pass"],
+        ),),
+        budget=ChallengeBudget(
+            search_queries=2, fetch_attempts=2, scrape_credits=2,
+            model_attempts=3, elapsed_ms=35000,
+        ),
+        arm="targeted_followup",
+    )
     try:
-        plan = await propose_challenges(
-            planner, query="Which tenants can install Aurora library 2.1?",
-            first_pass_evidence=FIXTURE, budget=budget,
-        )
-        planned_ms = round((time.monotonic() - started) * 1000)
-        if plan.status != "proposed":
-            return {
-                "planner_status": plan.status, "planner_validation_stage": plan.invalid_output_stage,
-                "planner_elapsed_ms": planned_ms, "verifier_status": "not_dispatched",
-                "synthetic_contradiction_recognized": False,
-            }
-        assessment = await verify_challenge(
-            verifier, packet(budget),
-            route=VerifierRoute(name="authorized-smoke-route", expected_model=params["resolved_verifier"]),
-            generator_models=frozenset({plan.resolved_model}) if plan.resolved_model else frozenset(),
+        result = await run_shadow_challenge(
+            job, ShadowAdapters(
+                planner, verifier,
+                VerifierRoute(name="original-independent-fixture", expected_model=params["resolved_verifier"]),
+                search, fetch,
+            ),
+            parallel_verification=True,
         )
     finally:
         await planner.close()
         await verifier.close()
     return {
-        "planner_status": plan.status, "planner_validation_stage": plan.invalid_output_stage,
-        "planner_elapsed_ms": planned_ms,
-        "verifier_status": assessment.status,
-        "returned_distinct_model": bool(plan.resolved_model and assessment.resolved_model)
-            and plan.resolved_model != assessment.resolved_model,
-        "verifier_returned_requested_alias": assessment.resolved_model == params["verifier"],
-        "returned_verifier_identity_sha256": hashlib.sha256(assessment.resolved_model.encode()).hexdigest()
-            if assessment.resolved_model else None,
-        "verifier_validation_stage": assessment.invalid_output_stage,
-        "verifier_elapsed_ms": assessment.elapsed_ms,
-        "synthetic_contradiction_recognized": assessment.assessment is not None
-            and assessment.assessment.verdict == "contradicted",
+        "planner_status": result.plan.status if result.plan else None,
+        "planner_validation_stage": result.plan.invalid_output_stage if result.plan else None,
+        "planner_input_tokens": result.plan.input_tokens if result.plan else None,
+        "challenge_status": result.outcome,
+        "challenge_elapsed_ms": result.elapsed_ms,
+        "model_attempts_reserved": result.model_attempts_reserved,
+        "fixture_queries": observed["fixture_queries"],
+        "fixture_fetches": observed["fixture_fetches"],
+        "verifier_statuses": [item.attempt.status for item in result.assessments],
+        "verifier_validation_stages": [item.attempt.invalid_output_stage for item in result.assessments],
+        "verifier_elapsed_ms": [item.attempt.elapsed_ms for item in result.assessments],
+        "finding_dispositions": [item.finding.disposition for item in result.assessments],
     }
+
 
 print(json.dumps(asyncio.run(examine(json.load(sys.stdin)))))
 """
@@ -144,7 +154,7 @@ def run():
                 "--model",
                 verifier,
                 "--max-calls",
-                "2",
+                "3",
             ),
             volume,
         )
@@ -199,7 +209,7 @@ def run():
         finally:
             docker("stop", "--time", "12", name)
             accounting = summarize(image, module, volume)
-    if accounting["attempted_calls"] > 2:
+    if accounting["attempted_calls"] > 3:
         raise ValueError("Model smoke exceeded its bound")
     result.update(
         {
@@ -217,11 +227,16 @@ def run():
             "The smoke process did not return a report; inspect the sealed meter summary"
         )
     if (
-        accounting["attempted_calls"] != 2
+        accounting["attempted_calls"] != 3
         or (accounting["provider_cost_microusd"] or 0) > 10_000
         or (accounting["known_quote_subtotal_microusd"] or 0) > 10_000
         or result.get("planner_status") != "proposed"
-        or not result.get("synthetic_contradiction_recognized")
+        or result.get("challenge_status") != "complete"
+        or result.get("verifier_statuses") != ["assessed", "assessed"]
+        or not result.get("planner_input_tokens")
+        or result["planner_input_tokens"] < 2000
+        or result.get("fixture_queries", 0) > 2
+        or result.get("fixture_fetches", 0) > 2
     ):
         raise RuntimeError("The bounded priced calibration did not qualify")
 

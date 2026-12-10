@@ -19,7 +19,7 @@ from fastapi.responses import JSONResponse, Response
 
 from scripts.run_m13_deep_pair import write_receipt
 
-_MAX_REQUEST_BYTES = 8_192
+_MAX_REQUEST_BYTES = 24_576
 _MAX_OUTPUT_TOKENS = 4_096
 _RECEIPT_LIMIT_USD = Decimal("0.005")
 _MAX_RESPONSE_BYTES = 16 * 1024 * 1024
@@ -90,7 +90,11 @@ def summarize(ledger: Path) -> dict:
         "estimated_cost_microusd": int(quote.to_integral_value(rounding=ROUND_HALF_UP))
         if intents and len(token_estimates) == len(intents)
         else None,
-        "known_quote_subtotal_microusd": int(quote.to_integral_value(rounding=ROUND_HALF_UP)) if quoted_count else None,
+        "known_quote_subtotal_microusd": int(
+            quote.to_integral_value(rounding=ROUND_HALF_UP)
+        )
+        if quoted_count
+        else None,
         "calls_without_usable_rate_or_usage": len(intents) - quoted_count,
         "attempted_calls": len(intents),
         "reconciled_calls": reconciled,
@@ -114,9 +118,9 @@ def create_meter(
         raise ValueError(
             "meter needs authentication, admitted models and a call ceiling"
         )
-    if max_calls != 2 or len(models) != 2:
+    if max_calls != 3 or len(models) != 2 or "local" not in models:
         raise ValueError(
-            "Priced calibration requires exactly two admitted routes and two attempts"
+            "Priced calibration requires exactly two admitted routes and three attempts"
         )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -162,17 +166,34 @@ def create_meter(
             return JSONResponse(
                 {"error": "Priced calibration envelope exceeded"}, status_code=422
             )
-        previous = list(ledger.glob("*.intent.json"))
-        if previous:
-            intent = json.loads(previous[0].read_bytes())
-            receipt = previous[0].with_name(
-                previous[0].name.removesuffix(".intent.json") + ".json"
-            )
-            if not receipt.is_file() or intent["model"] == model:
+        previous = {
+            path: json.loads(path.read_bytes())["model"]
+            for path in ledger.glob("*.intent.json")
+        }
+        (earlier_planner,) = [
+            path for path, route in previous.items() if route != "local"
+        ] or [None]
+        if model == "local":
+            if earlier_planner is None or list(previous.values()).count("local") >= 2:
                 return JSONResponse(
-                    {"error": "Unsettled or duplicate model attempt"}, status_code=429
+                    {"error": "Verifier call outside fixture allowance"},
+                    status_code=429,
                 )
-            prior = json.loads(receipt.read_bytes())
+            path = earlier_planner.with_name(
+                earlier_planner.name.removesuffix(".intent.json") + ".json"
+            )
+            if not path.is_file():
+                return JSONResponse(
+                    {"error": "Planner has no terminal receipt"}, status_code=429
+                )
+        elif previous:
+            return JSONResponse({"error": "Duplicate planner attempt"}, status_code=429)
+
+        for intent in previous:
+            path = intent.with_name(intent.name.removesuffix(".intent.json") + ".json")
+            if not path.is_file():
+                continue
+            prior = json.loads(path.read_bytes())
             amount = _cost(prior.get("provider_reported_cost_usd"))
             if amount is not None and amount > _RECEIPT_LIMIT_USD:
                 return JSONResponse(
