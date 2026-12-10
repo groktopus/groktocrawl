@@ -138,7 +138,7 @@ def campaign_ledger(
 ):
     # The named budget ledger is provisioned once on the approved runner.
     # A paid job refuses a missing volume instead of creating a fresh balance.
-    if os.environ.get("RUNNER_NAME") != "saru-groktopus-1":
+    if os.environ.get("RUNNER_NAME") not in {"saru-groktopus-1", "saru-groktopus-2"}:
         raise ValueError("This runner does not own milestone budget custody")
     docker("volume", "inspect", BRAVE_BUDGET_VOLUME)
     operation = """

@@ -111,7 +111,7 @@ jobs:
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
       github.run_attempt == 1 && inputs.mode == 'offline_fixture'
-    runs-on: [self-hosted, groktopus, docker]
+    runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
@@ -410,7 +410,7 @@ jobs:
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
       github.run_attempt == 1 && inputs.mode == 'budgeted_decision'
-    runs-on: [self-hosted, groktopus, docker]
+    runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
@@ -428,7 +428,7 @@ jobs:
     steps:
       - name: Require the existing campaign runner
         shell: bash
-        run: test "$RUNNER_NAME" = saru-groktopus-1
+        run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: 2fb869a0146ec8775df901ccbabfa3854b926aba
