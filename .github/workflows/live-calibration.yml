@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, planner_record_replay]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_requalification]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -120,7 +120,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 9122ced3803c782179384697e41e7cab27823581
+      M13_CANDIDATE_REVISION: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -128,7 +128,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9122ced3803c782179384697e41e7cab27823581
+          ref: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -142,7 +142,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = f27e583e4a0ae708c20d9dae0418fd94aa4eeb1f
+          test "$tree" = d04fbd41c5f315cb98cc59c2e59a48f939a6982e
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -190,13 +190,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 9122ced3803c782179384697e41e7cab27823581
+      M13_CANDIDATE_REVISION: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
       M13_CANDIDATE_IMAGE: m13-contract-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9122ced3803c782179384697e41e7cab27823581
+          ref: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -210,7 +210,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = f27e583e4a0ae708c20d9dae0418fd94aa4eeb1f
+          test "$tree" = d04fbd41c5f315cb98cc59c2e59a48f939a6982e
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -257,12 +257,12 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 9122ced3803c782179384697e41e7cab27823581
+      M13_CANDIDATE_REVISION: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9122ced3803c782179384697e41e7cab27823581
+          ref: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -274,7 +274,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
-          test "$(git rev-parse 'HEAD^{tree}')" = f27e583e4a0ae708c20d9dae0418fd94aa4eeb1f
+          test "$(git rev-parse 'HEAD^{tree}')" = d04fbd41c5f315cb98cc59c2e59a48f939a6982e
           volume="m13-cap-fixture-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           if docker volume inspect "$volume" >/dev/null 2>&1; then
             echo "Fixture volume already exists" >&2
@@ -348,7 +348,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9122ced3803c782179384697e41e7cab27823581
+          ref: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -359,8 +359,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          revision=9122ced3803c782179384697e41e7cab27823581
-          tree=f27e583e4a0ae708c20d9dae0418fd94aa4eeb1f
+          revision=9585f33d4909b42e43cd5c9c52cb0342b0d167a9
+          tree=d04fbd41c5f315cb98cc59c2e59a48f939a6982e
           test "$(git rev-parse HEAD)" = "$revision"
           test "$(git rev-parse 'HEAD^{tree}')" = "$tree"
           scratch=$(mktemp -d)
@@ -404,28 +404,34 @@ jobs:
         shell: bash
         run: docker image rm "$M13_FROZEN_IMAGE" >/dev/null 2>&1 || true
 
-  planner-record-replay:
+  capped-requalification:
     if: >-
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'planner_record_replay'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_requalification'
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
-      group: groktocrawl-model-replay-${{ github.repository }}
+      group: groktocrawl-integration-${{ github.repository }}
       cancel-in-progress: false
-    timeout-minutes: 12
+    timeout-minutes: 35
     environment: m13-benchmark-once
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: cf3c8c2d4fe391d8aae576e82bf05f3ef3207f1e
-      M13_CANDIDATE_IMAGE: m13-replay-candidate:${{ github.run_id }}
+      M13_ADMITTED_PHASE: requalification
+      M13_CANDIDATE_REVISION: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
+      M13_CANDIDATE_TREE: d04fbd41c5f315cb98cc59c2e59a48f939a6982e
+      M13_CANDIDATE_IMAGE: m13-capped-requalification:${{ github.run_id }}
+      M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
+      - name: Require the existing campaign runner
+        shell: bash
+        run: test "$RUNNER_NAME" = saru-groktopus-1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: cf3c8c2d4fe391d8aae576e82bf05f3ef3207f1e
+          ref: 9585f33d4909b42e43cd5c9c52cb0342b0d167a9
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -433,39 +439,97 @@ jobs:
           ref: ${{ github.sha }}
           path: qualification
           persist-credentials: false
-      - name: Build the exact diagnostics image
+      - name: Build exact source and metered transport
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
-          tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = d04fbd41c5f315cb98cc59c2e59a48f939a6982e
+          test "$(git rev-parse 'HEAD^{tree}')" = "$M13_CANDIDATE_TREE"
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/candidate" "$scratch/meter"
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
-            tar -xf - -C "$scratch"
+            tar -xf - -C "$scratch/candidate"
           docker build --pull --tag "$M13_CANDIDATE_IMAGE" \
             --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
-            --build-arg "M13_SOURCE_TREE=$tree" \
-            --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Replay one planner call using retained first-pass evidence
+            --build-arg "M13_SOURCE_TREE=$M13_CANDIDATE_TREE" \
+            --file "$scratch/candidate/deploy/m13-benchmark/Dockerfile" "$scratch/candidate"
+          source="$PWD/qualification/.github/m13-calibration"
+          cp "$source/m13_brave_meter.py" "$source/m13_brave_budget.py" "$scratch/meter/"
+          printf 'FROM %s\nCOPY m13_brave*.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
+          docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
+      - name: Verify the retained failed calibration ledger without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume=groktocrawl-m13-brave-budget
+          test "$(docker volume inspect --format '{{index .Labels "org.groktopus.m13.brave-budget"}}' "$volume")" = true
+          docker run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=volume,source=$volume,target=/milestone-budget" \
+            --entrypoint python "$M13_METER_IMAGE" -c '
+          from pathlib import Path
+          from scripts.m13_brave_budget import BraveBudget
+          status = BraveBudget(Path("/milestone-budget/brave.sqlite3")).status()
+          assert status == {
+              "request_limit": 332, "retained_reservations": 9, "attempted_requests": 9,
+              "phase_allocations": {"calibration": {"ceiling": 14, "qualified": False}},
+          }
+          '
+      - name: Execute one sealed corrective development pair
+        shell: bash
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
-          M13_REPLAY_SAMPLE: ${{ secrets.M13_REPLAY_SAMPLE }}
-          M13_REPLAY_SHA256: ${{ inputs.launch_digest }}
-        run: python3 qualification/.github/m13-calibration/m13_planner_record_probe.py
-      - name: Retain aggregate model contract evidence
+          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
+          M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
+          M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
+          M13_TRIAL_CAPSULE: ${{ secrets.M13_TRIAL_CAPSULE }}
+          M13_POLICY_JSON: ${{ secrets.M13_EXECUTION_POLICY }}
+          M13_RECEIPT_CERT: ${{ secrets.M13_RECEIPT_CERT }}
+          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
+          M13_POLICY_SHA: ${{ inputs.policy_digest }}
+        run: |
+          set -euo pipefail
+          umask 077
+          inputs=$(mktemp -d "$RUNNER_TEMP/m13-inputs.XXXXXX")
+          trap 'rm -rf -- "$inputs"' EXIT
+          printf '%s' "$M13_POLICY_JSON" > "$inputs/policy.json"
+          printf '%s\n' "$M13_RECEIPT_CERT" > "$inputs/operator.crt"
+          mkdir -m 755 "$inputs/slopsearx"
+          docker run --rm --network none --entrypoint python \
+            ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30 \
+            -c 'import json; from slopsearx.config import load_config; print(json.dumps({
+              "engines": {key: {"enabled": key == "brave"} for key in load_config().engines},
+              "default_engines": ["brave"], "enable_suggestions": False, "routing": {"enabled": False}}))' \
+            > "$inputs/slopsearx/config.yaml"
+          export M13_SEARCH_CONFIG="$inputs/slopsearx/config.yaml"
+          unset M13_POLICY_JSON M13_RECEIPT_CERT
+          python3 qualification/.github/m13-calibration/m13_execute_work_order.py \
+            --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" \
+            --policy "$inputs/policy.json" --policy-sha256 "$M13_POLICY_SHA" \
+            --launch-sha256 "$M13_LAUNCH_SHA" --certificate "$inputs/operator.crt" \
+            --encrypted-output "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+      - name: Retain encrypted private development receipts
+        id: encrypted-development-receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: m13-planner-record-replay
-          path: m13-planner-record-replay.json
+          name: m13-encrypted-requalification-receipts
+          path: ${{ runner.temp }}/m13-private-${{ github.run_id }}.cms
           retention-days: 7
-          if-no-files-found: error
-      - name: Remove the task-owned diagnostics image
+          if-no-files-found: ignore
+      - name: Remove task-owned staging copies
         if: always()
-        run: docker image rm "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+        shell: bash
+        run: |
+          docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+          if docker volume inspect groktocrawl-m13-brave-budget >/dev/null 2>&1; then
+            printf '%s\n' 'The shared Brave ledger was retained.'
+          fi
+      - name: Remove the uploaded encrypted staging copy
+        if: always() && steps.encrypted-development-receipts.outputs.artifact-id != ''
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"

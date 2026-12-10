@@ -8,12 +8,14 @@ import re
 import shutil
 import subprocess
 import tarfile
+from collections import Counter
 from pathlib import Path
+
+from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
+from m13_trial_capsule import unpack_capsule, verified_entries
 
 from m13_capped_search_policy import validate_search_plan
 from m13_execute_live_trial import IsolationFailure, execute
-from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
-from m13_trial_capsule import unpack_capsule, verified_entries
 
 
 def digest(body):
@@ -69,22 +71,65 @@ def seal_receipts(root, certificate, output):
         encrypted.unlink(missing_ok=True)
 
 
-def known_ungradable_pair(receipts, case):
+def ungradable_comparisons(receipts, case):
+    def optional(path):
+        try:
+            payload = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    def has_report(arm):
+        terminal = arm.get("terminal_response") or {}
+        report = (terminal.get("data") or {}).get("result")
+        return (
+            arm.get("status") == "completed"
+            and isinstance(report, str)
+            and bool(report.strip())
+        )
+
+    ungradable = set()
     directory = receipts / f"deep-{case}"
-    try:
-        verified = json.loads((directory / "verified.json").read_bytes())
-        pair = [
-            json.loads((directory / f"{arm}.json").read_bytes())
-            for arm in ("control", "treatment")
-        ]
-    except (OSError, ValueError):
-        return False
-    return verified == {"endpoint_revisions_verified": True} and any(
-        row.get("status") in {"failed", "deadline", "cancelled"} for row in pair
+    verified = optional(directory / "verified.json")
+    pair = (optional(directory / f"{role}.json") for role in ("control", "treatment"))
+    if verified != {"endpoint_revisions_verified": True} or not all(
+        map(has_report, pair)
+    ):
+        ungradable.add("combined_job")
+
+    assessed = set()
+    for file in receipts.glob("*.json"):
+        bundle = optional(file)
+        if bundle.get("schema_version") != "claim-shadow-bundle/1":
+            continue
+        result = bundle["result"]
+        attempts = result.get("assessments") or []
+        if (
+            result.get("outcome") == "complete"
+            and attempts
+            and all(attempt["attempt"]["status"] == "assessed" for attempt in attempts)
+        ):
+            assessed.add(result["arm"])
+
+    fixed = optional(receipts / f"fixed-control-{case}" / "control.json")
+    fixed_text = any(
+        isinstance(item.get("report"), str) and item["report"].strip()
+        for item in fixed.get("assessments", [])
     )
+    if (
+        "fixed_packet" not in assessed
+        or fixed.get("outcome") != "complete"
+        or not fixed_text
+    ):
+        ungradable.add("fixed_packet")
+    if not {"ordinary_followup", "targeted_followup"}.issubset(assessed):
+        ungradable.add("matched_discovery")
+    return ungradable
 
 
-def campaign_ledger(action, *, launch_sha=None, phase=None, projected=None):
+def campaign_ledger(
+    action, *, launch_sha=None, phase=None, projected=None, original_calibration=None
+):
     # The named budget ledger is provisioned once on the approved runner.
     # A paid job refuses a missing volume instead of creating a fresh balance.
     if os.environ.get("RUNNER_NAME") != "saru-groktopus-1":
@@ -98,9 +143,19 @@ from scripts.m13_brave_budget import BraveBudget
 config = json.load(sys.stdin)
 budget = BraveBudget(Path(config["path"]))
 if config["action"] == "admit":
-    budget.admit_launch(config["phase"], config["digest"], config["projected"])
+    if config["phase"] == "requalification":
+        original = config["original"]
+        budget.admit_requalification(
+            config["digest"], original["launch_sha256"], original["settled_attempts"],
+            config["projected"],
+        )
+    else:
+        budget.admit_launch(config["phase"], config["digest"], config["projected"])
 elif config["action"] == "qualify":
-    budget.mark_calibration_qualified(config["digest"])
+    if config["phase"] == "requalification":
+        budget.mark_requalification_qualified(config["digest"])
+    else:
+        budget.mark_calibration_qualified(config["digest"])
 elif config["action"] != "status":
     raise ValueError("Unknown budget action")
 print(json.dumps(budget.status(), sort_keys=True))
@@ -129,6 +184,7 @@ print(json.dumps(budget.status(), sort_keys=True))
                     "digest": launch_sha,
                     "phase": phase,
                     "projected": projected,
+                    "original": original_calibration,
                 }
             ).encode(),
         )
@@ -181,16 +237,34 @@ def execute_batch(root, launch, launch_sha, policy):
     policy["baseline_revision"] = manifest["baseline_revision"]
     policy["search_config"] = Path(os.environ["M13_SEARCH_CONFIG"])
     budget = campaign_ledger("status")
-    prior = sum(row["ceiling"] for row in budget["phase_allocations"].values())
+    phase = manifest["purpose"]
+    original = policy.get("requalify_after")
+    prior = sum(
+        row.get("settled_attempts", row["ceiling"])
+        for row in budget["phase_allocations"].values()
+    )
+    if os.environ.get("M13_ADMITTED_PHASE") == "requalification":
+        if phase != "calibration" or len(entries) != 1 or original is None:
+            raise ValueError(
+                "Requalification requires one retired development allocation"
+            )
+        phase = "requalification"
+        prior = original["settled_attempts"]
+    elif original is not None:
+        raise ValueError("Recovery metadata belongs to the requalification phase")
     projected = validate_search_plan(launch, launch_sha, policy["search_max"], prior)
     campaign_ledger(
-        "admit", launch_sha=launch_sha, phase=manifest["purpose"], projected=projected
+        "admit",
+        launch_sha=launch_sha,
+        phase=phase,
+        projected=projected,
+        original_calibration=original,
     )
     statuses = {}
     # Stop only when the existing 90 percent gate is unreachable even if
     # every remaining allocation yields a gradable pair.
     required_pairs = (9 * len(entries) + 9) // 10
-    known_failures = 0
+    known_failures: Counter[str] = Counter()
     for row in manifest["trials"]:
         case = f"{row['case_id']}-{row['repetition']:02d}"
         journal = observed / f"{case}.intent.json"
@@ -211,13 +285,18 @@ def execute_batch(root, launch, launch_sha, policy):
             file.flush()
             os.fsync(file.fileno())
         if manifest["purpose"] == "decision":
-            known_failures += known_ungradable_pair(trials / case / "receipts", case)
-            if len(entries) - known_failures < required_pairs:
-                return statuses, "combined_reliability_unreachable"
+            known_failures.update(
+                ungradable_comparisons(trials / case / "receipts", case)
+            )
+            if any(
+                len(entries) - count < required_pairs
+                for count in known_failures.values()
+            ):
+                return statuses, "pair_reliability_unreachable"
     if manifest["purpose"] == "calibration":
         if not calibration_pairs_completed(root, manifest, statuses):
             return statuses, "calibration_incomplete"
-        campaign_ledger("qualify", launch_sha=launch_sha)
+        campaign_ledger("qualify", launch_sha=launch_sha, phase=phase)
     return statuses, None
 
 
@@ -244,7 +323,11 @@ def main():
         unpack_capsule(capsule.encode(), launch, args.launch_sha256)
         del capsule
         manifest = json.loads((launch / "launch.json").read_bytes())
-        if manifest["purpose"] != os.environ.get("M13_ADMITTED_PHASE"):
+        workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
+        purpose = (
+            "calibration" if workflow_phase == "requalification" else workflow_phase
+        )
+        if manifest["purpose"] != purpose:
             raise ValueError("The launch phase does not match the workflow")
         if manifest["candidate_revision"] != os.environ.get("M13_CANDIDATE_REVISION"):
             raise ValueError("The launch candidate does not match the pinned workflow")

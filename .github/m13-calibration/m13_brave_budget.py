@@ -67,6 +67,64 @@ class BraveBudget:
         connection.execute("PRAGMA synchronous = FULL")
         return connection
 
+    @staticmethod
+    def recovery(connection):
+        table = connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'calibration_recovery'"
+        ).fetchone()
+        if table is None:
+            return None
+        return connection.execute(
+            "SELECT manifest_sha256, settled_original_attempts, request_allowance, qualified "
+            "FROM calibration_recovery WHERE singleton = 1"
+        ).fetchone()
+
+    def admit_requalification(self, digest, original, settled_attempts, projected):
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", digest)
+            or not re.fullmatch(r"[a-f0-9]{64}", original)
+            or digest == original
+            or type(settled_attempts) is not int
+            or settled_attempts <= 0
+            or type(projected) is not int
+            or projected != 7
+            or settled_attempts + projected + 315 > REQUEST_LIMIT
+        ):
+            raise ValueError(
+                "Requalification would displace the full held-out allocation"
+            )
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT phase, manifest_sha256, request_allowance, qualified FROM milestone_launches"
+            ).fetchall()
+            retained, attempted = connection.execute(
+                "SELECT COALESCE(SUM(1 - nonbillable), 0), COUNT(*) FROM dispatches"
+            ).fetchone()
+            if (
+                prior != [("calibration", original, 14, 0)]
+                or self.recovery(connection) is not None
+                or retained != settled_attempts
+                or attempted != settled_attempts
+            ):
+                raise ValueError(
+                    "Requalification must follow the exact settled failed calibration"
+                )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS calibration_recovery ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "manifest_sha256 TEXT NOT NULL UNIQUE, "
+                "settled_original_attempts INTEGER NOT NULL CHECK(settled_original_attempts > 0), "
+                "request_allowance INTEGER NOT NULL CHECK(request_allowance = 7), "
+                "qualified INTEGER NOT NULL DEFAULT 0 CHECK(qualified IN (0, 1)))"
+            )
+            connection.execute(
+                "INSERT INTO calibration_recovery "
+                "(singleton, manifest_sha256, settled_original_attempts, request_allowance) "
+                "VALUES (1, ?, ?, ?)",
+                (digest, settled_attempts, projected),
+            )
+
     def admit_launch(self, phase, digest, projected):
         phase_max = {"calibration": 14, "decision": 315}
         if (
@@ -85,11 +143,17 @@ class BraveBudget:
             ).fetchall()
             if any(row[0] == phase for row in reservations):
                 raise ValueError("This phase already has an admitted launch")
-            if phase == "decision" and not any(
-                row[0] == "calibration" and row[2] for row in reservations
-            ):
+            recovery = self.recovery(connection)
+            qualified = any(row[0] == "calibration" and row[2] for row in reservations)
+            reserved = sum(row[1] for row in reservations)
+            if recovery is not None:
+                recovery_digest, settled, allowance, qualified = recovery
+                if recovery_digest == digest:
+                    raise ValueError("The decision requires a distinct launch")
+                reserved = settled + allowance
+            if phase == "decision" and not qualified:
                 raise ValueError("Development qualification has not passed")
-            if sum(row[1] for row in reservations) + projected > REQUEST_LIMIT:
+            if reserved + projected > REQUEST_LIMIT:
                 raise ValueError("Milestone allowance exhausted")
             connection.execute(
                 "INSERT INTO milestone_launches (phase, manifest_sha256, request_allowance) "
@@ -107,6 +171,16 @@ class BraveBudget:
             if changed != 1:
                 raise ValueError("No matching pending calibration")
 
+    def mark_requalification_qualified(self, digest):
+        with closing(self.connect()) as connection, connection:
+            changed = connection.execute(
+                "UPDATE calibration_recovery SET qualified = 1 "
+                "WHERE singleton = 1 AND manifest_sha256 = ? AND qualified = 0",
+                (digest,),
+            ).rowcount
+            if changed != 1:
+                raise ValueError("No matching pending requalification")
+
     def status(self):
         with closing(self.connect()) as connection:
             retained, attempted = connection.execute(
@@ -115,14 +189,20 @@ class BraveBudget:
             launches = connection.execute(
                 "SELECT phase, request_allowance, qualified FROM milestone_launches ORDER BY phase"
             ).fetchall()
+            recovery = self.recovery(connection)
+        phases = {
+            phase: {"ceiling": ceiling, "qualified": bool(ready)}
+            for phase, ceiling, ready in launches
+        }
+        if recovery is not None:
+            _, settled, allowance, ready = recovery
+            phases["calibration"]["settled_attempts"] = settled
+            phases["requalification"] = {"ceiling": allowance, "qualified": bool(ready)}
         return {
             "request_limit": REQUEST_LIMIT,
             "retained_reservations": retained,
             "attempted_requests": attempted,
-            "phase_allocations": {
-                phase: {"ceiling": ceiling, "qualified": bool(ready)}
-                for phase, ceiling, ready in launches
-            },
+            "phase_allocations": phases,
         }
 
     def reserve(self, identity):
@@ -133,6 +213,18 @@ class BraveBudget:
             ).fetchone()[0]
             if used >= REQUEST_LIMIT:
                 return False
+            recovery = self.recovery(connection)
+            if recovery is not None:
+                _, settled, allowance, _ = recovery
+                decision = connection.execute(
+                    "SELECT request_allowance FROM milestone_launches WHERE phase = 'decision'"
+                ).fetchone()
+                admitted = settled + allowance + (decision[0] if decision else 0)
+                attempted = connection.execute(
+                    "SELECT count(*) FROM dispatches"
+                ).fetchone()[0]
+                if attempted >= admitted:
+                    return False
             connection.execute(
                 "INSERT INTO dispatches (request_id) VALUES (?)", (identity,)
             )
