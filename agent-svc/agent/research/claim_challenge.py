@@ -13,6 +13,8 @@ from ..experimental.canonical import admit_canonical_json
 from ..experimental.knowledge import Digest, Identity, Text, text_digest
 from ..experimental.knowledge_context import ContentReference, Count, StrictRecord
 
+MAX_CHALLENGE_CLAIMS = 2
+
 
 class EvidenceObligation(StrictRecord):
     authority: Text
