@@ -11,6 +11,7 @@ from m13_rehearse_live_routes import READY, summarize
 
 PROBE = """
 import asyncio
+import hashlib
 import json
 import sys
 import time
@@ -91,6 +92,11 @@ async def examine(params):
         "planner_status": plan.status, "planner_validation_stage": plan.invalid_output_stage,
         "planner_elapsed_ms": planned_ms,
         "verifier_status": assessment.status,
+        "returned_distinct_model": bool(plan.resolved_model and assessment.resolved_model)
+            and plan.resolved_model != assessment.resolved_model,
+        "verifier_returned_requested_alias": assessment.resolved_model == params["verifier"],
+        "returned_verifier_identity_sha256": hashlib.sha256(assessment.resolved_model.encode()).hexdigest()
+            if assessment.resolved_model else None,
         "verifier_validation_stage": assessment.invalid_output_stage,
         "verifier_elapsed_ms": assessment.elapsed_ms,
         "synthetic_contradiction_recognized": assessment.assessment is not None
