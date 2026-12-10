@@ -113,7 +113,7 @@ jobs:
       github.run_attempt == 1 && inputs.mode == 'offline_fixture'
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
-      group: groktocrawl-integration-${{ github.repository }}
+      group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
     timeout-minutes: 180
     environment: m13-benchmark-once
@@ -412,7 +412,7 @@ jobs:
       github.run_attempt == 1 && inputs.mode == 'budgeted_requalification'
     runs-on: [self-hosted, groktopus, docker]
     concurrency:
-      group: groktocrawl-integration-${{ github.repository }}
+      group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
     timeout-minutes: 35
     environment: m13-benchmark-once
