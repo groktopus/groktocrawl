@@ -94,18 +94,40 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         else:
             raise AssertionError("Stopped replacement bypassed the repair spend fence")
 
+    for index in range(22):
+        assert ledger.reserve(f"stopped-repair-{index}", decision_retry=repaired)
+    strict = "9" * 64
+    for token, prior, allowance in ((strict, replacement, 180), (strict, repaired, 181)):
+        try:
+            ledger.admit_split_strict(token, prior, proof, allowance)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid strict verifier admission")
+    ledger.admit_split_strict(strict, repaired, proof, 180)
+    assert not ledger.reserve("stale-repair", decision_retry=repaired)
+    with closing(ledger.connect()) as db, db:
+        for token, binding in ((repaired, proof), (strict, launch)):
+            try:
+                db.execute(
+                    "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                    " VALUES (?, ?, ?, ?)", ("stale-repair-insert", launch, binding, token),
+                )
+            except sqlite3.IntegrityError:
+                continue
+            raise AssertionError("Stale identity bypassed the strict spend fence")
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=repaired),
+                lambda index: ledger.reserve(f"split-{index}", decision_retry=strict),
                 range(200),
             )
         )
     assert sum(admitted) == 180
     charged = admitted.index(True)
     ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-181", decision_retry=repaired)
-    assert ledger.status()["attempted_requests"] == 358
+    assert not ledger.reserve("attempt-181", decision_retry=strict)
+    assert ledger.status()["attempted_requests"] == 380
 sys.stdout.write(
     "Exactly 180 additional Brave attempts admitted; stale dispatch and attempt 181 refused.\n"
 )

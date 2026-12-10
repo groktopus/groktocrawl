@@ -4,8 +4,9 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
-from m13_execute_live_trial import verify_bing_relay, wait_services
+from m13_execute_live_trial import shadow_settings, verify_bing_relay, wait_services
 from m13_live_docker import RESTRICTIONS, Window, docker
 
 PROBE = """
@@ -30,6 +31,51 @@ asyncio.run(main())
 """
 
 
+def verify_strict_verifier(image):
+    options = {
+        "incumbent": "planner",
+        "verifier": "verifier",
+        "resolved_verifier": "resolved-verifier",
+        "verifier_response_format": "json_schema",
+    }
+    baseline = {
+        "LLM_BASE_URL": "http://fixture.invalid/v1",
+        "SEARXNG_URL": "http://fixture.invalid",
+        "SCRAPER_URL": "http://fixture.invalid",
+    }
+    settings = shadow_settings(
+        options, SimpleNamespace(model_key="offline-fixture"), baseline
+    )
+    args = [
+        part for key, value in settings.items() for part in ("-e", f"{key}={value}")
+    ]
+    docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        *RESTRICTIONS,
+        *args,
+        "--entrypoint",
+        "python",
+        image,
+        "-c",
+        """
+import asyncio
+from scripts.run_m13_claim_shadow import open_shadow_adapters
+
+async def main():
+    async with open_shadow_adapters() as adapters:
+        assert adapters.verifier_route.response_format == "json_schema"
+        assert adapters.verifier_route.expected_model == "resolved-verifier"
+        assert adapters.verifier.model == "verifier"
+        assert adapters.planner.model == "planner"
+
+asyncio.run(main())
+""",
+    )
+
+
 def main():
     if os.environ.get("RUNNER_NAME") not in {"saru-groktopus-1", "saru-groktopus-2"}:
         raise ValueError("Unexpected split-route rehearsal runner")
@@ -38,6 +84,7 @@ def main():
         raise ValueError("Split-route rehearsal has live benchmark inputs")
     image = os.environ["M13_CANDIDATE_IMAGE"]
     meter = os.environ["M13_METER_IMAGE"]
+    verify_strict_verifier(image)
     owner = f"m13-live-{os.environ['GITHUB_RUN_ID']}-m13-000000000001-01"
     with TemporaryDirectory(prefix=owner) as path:
         with Window(owner, "components", Path(path)) as arm:
@@ -82,6 +129,7 @@ def main():
     result.update(
         candidate_revision=os.environ["M13_CANDIDATE_REVISION"],
         component_engine="bing-rss",
+        verifier_response_format="json_schema",
         isolated_component_route=True,
         component_attempts=1,
         brave_attempts=0,

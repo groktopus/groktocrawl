@@ -233,6 +233,9 @@ def shadow_settings(options, arm, settings):
         "GROKTOCRAWL_SHADOW_VERIFIER_KEY": arm.model_key,
         "GROKTOCRAWL_SHADOW_VERIFIER_ROUTE": "frozen-independent-route",
         "GROKTOCRAWL_SHADOW_VERIFIER_RESOLVED_MODEL": options["resolved_verifier"],
+        "GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT": options.get(
+            "verifier_response_format", "json_object"
+        ),
         "GROKTOCRAWL_SHADOW_SEARCH_URL": settings["SEARXNG_URL"],
         "GROKTOCRAWL_SHADOW_SCRAPER_URL": settings["SCRAPER_URL"],
     }

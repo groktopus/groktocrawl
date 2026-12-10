@@ -619,6 +619,75 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the repaired candidate allowance'); END"
             )
 
+    @staticmethod
+    def split_strict_admission(connection):
+        if connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'split_strict'"
+        ).fetchone() is None:
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM split_strict"
+        ).fetchone()
+
+    def admit_split_strict(self, launch, stopped_launch, continuation_proof, projected):
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", launch)
+            or launch in {stopped_launch, continuation_proof}
+            or projected != 180
+        ):
+            raise ValueError("Invalid strict verifier allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            extension = self.extension_admission(connection)
+            if (
+                extension is None
+                or extension[1:] != (114, 270)
+                or launch == extension[0]
+                or self.continuation_admission(connection)
+                != (continuation_proof, 129, 246)
+                or self.split_repair_admission(connection) != (stopped_launch, 178, 180)
+                or self.split_strict_admission(connection) is not None
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
+                    "SUM(CASE WHEN split_launch = ? THEN 1 ELSE 0 END) FROM dispatches",
+                    (stopped_launch,),
+                ).fetchone()
+                != (200, 200, 22)
+            ):
+                raise ValueError("Strict verifier requires the exact stopped repair decision")
+            connection.execute(
+                "CREATE TABLE split_strict ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts = 200), "
+                "allowance INTEGER NOT NULL CHECK(allowance = 180))"
+            )
+            connection.execute(
+                "INSERT INTO split_strict VALUES (1, ?, 200, 180)", (launch,)
+            )
+            # Preserve continuation custody. Above its original ceiling,
+            # only the new launch may reserve, up to the strict split fence.
+            connection.execute("DROP TRIGGER require_continuation_proof")
+            connection.execute(
+                "CREATE TRIGGER require_continuation_proof BEFORE INSERT ON dispatches "
+                "WHEN NEW.continuation_proof IS NOT "
+                "(SELECT proof_sha256 FROM decision_continuation WHERE singleton = 1) OR "
+                "((SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM decision_continuation WHERE singleton = 1) "
+                "AND NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM split_strict WHERE singleton = 1)) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the sealed decision continuation'); END"
+            )
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM split_strict WHERE singleton = 1) OR "
+                "(SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM split_strict WHERE singleton = 1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the strict verifier allowance'); END"
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -633,7 +702,9 @@ class BraveBudget:
                     return False
                 if continuation is not None:
                     proof, previous_attempts, continuation_allowance = continuation
-                    split = self.split_repair_admission(connection)
+                    split = self.split_strict_admission(connection)
+                    if split is None:
+                        split = self.split_repair_admission(connection)
                     if split is None:
                         split = self.split_recovery_admission(connection)
                     if split is None:

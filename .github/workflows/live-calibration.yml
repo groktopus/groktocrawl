@@ -119,7 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 2905d1ea410cb74953577a87c5c1b4ad4841a691
+      M13_CANDIDATE_REVISION: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2905d1ea410cb74953577a87c5c1b4ad4841a691
+          ref: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = d3b50a134ffdb7459350cd059fafbc20c65a3875
+          test "$tree" = ba48d56e1a37edb8eef19e5cccff655f675bdcd0
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -455,8 +455,8 @@ jobs:
       contents: read
     env:
       M13_ADMITTED_PHASE: split-decision
-      M13_CANDIDATE_REVISION: 2905d1ea410cb74953577a87c5c1b4ad4841a691
-      M13_CANDIDATE_TREE: d3b50a134ffdb7459350cd059fafbc20c65a3875
+      M13_CANDIDATE_REVISION: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+      M13_CANDIDATE_TREE: ba48d56e1a37edb8eef19e5cccff655f675bdcd0
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -466,7 +466,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 2905d1ea410cb74953577a87c5c1b4ad4841a691
+          ref: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -514,8 +514,8 @@ jobs:
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 64}
-          assert status["retained_reservations"] == status["attempted_requests"] == 178
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 86}
+          assert status["retained_reservations"] == status["attempted_requests"] == 200
           '
       - name: Execute the sealed held-out pairs
         shell: bash
