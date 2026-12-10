@@ -119,7 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+      M13_CANDIDATE_REVISION: 497bfbd4c17910801165811bf497f17200772398
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+          ref: 497bfbd4c17910801165811bf497f17200772398
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = ba48d56e1a37edb8eef19e5cccff655f675bdcd0
+          test "$tree" = 17aec5375a6a7962788f893bbbb0028a9d41e9f2
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -162,10 +162,13 @@ jobs:
         run: |
           docker run --rm --network none --entrypoint python "$M13_CANDIDATE_IMAGE" -c '
           from agent.research.claim_baseline import BaselineAllocation
-          from agent.research.claim_verifier import VerifierAttempt
+          from agent.research.claim_verifier import VerifierAttempt, _strict_verifier_schema
           from scripts import m13_fixed_control, run_m13_claim_shadow, serve_m13_candidate
           assert "reuse_combined_first_pass" in BaselineAllocation.model_fields
           assert "claim-challenge-verifier/3" in str(VerifierAttempt.model_fields["prompt_version"])
+          confidence = _strict_verifier_schema(["p1"])["properties"]["confidence"]
+          assert (confidence["minimum"], confidence["maximum"]) == (0, 100)
+          assert "claim-challenge-verifier/5" in str(VerifierAttempt.model_fields["prompt_version"])
           '
       - name: Verify the new allowance on a disposable offline ledger
         shell: bash
