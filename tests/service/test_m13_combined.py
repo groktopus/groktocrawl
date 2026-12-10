@@ -88,6 +88,7 @@ async def test_disposable_combined_job_checks_and_polls(
     ordinary_continued = asyncio.Event()
     second_verifier_started = asyncio.Event()
     second_claim = "All registered accounts have immediate access."
+    synthesis = "Access is limited to invited tenants."
 
     async def ordinary(**kwargs):
         ordinary_calls.append(
@@ -96,7 +97,7 @@ async def test_disposable_combined_job_checks_and_polls(
         await kwargs["first_pass_observer"](first_pass)
         await planner_started.wait()
         ordinary_continued.set()
-        return {"result": ORIGINAL, "sources": [], "source_details": []}
+        return {"result": synthesis, "sources": [], "source_details": []}
 
     planner = AsyncMock(spec=LLMClient)
     planner.model = "planner"
@@ -125,6 +126,7 @@ async def test_disposable_combined_job_checks_and_polls(
         else:
             await second_verifier_started.wait()
         valid = valid_verdict or packet["claim"] != second_claim
+        falsely_supported = packet["claim"] != second_claim
         span = next(
             item["span_id"] for item in packet["evidence"] if MARKER in item["text"]
         )
@@ -132,11 +134,15 @@ async def test_disposable_combined_job_checks_and_polls(
             json.dumps(
                 {
                     "schema_version": "claim-challenge-verdict/1",
-                    "verdict": "contradicted",
+                    "verdict": "supported" if falsely_supported else "contradicted",
                     "evidence_span_ids": [span] if valid else [],
-                    "contradiction_span_ids": [span],
+                    "contradiction_span_ids": [] if falsely_supported else [span],
                     "confidence": 99,
-                    "reason": "The release is available only by invitation.",
+                    "reason": (
+                        "The release is generally available."
+                        if falsely_supported
+                        else "The release is available only by invitation."
+                    ),
                 }
             ),
             resolved_model="verifier",
@@ -197,9 +203,13 @@ async def test_disposable_combined_job_checks_and_polls(
         if valid_verdict:
             assert status["status"] == "completed", status
             report = status["data"]["result"]
-            assert report.startswith("## Claim checks")
+            assert report.startswith(f"{synthesis}\n\n")
+            assert "**Supported**" in report
             assert "**Contradicted**" in report
-            assert "## Preliminary synthesis" in report
+            assert report.index(
+                "Treat any disagreement with the synthesis as unresolved."
+            ) < (report.index("## Claim checks"))
+            assert "take precedence" not in report
             assert bundle.result.assessments[0].attempt.status == "assessed"
         else:
             assert status["status"] == "failed", status

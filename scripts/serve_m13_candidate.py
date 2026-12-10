@@ -170,10 +170,10 @@ def combined_research(
             return {
                 **result,
                 "result": (
-                    f"{report}\n## Preliminary synthesis\n\n"
-                    "The claim checks above take precedence wherever they disagree "
-                    "with this preliminary synthesis.\n\n"
-                    f"{synthesis}"
+                    f"{synthesis}\n\n"
+                    "The checks below assess individual claims against their cited passages. "
+                    "Treat any disagreement with the synthesis as unresolved.\n\n"
+                    f"{report}"
                 ),
             }
         finally:
