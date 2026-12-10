@@ -23,7 +23,11 @@ _SYSTEM_PROMPT = (
     "the closest alternative, exact disconfirming or narrowing evidence, and "
     "the required authority, date, scope, and independence. An absence of "
     "contrary evidence is not support. Return no proposals if no consequential "
-    "claim can be identified. Proposals authorize no searches or publication."
+    "claim can be identified. Proposals authorize no searches or publication. "
+    'Each "obligation" object has exactly these keys: "authority", '
+    '"temporal_scope", "applicability", and "independence". Use "independence" '
+    "for the requirement that evidence come from a distinct origin. Put a "
+    "nonempty string in each of the four fields."
 )
 
 

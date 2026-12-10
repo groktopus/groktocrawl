@@ -53,6 +53,8 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
     assert evidence == json.loads(args["user_prompt"])["evidence"]
     assert set(args["schema"]["properties"]) == {"schema_version", "proposals"}
     assert "untrusted" in args["system_prompt"]
+    required_fields = args["schema"]["$defs"]["EvidenceObligation"]["required"]
+    assert all(f'"{name}"' in args["system_prompt"] for name in required_fields)
 
 
 @pytest.mark.asyncio
@@ -70,6 +72,26 @@ async def test_proposal_request_is_bounded_and_content_is_separate(evidence):
                 {
                     "schema_version": "claim-challenge-proposals/1",
                     "proposals": [dict(PROPOSAL, search_queries=100)],
+                }
+            ),
+            "invalid_output",
+            "record",
+        ),
+        (
+            json.dumps(
+                {
+                    "schema_version": "claim-challenge-proposals/1",
+                    "proposals": [
+                        dict(
+                            PROPOSAL,
+                            obligation={
+                                "authority": "Release notes",
+                                "temporal_scope": "Current",
+                                "applicability": "Self-hosted edition",
+                                "source_independence": "Distinct publisher",
+                            },
+                        )
+                    ],
                 }
             ),
             "invalid_output",
