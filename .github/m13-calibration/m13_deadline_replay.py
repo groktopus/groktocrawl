@@ -16,14 +16,61 @@ import asyncio
 import json
 import sys
 
-from pydantic import TypeAdapter
+from pydantic import TypeAdapter, ValidationError
 
+from agent.experimental.canonical import admit_canonical_json
 from agent.experimental.knowledge import text_digest
 from agent.llm import LLMClient
 from agent.research.claim_retrieval import FollowupCapture
 from agent.research.claim_shadow import ShadowAdapters, ShadowJob, run_shadow_challenge
-from agent.research.claim_verifier import VerifierRoute
+from agent.research.claim_verifier import BlindedVerdict, VerifierRoute
 from agent.searxng_client import SearchHealth
+
+VERDICT_FIELDS = {"schema_version", "verdict", "evidence_span_ids", "contradiction_span_ids", "confidence", "reason"}
+
+class DiagnosticVerifier(LLMClient):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.validation = []
+
+    async def generate_with_provenance(self, **kwargs):
+        completion = await super().generate_with_provenance(**kwargs)
+        try:
+            document = admit_canonical_json(
+                completion.content.encode("utf-8"), schema_version="claim-challenge-verdict/1"
+            )
+        except ValueError:
+            self.validation.append({"stage": "document"})
+            return completion
+        try:
+            verdict = BlindedVerdict.model_validate_json(document.data)
+        except ValidationError as error:
+            fields = []
+            for item in error.errors(include_input=False, include_url=False, include_context=False)[:20]:
+                fields.append({
+                    "type": item["type"],
+                    "location": [key if type(key) is int or key in VERDICT_FIELDS else "<unexpected-key>"
+                                 for key in item["loc"]],
+                })
+            self.validation.append({"stage": "record", "errors": fields, "error_count": error.error_count()})
+            return completion
+        available = {row["span_id"] for row in json.loads(kwargs["user_prompt"])["evidence"]}
+        try:
+            verdict.validate_spans(available)
+        except ValueError:
+            cited, contrary = set(verdict.evidence_span_ids), set(verdict.contradiction_span_ids)
+            self.validation.append({
+                "stage": "passages", "unknown_citations": len((cited | contrary) - available),
+                "duplicate_evidence_ids": len(verdict.evidence_span_ids) - len(cited),
+                "duplicate_contradiction_ids": len(verdict.contradiction_span_ids) - len(contrary),
+                "contradictions_not_in_evidence": len(contrary - cited),
+                "required_support_missing": verdict.verdict == "supported" and not cited - contrary,
+                "required_contradiction_missing": verdict.verdict == "contradicted" and not contrary,
+            })
+        else:
+            self.validation.append({"stage": "valid"})
+        return completion
+
 
 async def evaluate(settings):
     fixture = settings["sample"]
@@ -35,7 +82,7 @@ async def evaluate(settings):
         raise ValueError("Follow-up source snapshots changed")
     saved = {row.url: row.text for row in captures}
     planned_model = LLMClient(settings["base"], settings["token"], settings["planner"])
-    verifier = LLMClient(settings["base"], settings["token"], settings["verifier"])
+    verifier = DiagnosticVerifier(settings["base"], settings["token"], settings["verifier"])
     search_calls = fetch_calls = 0
 
     async def search(_query, limit):
@@ -73,6 +120,8 @@ async def evaluate(settings):
         "fixture_searches": search_calls,
         "fixture_fetches": fetch_calls,
         "verifier_statuses": [item.attempt.status for item in result.assessments],
+        "verifier_validation_stages": [item.attempt.invalid_output_stage for item in result.assessments],
+        "verifier_validation": verifier.validation,
         "verifier_elapsed_ms": [item.attempt.elapsed_ms for item in result.assessments],
     }
 
