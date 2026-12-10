@@ -1,6 +1,7 @@
 """Two-call, credential-free Bing RSS relay for matched discovery."""
 
 import argparse
+import asyncio
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -121,10 +122,20 @@ def main() -> None:
     args = parser.parse_args()
     if not args.ledger.is_dir() or any(args.ledger.iterdir()):
         raise ValueError("Discovery relay requires an empty attempt ledger")
-    upstream = httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=12)
-    app = create_app(upstream, args.ledger)
-    app.add_event_handler("shutdown", upstream.aclose)
-    uvicorn.run(app, host="0.0.0.0", port=8080, access_log=False, log_level="warning")
+    asyncio.run(serve(args.ledger))
+
+
+async def serve(ledger: Path) -> None:
+    async with httpx.AsyncClient(
+        trust_env=False, follow_redirects=False, timeout=12
+    ) as upstream:
+        app = create_app(upstream, ledger)
+        server = uvicorn.Server(
+            uvicorn.Config(
+                app, host="0.0.0.0", port=8080, access_log=False, log_level="warning"
+            )
+        )
+        await server.serve()
 
 
 if __name__ == "__main__":

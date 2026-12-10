@@ -73,6 +73,22 @@ def seal_receipts(root, certificate, output):
         encrypted.unlink(missing_ok=True)
 
 
+def alternate_route_unavailable(trial_root):
+    directory = trial_root / "component-meter" / "search"
+    for intent in directory.glob("*.intent.json"):
+        if json.loads(intent.read_bytes()) != {"endpoint": "bing-rss"}:
+            raise IsolationFailure(
+                "Unexpected search engine in a split component receipt"
+            )
+        result = intent.with_name(intent.name.removesuffix(".intent.json") + ".json")
+        if not result.is_file():
+            return True
+        record = json.loads(result.read_bytes())
+        if not record.get("delivered"):
+            return True
+    return False
+
+
 def combined_accounting_available(trial_root, case):
     """Check the completed allocation before admitting any more paid work."""
     terminal_states = ("completed", "failed", "cancelled")
@@ -486,6 +502,8 @@ def execute_batch(root, launch, launch_sha, policy):
             file.flush()
             os.fsync(file.fileno())
         if manifest["purpose"] == "decision":
+            if policy["split_discovery"] and alternate_route_unavailable(trials / case):
+                return statuses, "alternate_discovery_unavailable"
             known_failures.update(
                 ungradable_comparisons(trials / case / "receipts", case)
             )

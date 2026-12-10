@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_decision_continuation]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -444,7 +444,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_decision_continuation'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -454,9 +454,9 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: decision-continuation
-      M13_CANDIDATE_REVISION: f14bfd35c9bead335287d30d67e1ab1008f9a00f
-      M13_CANDIDATE_TREE: 1efe863693eeee57c95dfa1bed8b581113b65a61
+      M13_ADMITTED_PHASE: split-decision
+      M13_CANDIDATE_REVISION: 4cd76cd897fff9fd85abacd1179dbff1b9254d51
+      M13_CANDIDATE_TREE: a2be02f8d70cab0d7443bd1abd40076198d9dd38
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -466,7 +466,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f14bfd35c9bead335287d30d67e1ab1008f9a00f
+          ref: 4cd76cd897fff9fd85abacd1179dbff1b9254d51
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -492,8 +492,8 @@ jobs:
             --build-arg "M13_SOURCE_TREE=$M13_CANDIDATE_TREE" \
             --file "$scratch/candidate/deploy/m13-benchmark/Dockerfile" "$scratch/candidate"
           source="$PWD/qualification/.github/m13-calibration"
-          cp "$source/m13_brave_meter.py" "$source/m13_brave_budget.py" "$scratch/meter/"
-          printf 'FROM %s\nCOPY m13_brave*.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
+          cp "$source/m13_brave_meter.py" "$source/m13_brave_budget.py" "$source/m13_bing_discovery.py" "$scratch/meter/"
+          printf 'FROM %s\nCOPY *.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
       - name: Verify the original campaign ledger without network
         shell: bash
@@ -514,8 +514,8 @@ jobs:
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 15}
-          assert status["retained_reservations"] == status["attempted_requests"] == 129
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 43}
+          assert status["retained_reservations"] == status["attempted_requests"] == 157
           '
       - name: Execute the sealed held-out pairs
         shell: bash
