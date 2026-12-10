@@ -191,6 +191,9 @@ jobs:
               --entrypoint python "$M13_METER_IMAGE" - /tmp \
               < "qualification/.github/m13-calibration/$probe"
           done
+      - name: Verify early stop on missing component inputs
+        if: inputs.mode == 'offline_fixture'
+        run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
       - name: Exercise the isolated Bing discovery route
         shell: bash
         run: python3 qualification/.github/m13-calibration/rehearse_split_topology.py

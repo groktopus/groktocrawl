@@ -157,6 +157,43 @@ def combined_completion_counts_available(trial_root, case, research_id):
     return reconciled_counts(record, research_id, ledger) is not None
 
 
+def has_component_receipts(receipts, case, research_id):
+    """Check that the sealed trial can still satisfy both component input gates."""
+    try:
+        control = json.loads(
+            (receipts / f"fixed-control-{case}" / "control.json").read_bytes()
+        )
+        if not control["packet_set_digest"]:
+            return False
+        prepared = 0
+        assessed = 0
+        discovery = set()
+        for file in receipts.glob("*.json"):
+            bundle = json.loads(file.read_bytes())
+            if (
+                bundle.get("schema_version") != "claim-shadow-bundle/1"
+                or bundle["job"]["research_id"] != research_id
+            ):
+                continue
+            result = bundle["result"]
+            arm = result["arm"]
+            if arm == "fixed_packet":
+                prepared += len(result["prepared_packets"])
+                assessed += len(result["assessments"])
+            elif arm in {"ordinary_followup", "targeted_followup"}:
+                followup = result["followup"]
+                if followup is not None and all(
+                    type(followup.get(field)) is int
+                    for field in ("queries_started", "fetch_attempts")
+                ):
+                    discovery.add(arm)
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        return False
+    return prepared == assessed and prepared > 0 and discovery == {
+        "ordinary_followup", "targeted_followup"
+    }
+
+
 def ungradable_comparisons(receipts, case):
     def optional(path):
         try:
@@ -489,7 +526,7 @@ def execute_batch(root, launch, launch_sha, policy):
         decision_retry=retry,
     )
     statuses = {}
-    # Stop once the frozen reliability or complete accounting gate is unreachable.
+    # Stop when a frozen release gate can no longer pass.
     required_pairs = (9 * len(entries) + 9) // 10
     for row in pending:
         case = f"{row['case_id']}-{row['repetition']:02d}"
@@ -513,9 +550,12 @@ def execute_batch(root, launch, launch_sha, policy):
         if manifest["purpose"] == "decision":
             if policy["split_discovery"] and alternate_route_unavailable(trials / case):
                 return statuses, "alternate_discovery_unavailable"
-            known_failures.update(
-                ungradable_comparisons(trials / case / "receipts", case)
-            )
+            receipts = trials / case / "receipts"
+            if policy["split_discovery"] and not has_component_receipts(
+                receipts, case, row["research_id"]
+            ):
+                return statuses, "component_input_receipts_unavailable"
+            known_failures.update(ungradable_comparisons(receipts, case))
             if any(
                 len(entries) - count < required_pairs
                 for count in known_failures.values()
