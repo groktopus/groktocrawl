@@ -155,6 +155,8 @@ async def _run(args: argparse.Namespace) -> str:
 
     if args.prepare_baseline:
         allocation = BaselineAllocation.model_validate_json(raw)
+        if allocation.reuse_combined_first_pass:
+            return read_baseline_preparation(args.receipt_dir, allocation).outcome
         providers = BaselineProviders(
             llm_url=_endpoint("BASELINE_URL"),
             llm_key=os.environ.get("GROKTOCRAWL_SHADOW_BASELINE_KEY", ""),
