@@ -153,6 +153,7 @@ async def retrieve_followup(
     existing: tuple[FollowupCapture, ...],
     search: Search,
     fetch: Fetch,
+    result: FollowupResult | None = None,
 ) -> FollowupResult:
     """Run either arm with the same caps, URL policy and isolated capture path.
 
@@ -162,7 +163,7 @@ async def retrieve_followup(
     supported here. The caller skips follow-up for requests with narrower scope.
     No retry is implicit. Results stay with the caller's isolated run.
     """
-    result = FollowupResult()
+    result = result if result is not None else FollowupResult()
     if scope.constrained:
         result.stop_reason = "scope"
         return result
