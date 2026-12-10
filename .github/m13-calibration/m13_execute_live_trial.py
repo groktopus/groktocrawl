@@ -46,19 +46,29 @@ def open_arm(stack, options, leaf, terminal):
     search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
     for name, module, volume, port, settings, argv in (
         (
-            "model-meter", MODEL_METER, model_ledger, "19101",
+            "model-meter",
+            MODEL_METER,
+            model_ledger,
+            "19101",
             {
                 "GROKTOCRAWL_M13_PROVIDER_URL": options["provider_url"],
                 "GROKTOCRAWL_M13_PROVIDER_KEY": options["provider_key"],
                 "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
             },
             (
-                "--model", options["incumbent"], "--model", options["verifier"],
-                "--max-calls", str(options["model_max"][leaf]),
+                "--model",
+                options["incumbent"],
+                "--model",
+                options["verifier"],
+                "--max-calls",
+                str(options["model_max"][leaf]),
             ),
         ),
         (
-            "brave-meter", SEARCH_METER, search_ledger, "19102",
+            "brave-meter",
+            SEARCH_METER,
+            search_ledger,
+            "19102",
             {
                 "GROKTOCRAWL_M13_BRAVE_KEY": options["brave_key"],
                 "GROKTOCRAWL_M13_BRAVE_METER_KEY": arm.search_key,
@@ -67,39 +77,73 @@ def open_arm(stack, options, leaf, terminal):
         ),
     ):
         arm.broker(
-            name, options["meter"], module, settings,
-            ("serve", "--ledger", "/proof", "--bind-host", "0.0.0.0", "--port", port, *argv),
+            name,
+            options["meter"],
+            module,
+            settings,
+            (
+                "serve",
+                "--ledger",
+                "/proof",
+                "--bind-host",
+                "0.0.0.0",
+                "--port",
+                port,
+                *argv,
+            ),
             volume,
         )
     stack.callback(seal_meter_windows, arm, terminal, model_keeper, search_keeper)
     settings = arm.acquisition(options["search_config"])
-    settings.update({
-        "LLM_MODEL": options["incumbent"],
-        "AGENT_MAX_SEARCHES_PER_REQUEST": str(options["total_searches"]),
-        # Both arms use disposable job and scrape stores. External research
-        # embeddings and output destinations are unavailable in this topology.
-        "SEMANTIC_URL": "http://127.0.0.1:9",
-        "QDRANT_URL": "http://127.0.0.1:9",
-    })
+    settings.update(
+        {
+            "LLM_MODEL": options["incumbent"],
+            "AGENT_MAX_SEARCHES_PER_REQUEST": str(options["total_searches"]),
+            # Both arms use disposable job and scrape stores. External research
+            # embeddings and output destinations are unavailable in this topology.
+            "SEMANTIC_URL": "http://127.0.0.1:9",
+            "QDRANT_URL": "http://127.0.0.1:9",
+        }
+    )
     wait_services(
-        options["candidate"], arm.private,
-        {arm.name("store"): 6379, arm.name("model-meter"): 19101, arm.name("brave-meter"): 19102,
-         arm.name("search"): 8080, arm.name("scraper"): 8001},
+        options["candidate"],
+        arm.private,
+        {
+            arm.name("store"): 6379,
+            arm.name("model-meter"): 19101,
+            arm.name("brave-meter"): 19102,
+            arm.name("search"): 8080,
+            arm.name("scraper"): 8001,
+        },
     )
     return arm, settings
 
 
 def wait_services(image, network, targets):
-    args = tuple(value for service, port in targets.items() for value in (service, str(port)))
+    args = tuple(
+        value for service, port in targets.items() for value in (service, str(port))
+    )
     docker(
-        "run", "--rm", "--network", network, *RESTRICTIONS, "--entrypoint", "python",
-        image, "-c", READY, *args,
+        "run",
+        "--rm",
+        "--network",
+        network,
+        *RESTRICTIONS,
+        "--entrypoint",
+        "python",
+        image,
+        "-c",
+        READY,
+        *args,
     )
 
 
 def seal_meter_windows(arm, target, model_keeper, search_keeper):
     target.mkdir(mode=0o700, exist_ok=False)
-    for name, leaf, keeper in (("model", "model-meter", model_keeper), ("search", "brave-meter", search_keeper)):
+    for name, leaf, keeper in (
+        ("model", "model-meter", model_keeper),
+        ("search", "brave-meter", search_keeper),
+    ):
         docker("stop", "--time", "15", arm.name(leaf))
         destination = target / name
         destination.mkdir(mode=0o700)
@@ -116,13 +160,22 @@ class IsolationFailure(RuntimeError):
 
 def verify_worker(arm, worker):
     raw = docker("inspect", worker)
-    result, = json.loads(raw)
-    if set(result["NetworkSettings"]["Networks"]) != {arm.private} or result["HostConfig"]["PortBindings"]:
-        raise IsolationFailure("Benchmark worker admitted an undeclared network or published port")
-    if any(mount["Type"] != "volume" or mount["Destination"] != "/proof"
-           for mount in result["Mounts"]):
+    (result,) = json.loads(raw)
+    if (
+        set(result["NetworkSettings"]["Networks"]) != {arm.private}
+        or result["HostConfig"]["PortBindings"]
+    ):
+        raise IsolationFailure(
+            "Benchmark worker admitted an undeclared network or published port"
+        )
+    if any(
+        mount["Type"] != "volume" or mount["Destination"] != "/proof"
+        for mount in result["Mounts"]
+    ):
         raise IsolationFailure("Benchmark worker mounted an undeclared path")
-    settings = dict(item.split("=", 1) for item in result["Config"]["Env"] if "=" in item)
+    settings = dict(
+        item.split("=", 1) for item in result["Config"]["Env"] if "=" in item
+    )
     if settings.get("GROKTOCRAWL_OUTPUTS_JSON") or settings.get("WEBHOOK_SECRET"):
         raise IsolationFailure("Benchmark worker enabled a production publication sink")
 
@@ -148,36 +201,64 @@ def shadow_settings(options, arm, settings):
 
 def isolate_allocation(arm, image, raw_input, leaf):
     volume, keeper = arm.seed_volume(
-        leaf, image, inputs=((raw_input / "launch.json", "launch.json"),
-                             (raw_input / "cases", "cases")),
+        leaf,
+        image,
+        inputs=(
+            (raw_input / "launch.json", "launch.json"),
+            (raw_input / "cases", "cases"),
+        ),
     )
     docker("exec", keeper, "mkdir", "-m", "0700", "/proof/receipts")
     return f"type=volume,source={volume},target=/proof", keeper
 
 
 def collect_pair(options, control, treatment, allocation, output):
-    mount, keeper = isolate_allocation(control, options["candidate"], allocation, "collector")
+    mount, keeper = isolate_allocation(
+        control, options["candidate"], allocation, "collector"
+    )
     collector = control.reserve_container("paired-collector")
     try:
         docker(
-            "run", "-d", "--name", collector, "--network", control.private, *RESTRICTIONS,
-            "--sysctl", "net.ipv4.ip_forward=0", "--mount", mount,
-            "--entrypoint", "sleep", options["candidate"], "infinity",
+            "run",
+            "-d",
+            "--name",
+            collector,
+            "--network",
+            control.private,
+            *RESTRICTIONS,
+            "--sysctl",
+            "net.ipv4.ip_forward=0",
+            "--mount",
+            mount,
+            "--entrypoint",
+            "sleep",
+            options["candidate"],
+            "infinity",
         )
         docker("network", "connect", treatment.private, collector)
-        if docker("exec", collector, "cat", "/proc/sys/net/ipv4/ip_forward").strip() != b"0":
+        if (
+            docker("exec", collector, "cat", "/proc/sys/net/ipv4/ip_forward").strip()
+            != b"0"
+        ):
             raise IsolationFailure("Trusted collector cannot forward between arms")
         try:
             docker(
-                "exec", "-i", collector, "python", "-c", COLLECT,
-                stdin=json.dumps({
-                    "control_url": f"http://{control.name('worker')}:{WORKER_PORT}",
-                    "treatment_url": f"http://{treatment.name('worker')}:{WORKER_PORT}",
-                    "control_token": control.api_key,
-                    "treatment_token": treatment.api_key,
-                    "launch_sha": options["launch_sha"],
-                    "trial_id": options["trial_id"],
-                }).encode(),
+                "exec",
+                "-i",
+                collector,
+                "python",
+                "-c",
+                COLLECT,
+                stdin=json.dumps(
+                    {
+                        "control_url": f"http://{control.name('worker')}:{WORKER_PORT}",
+                        "treatment_url": f"http://{treatment.name('worker')}:{WORKER_PORT}",
+                        "control_token": control.api_key,
+                        "treatment_token": treatment.api_key,
+                        "launch_sha": options["launch_sha"],
+                        "trial_id": options["trial_id"],
+                    }
+                ).encode(),
                 timeout=2 * (options["deadline_ms"] / 1000) + 45,
             )
         finally:
@@ -193,17 +274,38 @@ def run_combined(options, allocation, root):
     evidence.mkdir(mode=0o700)
     with contextlib.ExitStack() as stack:
         control, control_env = open_arm(stack, options, "control", meter / "control")
-        treatment, treatment_env = open_arm(stack, options, "treatment", meter / "treatment")
+        treatment, treatment_env = open_arm(
+            stack, options, "treatment", meter / "treatment"
+        )
         control_env["GROKTOCRAWL_REVISION"] = options["baseline_revision"]
-        control.create_worker("worker", options["baseline"], control_env, hosts=FIXTURE_ABSENT_HOSTS)
-        mount, keeper = isolate_allocation(treatment, options["candidate"], allocation, "private-launch")
+        control.create_worker(
+            "worker", options["baseline"], control_env, hosts=FIXTURE_ABSENT_HOSTS
+        )
+        mount, keeper = isolate_allocation(
+            treatment, options["candidate"], allocation, "private-launch"
+        )
         treatment.create_worker(
-            "worker", options["candidate"], shadow_settings(options, treatment, treatment_env),
-            args=("python", "-m", "scripts.serve_m13_candidate", "--image",
-                  "--bind-host", "0.0.0.0", "--port", WORKER_PORT,
-                  "--launch-dir", "/proof", "--launch-sha256", options["launch_sha"],
-                  "--trial", options["trial_id"]),
-            mounts=(mount,), hosts=FIXTURE_ABSENT_HOSTS,
+            "worker",
+            options["candidate"],
+            shadow_settings(options, treatment, treatment_env),
+            args=(
+                "python",
+                "-m",
+                "scripts.serve_m13_candidate",
+                "--image",
+                "--bind-host",
+                "0.0.0.0",
+                "--port",
+                WORKER_PORT,
+                "--launch-dir",
+                "/proof",
+                "--launch-sha256",
+                options["launch_sha"],
+                "--trial",
+                options["trial_id"],
+            ),
+            mounts=(mount,),
+            hosts=FIXTURE_ABSENT_HOSTS,
         )
         for arm in (control, treatment):
             verify_worker(arm, arm.name("worker"))
@@ -214,29 +316,112 @@ def run_combined(options, allocation, root):
             docker("cp", f"{keeper}:/proof/receipts/.", str(evidence))
 
 
+def check_development_component_receipts(receipts, trial_id):
+    assessments = {}
+    for path in receipts.glob("*.json"):
+        blob = json.loads(path.read_bytes())
+        result = blob.get("result")
+        if blob.get("schema_version") != "claim-shadow-bundle/1" or not isinstance(
+            result, dict
+        ):
+            continue
+        rows = result.get("assessments") or []
+        if not rows:
+            continue
+        arm = result.get("arm")
+        if arm in assessments:
+            raise ValueError("Duplicate completed development component record")
+        if result.get("outcome") != "complete" or any(
+            item.get("attempt", {}).get("status") != "assessed" for item in rows
+        ):
+            raise ValueError("Development component has unassessed claims")
+        assessments[arm] = blob
+    if set(assessments) != {"fixed_packet", "ordinary_followup", "targeted_followup"}:
+        raise ValueError("Missing development component assessments")
+
+    ordinary = assessments["ordinary_followup"]
+    targeted = assessments["targeted_followup"]
+    for arm in (ordinary, targeted):
+        if (
+            not arm["result"]["used_shared_plan"]
+            or arm["job"]["budget"]["search_queries"] != 1
+            or arm["result"]["followup"]["queries_started"] > 1
+        ):
+            raise ValueError(
+                "A development discovery arm violated its shared plan or cap"
+            )
+    if ordinary["job"]["baseline_captures"] != targeted["job"]["baseline_captures"]:
+        raise ValueError(
+            "Development discovery arms used different first-pass captures"
+        )
+    if ordinary["result"]["plan"] != targeted["result"]["plan"]:
+        raise ValueError("Development discovery arms used different claim plans")
+    fixed = assessments["fixed_packet"]["result"]["assessments"]
+    control = json.loads(
+        (receipts / f"fixed-control-{trial_id}" / "control.json").read_bytes()
+    )
+    treatment_digests = [item["attempt"]["input_digest"] for item in fixed]
+    if (
+        control.get("outcome") != "complete"
+        or control.get("packet_digests") != treatment_digests
+    ):
+        raise ValueError("Development fixed-packet arms did not assess the same input")
+
+
 def run_components(options, allocation, root, trial):
     with contextlib.ExitStack() as stack:
         arm, settings = open_arm(stack, options, "components", root / "component-meter")
-        mount, keeper = isolate_allocation(arm, options["candidate"], allocation, "launch")
+        mount, keeper = isolate_allocation(
+            arm, options["candidate"], allocation, "launch"
+        )
         worker = arm.create_worker(
-            "worker", options["candidate"], shadow_settings(options, arm, settings),
-            args=("sleep", "infinity"), mounts=(mount,),
+            "worker",
+            options["candidate"],
+            shadow_settings(options, arm, settings),
+            args=("sleep", "infinity"),
+            mounts=(mount,),
         )
         verify_worker(arm, worker)
         sequence = [(1, None), (2, "--prepare-fixed")]
-        order = ("--fixed-control", None) if trial["commands"][1]["fixed_control_first"] else (None, "--fixed-control")
+        order = (
+            ("--fixed-control", None)
+            if trial["commands"][1]["fixed_control_first"]
+            else (None, "--fixed-control")
+        )
         sequence.extend((2, flag) for flag in order)
         sequence.extend(((3, None), (4, None)))
         try:
             for step, flag in sequence:
                 args = (
-                    "exec", worker, "python", "-m", "scripts.run_m13_claim_shadow",
-                    "--image", "--launch-dir", "/proof", "--launch-sha256", options["launch_sha"],
-                    "--trial", options["trial_id"], "--step", str(step),
+                    "exec",
+                    worker,
+                    "python",
+                    "-m",
+                    "scripts.run_m13_claim_shadow",
+                    "--image",
+                    "--launch-dir",
+                    "/proof",
+                    "--launch-sha256",
+                    options["launch_sha"],
+                    "--trial",
+                    options["trial_id"],
+                    "--step",
+                    str(step),
                 )
-                docker(*args, *((flag,) if flag else ()), timeout=options["deadline_ms"] / 1000 + 30)
+                outcome = docker(
+                    *args,
+                    *((flag,) if flag else ()),
+                    timeout=options["deadline_ms"] / 1000 + 30,
+                )
+                if (
+                    options["calibration"]
+                    and outcome.strip() != b"Shadow trial recorded (complete)."
+                ):
+                    raise RuntimeError("Development component did not complete")
         finally:
             docker("cp", f"{keeper}:/proof/receipts/.", str(root / "receipts"))
+        if options["calibration"]:
+            check_development_component_receipts(root / "receipts", options["trial_id"])
 
 
 def execute(launch, digest, trial_id, root, policy):
@@ -247,7 +432,11 @@ def execute(launch, digest, trial_id, root, policy):
     expected_path = f"cases/{trial_id}.json"
     if expected_path not in entries:
         raise ValueError("Trial is outside the admitted launch")
-    trial, = (row for row in json.loads(manifest_bytes)["trials"] if row["allocation_path"] == expected_path)
+    (trial,) = (
+        row
+        for row in json.loads(manifest_bytes)["trials"]
+        if row["allocation_path"] == expected_path
+    )
     raw = (launch / expected_path).read_bytes()
     if hashlib.sha256(raw).hexdigest() != entries[expected_path]:
         raise ValueError("Trial allocation changed")
@@ -270,6 +459,7 @@ def execute(launch, digest, trial_id, root, policy):
         "verifier": os.environ["M13_VERIFIER_ALIAS"],
         "resolved_verifier": os.environ["M13_VERIFIER_RESOLVED"],
         "brave_key": os.environ["M13_BRAVE_KEY"],
+        "calibration": json.loads(manifest_bytes)["purpose"] == "calibration",
         "launch_sha": digest,
         "trial_id": trial_id,
         "total_searches": params["total_searches"],

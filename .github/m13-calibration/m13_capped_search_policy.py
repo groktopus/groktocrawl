@@ -1,0 +1,79 @@
+"""Bind the proposed per-stage Brave ceilings to exact pre-dispatch allocations."""
+
+import hashlib
+import json
+from pathlib import Path
+
+MILESTONE_LIMIT = 332
+PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
+EXPECTED_PREPARATION = 1
+EXPECTED_FOLLOWUP = 1
+EXPECTED_COMBINED_ARM = 2
+
+
+def expected_search_limits(allocation):
+    try:
+        combined = allocation["total_searches"]
+        preparation = allocation["preparation_search_limit"]
+        followup = allocation["followup"]["search_queries"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("The launch is missing its bound search allocation") from exc
+    limits = (combined, preparation, followup)
+    if any(type(value) is not int for value in limits) or limits != (
+        EXPECTED_COMBINED_ARM,
+        EXPECTED_PREPARATION,
+        EXPECTED_FOLLOWUP,
+    ):
+        raise ValueError("The allocation is outside the milestone search budget")
+    return {
+        "control": combined,
+        "treatment": combined,
+        "components": preparation + 2 * followup,
+    }
+
+
+def validate_search_plan(
+    launch_dir, launch_sha256, configured_limits, reserved_prior_attempts
+):
+    root = Path(launch_dir).resolve(strict=True)
+    raw = (root / "launch.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != launch_sha256:
+        raise ValueError("The launch manifest changed")
+    manifest = json.loads(raw)
+    purpose = manifest["purpose"]
+    if purpose not in PHASE_MAX_TRIALS:
+        raise ValueError("Unexpected launch purpose")
+    trials = manifest["trials"]
+    if not 1 <= len(trials) <= PHASE_MAX_TRIALS[purpose] or (
+        purpose == "decision" and len(trials) != 45
+    ):
+        raise ValueError("The launch count is outside the approved phase")
+    if (
+        type(reserved_prior_attempts) is not int
+        or not 0 <= reserved_prior_attempts <= MILESTONE_LIMIT
+    ):
+        raise ValueError("The campaign's existing reservations must be known")
+    projected = 0
+    known_paths = set()
+    for trial in trials:
+        relative = trial["allocation_path"]
+        candidate = (root / relative).resolve(strict=True)
+        if not candidate.is_relative_to(root / "cases") or relative in known_paths:
+            raise ValueError("Unallocated or duplicate trial source")
+        known_paths.add(relative)
+        contents = candidate.read_bytes()
+        if hashlib.sha256(contents).hexdigest() != trial["allocation_sha256"]:
+            raise ValueError("A trial input changed")
+        limits = expected_search_limits(json.loads(contents))
+        if (
+            not isinstance(configured_limits, dict)
+            or any(type(value) is not int for value in configured_limits.values())
+            or configured_limits != limits
+        ):
+            raise ValueError(
+                "The runner's metered calls do not match the sealed trials"
+            )
+        projected += sum(limits.values())
+    if projected + reserved_prior_attempts > MILESTONE_LIMIT:
+        raise ValueError("The launch would exceed the remaining Brave budget")
+    return projected

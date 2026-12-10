@@ -22,7 +22,11 @@ PATH = "/res/v1/web/search"
 
 def check_ledger(ledger):
     meta = ledger.lstat()
-    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) & 0o077:
+    if (
+        not stat.S_ISDIR(meta.st_mode)
+        or meta.st_uid != os.getuid()
+        or stat.S_IMODE(meta.st_mode) & 0o077
+    ):
         raise PermissionError("search meter requires an owner-private ledger")
 
 
@@ -43,8 +47,10 @@ def summarize(ledger, unit_microusd):
             failed += 1
     unresolved = len(requests) - successful - failed
     return {
-        "attempted": len(requests), "billable_successes": successful,
-        "known_failed": failed, "unresolved": unresolved,
+        "attempted": len(requests),
+        "billable_successes": successful,
+        "known_failed": failed,
+        "unresolved": unresolved,
         "search_cost_microusd": (
             successful * unit_microusd
             if not unresolved and unit_microusd is not None
@@ -53,7 +59,13 @@ def summarize(ledger, unit_microusd):
     }
 
 
-def create_app(upstream, ledger, meter_key, max_calls, *, milestone_budget=None):
+def create_app(
+    upstream, ledger, meter_key, max_calls, *, milestone_budget=None, result_limit=None
+):
+    if result_limit is not None and (
+        type(result_limit) is not int or not 1 <= result_limit <= 5
+    ):
+        raise ValueError("A capped campaign permits at most five results per search")
     check_ledger(ledger)
     if not meter_key or max_calls < 1:
         raise ValueError("meter credential and positive call ceiling required")
@@ -64,7 +76,10 @@ def create_app(upstream, ledger, meter_key, max_calls, *, milestone_budget=None)
         supplied = request.headers.get("X-Subscription-Token", "").encode()
         if not hmac.compare_digest(supplied, meter_key.encode()):
             return JSONResponse({"error": "Invalid disposable search credential"}, 401)
-        if not request.query_params.get("q") or len(request.scope["query_string"]) > 32768:
+        if (
+            not request.query_params.get("q")
+            or len(request.scope["query_string"]) > 32768
+        ):
             return JSONResponse({"error": "Invalid search input"}, 400)
         if sum(1 for _ in ledger.glob("*.intent.json")) >= max_calls:
             return JSONResponse({"error": "Trial search ceiling reached"}, 429)
@@ -80,13 +95,38 @@ def create_app(upstream, ledger, meter_key, max_calls, *, milestone_budget=None)
         status = None
         result = None
         response_headers = {}
+        parameters = request.query_params.multi_items()
+        if result_limit is not None:
+            requested = request.query_params.get("count", "")
+            count = (
+                min(int(requested), result_limit)
+                if requested.isascii()
+                and requested.isdigit()
+                and len(requested) <= 3
+                and int(requested) > 0
+                else result_limit
+            )
+            parameters = [
+                (name, value)
+                for name, value in parameters
+                if name not in {"count", "result_filter"}
+            ]
+            parameters.extend((("count", str(count)), ("result_filter", "web")))
         try:
             async with upstream.stream(
-                "GET", PATH, params=request.query_params.multi_items(),
-                headers={"Accept":"application/json","Accept-Encoding":"identity"},
+                "GET",
+                PATH,
+                params=parameters,
+                headers={"Accept": "application/json", "Accept-Encoding": "identity"},
             ) as reply:
                 status = reply.status_code
-                for name in ("content-type", "retry-after", "x-ratelimit-limit", "x-ratelimit-reset", "x-ratelimit-remaining"):
+                for name in (
+                    "content-type",
+                    "retry-after",
+                    "x-ratelimit-limit",
+                    "x-ratelimit-reset",
+                    "x-ratelimit-remaining",
+                ):
                     if value := reply.headers.get(name):
                         response_headers[name] = value
                 data = bytearray()
@@ -94,14 +134,33 @@ def create_app(upstream, ledger, meter_key, max_calls, *, milestone_budget=None)
                     data.extend(part)
                     if len(data) > 16 * 1024 * 1024:
                         raise ValueError("search response limit exceeded")
+                if result_limit is not None and 200 <= status < 300:
+                    payload = json.loads(data)
+                    if not isinstance(payload, dict):
+                        raise ValueError("Unexpected search payload")
+                    web = payload.get("web", {})
+                    if not isinstance(web, dict):
+                        raise ValueError("Unexpected web result block")
+                    results = web.get("results", [])
+                    if not isinstance(results, list) or len(results) > count:
+                        raise ValueError(
+                            "Search violated its frozen source-result limit"
+                        )
                 result = bytes(data)
         except (ValueError, httpx.HTTPError):
             result = None
-        write_receipt(ledger / f"{identity}.json", {
-            "upstream_status": status,
-            "delivered": result is not None,
-        })
-        if milestone_budget is not None and status is not None and not 200 <= status < 300:
+        write_receipt(
+            ledger / f"{identity}.json",
+            {
+                "upstream_status": status,
+                "delivered": result is not None,
+            },
+        )
+        if (
+            milestone_budget is not None
+            and status is not None
+            and not 200 <= status < 300
+        ):
             milestone_budget.release_nonbillable(identity)
         if result is None or status is None:
             return JSONResponse({"error": "Search response unavailable"}, 502)
@@ -123,10 +182,16 @@ async def serve(args):
         timeout=20,
     ) as upstream:
         app = create_app(
-            upstream, args.ledger, meter_key, args.max_calls,
+            upstream,
+            args.ledger,
+            meter_key,
+            args.max_calls,
             milestone_budget=BraveBudget(args.milestone_budget),
+            result_limit=5,
         )
-        config = uvicorn.Config(app, host=args.bind_host, port=args.port, access_log=False)
+        config = uvicorn.Config(
+            app, host=args.bind_host, port=args.port, access_log=False
+        )
         await uvicorn.Server(config).serve()
 
 
@@ -136,7 +201,9 @@ def main():
     daemon = sub.add_parser("serve")
     daemon.add_argument("--ledger", type=Path, required=True)
     daemon.add_argument("--port", type=int, required=True)
-    daemon.add_argument("--bind-host", choices=("127.0.0.1","0.0.0.0"), default="127.0.0.1")
+    daemon.add_argument(
+        "--bind-host", choices=("127.0.0.1", "0.0.0.0"), default="127.0.0.1"
+    )
     daemon.add_argument("--max-calls", type=int, required=True)
     daemon.add_argument("--milestone-budget", type=Path, required=True)
     summary = sub.add_parser("summarize")
@@ -150,7 +217,7 @@ def main():
     else:
         if args.unit_microusd is not None and args.unit_microusd < 0:
             summary.error("unit price must be nonnegative")
-        print(json.dumps(summarize(args.ledger,args.unit_microusd), sort_keys=True))
+        print(json.dumps(summarize(args.ledger, args.unit_microusd), sort_keys=True))
 
 
 if __name__ == "__main__":
