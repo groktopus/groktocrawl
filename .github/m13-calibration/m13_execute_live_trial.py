@@ -44,7 +44,7 @@ def open_arm(stack, options, leaf, terminal):
     model_ledger, model_keeper = arm.seed_volume("model-ledger", options["meter"])
     search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
     bing = leaf == "components" and options.get("split_discovery") is True
-    search_leaf = "bing-discovery" if bing else "brave-meter"
+    search_leaf = "bing" if bing else "brave-meter"
     for name, module, volume, port, settings, argv in (
         (
             "model-meter",

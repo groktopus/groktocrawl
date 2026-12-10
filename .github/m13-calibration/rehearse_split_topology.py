@@ -38,11 +38,12 @@ def main():
         raise ValueError("Split-route rehearsal has live benchmark inputs")
     image = os.environ["M13_CANDIDATE_IMAGE"]
     meter = os.environ["M13_METER_IMAGE"]
-    owner = f"m13-split-fixture-{os.environ['GITHUB_RUN_ID']}"
+    owner = f"m13-live-{os.environ['GITHUB_RUN_ID']}-m13-000000000001-01"
     with TemporaryDirectory(prefix=owner) as path:
         with Window(owner, "components", Path(path)) as arm:
             volume, keeper = arm.seed_volume("search-ledger", meter)
-            leaf = "bing-discovery"
+            leaf = "bing"
+            assert len(arm.name(leaf)) <= 63
             arm.broker(
                 leaf,
                 meter,

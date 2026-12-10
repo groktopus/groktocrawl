@@ -202,7 +202,7 @@ class Window:
             user="999:1000",
         )
         search_url = (
-            f"http://{self.name('bing-discovery')}:8080"
+            f"http://{self.name('bing')}:8080"
             if bing
             else self._brave_search(config_file)
         )
