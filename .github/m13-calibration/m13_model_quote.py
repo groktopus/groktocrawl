@@ -8,8 +8,11 @@ def validate_quotes(quotes, required):
         raise ValueError('Gateway quote does not bind both model routes')
     for alias, quote in quotes.items():
         if (not isinstance(alias, str) or not alias or not isinstance(quote, dict)
-            or set(quote) != {'resolved_model', 'input_usd_per_token', 'output_usd_per_token', 'basis'}
-            or not all(isinstance(quote[k], str) and quote[k] for k in quote)):
+            or not {'resolved_model', 'input_usd_per_token', 'output_usd_per_token', 'basis'} <= set(quote)
+            or set(quote) - {'resolved_model', 'input_usd_per_token', 'output_usd_per_token', 'basis', 'accepted_reported_models'}
+            or not all(isinstance(quote[k], str) and quote[k] for k in ('resolved_model','input_usd_per_token','output_usd_per_token','basis'))
+            or not isinstance(quote.get('accepted_reported_models', []), list)
+            or any(not isinstance(x, str) or not x for x in quote.get('accepted_reported_models', []))):
             raise ValueError('Malformed gateway quote')
         try:
             rates = [Decimal(quote[k]) for k in ('input_usd_per_token', 'output_usd_per_token')]
@@ -31,10 +34,10 @@ def estimate(ledger, quotes):
         receipt = json.loads(target.read_bytes())
         alias = request.get('model')
         quote = quotes.get(alias)
-        if not isinstance(quote, dict) or set(quote) != {'resolved_model','input_usd_per_token','output_usd_per_token','basis'}:
+        if not isinstance(quote, dict) or not {'resolved_model','input_usd_per_token','output_usd_per_token','basis'} <= set(quote):
             return None
         if (not quote['basis'] or receipt.get('requested_model') != alias
-            or receipt.get('reported_model') != quote['resolved_model']
+            or receipt.get('reported_model') not in {quote['resolved_model'], *quote.get('accepted_reported_models', [])}
             or receipt.get('delivered') is not True or receipt.get('upstream_status') != 200):
             return None
         inputs, outputs = receipt.get('input_tokens'), receipt.get('output_tokens')

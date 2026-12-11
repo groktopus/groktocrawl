@@ -19,3 +19,10 @@ for required in (("a",), ("a","c")):
  try: validate_quotes(valid,required)
  except ValueError: continue
  raise AssertionError("unbound quote accepted")
+
+with tempfile.TemporaryDirectory() as tmp:
+ root=Path(tmp); ident='a'*32; (root/f'{ident}.intent.json').write_text(json.dumps({'model':'model'}))
+ f=root/f'{ident}.json'; q['model']['accepted_reported_models']=['model','gateway-fallback']
+ for reported in ('model','gateway-fallback'):
+  row['reported_model']=reported; f.write_text(json.dumps(row)); assert estimate(root,q)==0
+ row['reported_model']='unlisted'; f.write_text(json.dumps(row)); assert estimate(root,q) is None

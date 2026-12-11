@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_route46_continue]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -216,7 +216,7 @@ jobs:
             < qualification/.github/m13-calibration/rehearse-route46-budget.py
           container=''
           trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi' EXIT
-          for probe in test-route-allocation.py test-route-arm.py test-route-strata.py test-bing-cost.py test-model-quote.py test-route46-schedule.py test-route-reconciliation.py rehearse-route46.py; do
+          for probe in test-route-allocation.py test-route-arm.py test-route-strata.py test-bing-cost.py test-model-quote.py test-route46-schedule.py test-route-reconciliation.py test-route46-resume-synthetic.py rehearse-route46.py; do
             image="$M13_CANDIDATE_IMAGE"
             if [ "$probe" = test-route-reconciliation.py ]; then image="$M13_METER_IMAGE"; fi
             container=$(docker create -i --network none \
@@ -492,7 +492,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_route46'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_route46_continue'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -502,7 +502,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: route46
+      M13_ADMITTED_PHASE: route46-resume
       M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
       M13_CANDIDATE_TREE: fcb6fd89def78b91c16de4bcb7a2779bb4801f41
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
@@ -555,11 +555,13 @@ jobs:
           import sqlite3
           with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
               count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
-              assert count == (337, 337), "Campaign ledger has changed"
+              assert count == (341, 341), "Campaign ledger has changed"
               previous = ledger.execute("SELECT prior_attempts, allowance FROM split_post800 WHERE singleton=1").fetchone()
               assert previous == (315, 180), "Unexpected prior admission"
-              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("split_route46",)).fetchone()
-              assert exists is None, "Fresh decision already admitted"
+              row = ledger.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1").fetchone()
+              assert row == ("a60a96074c7884c2db77a240f90099899b352da5d2389a5b937cd7377a94a14f", 337, 156), "Prior decision changed"
+              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("route46_resume",)).fetchone()
+              assert exists is None, "Continuation already admitted"
           '
       - name: Execute the sealed held-out pairs
         shell: bash

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from m13_capped_search_policy import validate_search_plan
 from m13_model_quote import estimate as estimate_model, validate_quotes
+from m13_route46_resume import ARCHIVE as ROUTE46_ARCHIVE, load_archive as load_route46_archive, restore as restore_route46
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
@@ -308,6 +309,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "route46-resume":
+        budget.admit_route46_resume(config["digest"], config["decision_retry"]["archive_sha256"], config["projected"])
     elif config["phase"] == "route46":
         budget.admit_split_route46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "split-decision":
@@ -406,7 +409,8 @@ def execute_batch(root, launch, launch_sha, policy):
     entries = verified_entries(manifest_bytes, launch_sha)
     manifest = json.loads(manifest_bytes)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
-    route46 = workflow_phase == "route46"
+    route46_resume = workflow_phase == "route46-resume"
+    route46 = workflow_phase in ("route46", "route46-resume")
     if manifest["purpose"] == "decision":
         if (
             len(entries) != (46 if route46 else 45)
@@ -425,7 +429,13 @@ def execute_batch(root, launch, launch_sha, policy):
     observed = root / "trial-status"
     trials = root / "trials"
     retained_preparation = None
-    if resuming:
+    if route46_resume:
+        if policy.get("route46_resume_archive_sha256") != ROUTE46_ARCHIVE:
+            raise ValueError("Continuation requires the bound terminal prefix")
+        retained_case, retained_trial = restore_route46(
+            root, manifest, launch_sha, load_route46_archive(os.environ["M13_CANDIDATE_IMAGE"])
+        )
+    elif resuming:
         if policy.get("retained_prefix_sha256") != ARCHIVE:
             raise ValueError("Resume requires the bound retained prefix")
         _, retained_preparation = restore_prefix(
@@ -472,12 +482,13 @@ def execute_batch(root, launch, launch_sha, policy):
     )
     retry = policy.get("decision_retry")
     continuation = policy.get("continuation")
-    pending = manifest["trials"]
+    pending = manifest["trials"][1:] if route46_resume else manifest["trials"]
     known_failures: Counter[str] = Counter()
     policy["split_discovery"] = workflow_phase in {
         "split-decision",
         "retained-plan-resume",
         "route46",
+        "route46-resume",
     }
     policy["paired_route"] = route46
     if route46:
@@ -505,9 +516,9 @@ def execute_batch(root, launch, launch_sha, policy):
             or captured is not None
             or continuation is not None
             or budget["retained_reservations"]
-            != (337 if route46 else 248 if resuming else 315)
+            != (341 if route46_resume else 337 if route46 else 248 if resuming else 315)
             or budget["attempted_requests"]
-            != (337 if route46 else 248 if resuming else 315)
+            != (341 if route46_resume else 337 if route46 else 248 if resuming else 315)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
@@ -520,6 +531,8 @@ def execute_batch(root, launch, launch_sha, policy):
         }
         if resuming:
             retry = {"archive_sha256": ARCHIVE}
+        elif route46_resume:
+            retry = {"archive_sha256": ROUTE46_ARCHIVE}
         elif route46:
             previous = policy.get("route46_previous_sha256")
             if not isinstance(previous, str) or not re.fullmatch(
@@ -589,10 +602,25 @@ def execute_batch(root, launch, launch_sha, policy):
         if projected != 180:
             raise ValueError("The retained decision envelope changed")
         projected -= 4
+    if route46_resume:
+        if projected != 156:
+            raise ValueError("The retained route envelope changed")
+        projected -= 4
     if phase == "decision-continuation":
         if projected != 270:
             raise ValueError("The original decision envelope changed")
         projected = 6 * len(pending)
+    statuses = {}
+    if route46_resume:
+        first = manifest["trials"][0]
+        if (not combined_accounting_available(retained_trial, retained_case)
+            or not combined_completion_counts_available(retained_trial, retained_case, first["research_id"])
+            or not has_component_receipts(retained_trial / "receipts", retained_case, first["research_id"])
+            or any(estimate_model(retained_trial / "meter" / arm / "model", policy["model_gateway_quotes"]) is None
+                   for arm in ("control", "treatment"))):
+            raise ValueError("The retained terminal pair cannot satisfy decision accounting")
+        known_failures.update(ungradable_comparisons(retained_trial / "receipts", retained_case))
+        statuses["receipt_collected"] = 1
     campaign_ledger(
         "admit",
         launch_sha=launch_sha,
@@ -602,7 +630,6 @@ def execute_batch(root, launch, launch_sha, policy):
         captured_replay=captured,
         decision_retry=retry,
     )
-    statuses = {}
     # Stop when a frozen release gate can no longer pass.
     required_pairs = (9 * len(entries) + 9) // 10
     for row in pending:
@@ -711,6 +738,7 @@ def main():
             "decision-continuation": "decision",
             "split-decision": "decision",
             "route46": "decision",
+            "route46-resume": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

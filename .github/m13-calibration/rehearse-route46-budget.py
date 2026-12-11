@@ -283,6 +283,17 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         pass
     else:
         raise AssertionError("Route46 admitted twice")
+    for index in range(4):
+        assert ledger.reserve(f"retained-{index}", decision_retry=new_launch)
+    archive = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
+    for bad_archive, bad_allowance in (("0" * 64, 152), (archive, 153)):
+        try: ledger.admit_route46_resume(new_launch, bad_archive, bad_allowance)
+        except ValueError: continue
+        raise AssertionError("Invalid continuation admitted")
+    ledger.admit_route46_resume(new_launch, archive, 152)
+    try: ledger.admit_route46_resume(new_launch, archive, 152)
+    except ValueError: pass
+    else: raise AssertionError("Continuation admitted twice")
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(
@@ -292,7 +303,7 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
                 range(200),
             )
         )
-    assert sum(admitted) == 156
+    assert sum(admitted) == 152
     ledger.release_nonbillable(f"fresh-{admitted.index(True)}")
     assert not ledger.reserve("over-cap", decision_retry=new_launch)
     with closing(ledger.connect()) as db, db:

@@ -932,6 +932,20 @@ class BraveBudget:
             return None
         return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1").fetchone()
 
+    def admit_route46_resume(self, launch, archive, projected):
+        expected = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
+        if (not isinstance(launch, str) or not re.fullmatch(r"[a-f0-9]{64}", launch)
+            or archive != expected or type(projected) is not int or projected != 152):
+            raise ValueError("Invalid retained decision continuation")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (self.split_route46_admission(connection) != (launch, 337, 156)
+                or connection.execute("SELECT 1 FROM sqlite_schema WHERE name='route46_resume'").fetchone() is not None
+                or connection.execute("SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches", (launch,)).fetchone() != (341,341,4)):
+                raise ValueError("The retained decision ledger does not match")
+            connection.execute("CREATE TABLE route46_resume (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=341), remaining INTEGER NOT NULL CHECK(remaining=152))")
+            connection.execute("INSERT INTO route46_resume VALUES (1,?,?,341,152)",(launch,archive))
+
     def admit_split_route46(self, launch, previous, projected):
         if (not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in (launch, previous))
             or launch == previous or type(projected) is not int or projected != 156):
