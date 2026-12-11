@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import m13_execute_work_order as work
 import m13_route46_resume as resume
-fixture=runpy.run_path(str(Path(__file__).with_name('rehearse-route46.py')))
+fixture=runpy.run_path(str(Path(work.__file__).with_name('rehearse-route46.py')))
 manifest=fixture['manifest']; launch=fixture['launch']; launch_sha=fixture['launch_sha']; policy=fixture['policy']; first=manifest['trials'][0]
 case=f"{first['case_id']}-{first['repetition']:02d}"
 with tempfile.TemporaryDirectory() as temp:
