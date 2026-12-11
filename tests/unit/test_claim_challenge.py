@@ -749,6 +749,46 @@ def test_issue_excerpt_without_claimed_version_is_not_promoted(
     )
 
 
+@pytest.mark.parametrize(
+    ("context", "cite_context", "expected"),
+    [
+        ("The release guide discusses unrelated logging settings.", True, "unresolved"),
+        ("Version 4.2 has grouped error filtering.", True, "supported"),
+        ("Version 4.2 has grouped error filtering.", False, "unresolved"),
+    ],
+)
+def test_versioned_claim_requires_version_in_cited_mixed_evidence(
+    packet, context, cite_context, expected
+):
+    issue_text = "The old release lacks grouped error filtering."
+    issue = _capture("historical-issue", issue_text, issue_text).model_copy(
+        update={"source_kind": "github_issue"}
+    )
+    documentation = _capture("release-guide", context, context)
+    changed = ChallengePacket.model_validate(
+        packet.model_copy(
+            update={
+                "proposal": packet.proposal.model_copy(
+                    update={"claim": "Version 4.2 has grouped error filtering."}
+                ),
+                "evidence": (issue, documentation),
+            }
+        )
+    )
+    attempt = _attempt(changed)
+    cited = (issue.passages[0].passage_id,)
+    if cite_context:
+        cited += (documentation.passages[0].passage_id,)
+    attempt = attempt.model_copy(
+        update={
+            "assessment": attempt.assessment.model_copy(
+                update={"evidence_span_ids": cited}
+            )
+        }
+    )
+    assert assess_claim(changed, attempt).disposition == expected
+
+
 def test_issue_guard_uses_source_identity_when_excerpt_omits_adapter_header(packet):
     claim = "Version 4.2 lacks grouped error filtering."
     quote = "The old release lacks grouped error filtering."
