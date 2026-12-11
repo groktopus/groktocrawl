@@ -2,9 +2,10 @@
 
 import asyncio
 import json
+import logging
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from ..exceptions import RetryableRateLimitError
 from ..experimental.canonical import admit_canonical_json
@@ -12,6 +13,8 @@ from ..experimental.knowledge import Digest, Identity, text_digest
 from ..experimental.knowledge_context import Count, StrictRecord
 from ..llm import LLMClient, ProviderOutputError
 from .claim_challenge import MAX_CHALLENGE_CLAIMS, ChallengeBudget, ClaimProposal
+
+logger = logging.getLogger(__name__)
 
 _PLAN_SCHEMA = "claim-challenge-proposals/1"
 _MAX_INPUT_CHARS = 24_000
@@ -122,7 +125,30 @@ async def propose_challenges(
         )
     try:
         reply = _PlannerReply.model_validate_json(document.data)
-    except ValueError:
+    except ValidationError as exc:
+        # Never log the model output, error locations, or error messages: these
+        # may contain user or source text. Map only known validator categories.
+        allowed = {
+            "extra_forbidden",
+            "literal_error",
+            "missing",
+            "string_too_long",
+            "string_too_short",
+            "string_type",
+            "too_long",
+            "tuple_type",
+        }
+        categories = sorted(
+            {
+                error["type"] if error["type"] in allowed else "other"
+                for error in exc.errors(
+                    include_input=False, include_context=False, include_url=False
+                )
+            }
+        )
+        logger.warning(
+            "Claim planner response failed record validation: %s", ", ".join(categories)
+        )
         return ClaimPlanResult(
             status="invalid_output",
             invalid_output_stage="record",
