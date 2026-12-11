@@ -692,3 +692,58 @@ def test_report_rendering_preserves_resolvable_passage_and_escapes_model_markup(
             f"offsets {passage.start}–{passage.end})",
         ]
     )
+
+
+@pytest.mark.parametrize(
+    ("claim", "issue", "verdict", "expected"),
+    [
+        (
+            "In Python 3.12 the filter is unavailable.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\nThe filter is unavailable.",
+            "supported",
+            "unresolved",
+        ),
+        (
+            "In Python 3.12 the filter is unavailable.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: open\n---\nThe filter is unavailable in 3.12.",
+            "supported",
+            "supported",
+        ),
+        (
+            "In Python 3.12 the filter is unavailable.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\nThe filter is unavailable in 3.120.",
+            "supported",
+            "unresolved",
+        ),
+        (
+            "The filter was unavailable when the issue was filed.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\nThe filter is unavailable.",
+            "supported",
+            "supported",
+        ),
+        (
+            "In Python 3.12 the filter is unavailable.",
+            "Official documentation for Python 3.12 says the filter is unavailable.",
+            "supported",
+            "supported",
+        ),
+        (
+            "In Python 3.12 the filter is unavailable.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\nThe filter is available.",
+            "contradicted",
+            "contradicted",
+        ),
+    ],
+)
+def test_issue_excerpt_without_claimed_version_is_not_promoted(
+    packet, claim, issue, verdict, expected
+):
+    proposal = packet.proposal.model_copy(update={"claim": claim})
+    capture = _capture("issue-snapshot", issue, issue)
+    changed = ChallengePacket.model_validate(
+        packet.model_copy(update={"proposal": proposal, "evidence": (capture,)})
+    )
+    assert (
+        assess_claim(changed, _attempt(changed, verdict=verdict)).disposition
+        == expected
+    )

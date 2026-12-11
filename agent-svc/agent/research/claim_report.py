@@ -76,6 +76,35 @@ def _passages(
     return tuple(result)
 
 
+# Necessary, not sufficient: an issue excerpt about a versioned claim needs
+# to identify that version before it can support the claim. A version mention
+# alone does not establish that the issue was resolved in that release.
+_VERSION = re.compile(r"(?<![\w.])\d+\.\d+(?:\.\d+)?(?!\w|\.\d)")
+_GITHUB_ISSUE_HEADER = re.compile(
+    r"\A---\s*\n(?:(?!---\s*$).)*?^source:\s*github-social-adapter\s*$"
+    r"(?:(?!---\s*$).)*?^resource:\s*issue\s*$",
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _missing_issue_version(
+    packet: ChallengePacket, cited: tuple[str, ...], contrary: tuple[str, ...]
+) -> bool:
+    versions = set(_VERSION.findall(packet.proposal.claim))
+    if not versions:
+        return False
+    supporting = set(cited) - set(contrary)
+    passages = [
+        p.quote
+        for source in packet.evidence
+        for p in source.passages
+        if p.passage_id in supporting
+    ]
+    if not passages or not all(_GITHUB_ISSUE_HEADER.search(text) for text in passages):
+        return False
+    return not versions <= set(_VERSION.findall("\n".join(passages)))
+
+
 def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimFinding:
     def finding(
         disposition: Disposition, reason: str, passage_ids: tuple[str, ...] = ()
@@ -110,6 +139,14 @@ def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimF
         return finding("unresolved", "The verdict cited unavailable evidence.")
 
     state = verdict.verdict
+    if state == "supported" and _missing_issue_version(
+        packet, verdict.evidence_span_ids, verdict.contradiction_span_ids
+    ):
+        return finding(
+            "unresolved",
+            "The cited issue excerpts do not identify the version in the claim.",
+            verdict.evidence_span_ids,
+        )
     if state == "supported" or state == "contradicted":
         if verdict.confidence < _MIN_CONFIDENCE:
             return finding(
