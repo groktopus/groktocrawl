@@ -215,6 +215,30 @@ def combined_research(
                         if challenge_task is not None:
                             challenge_task.cancel()
                             await asyncio.gather(challenge_task, return_exceptions=True)
+            synthesis = result.get("result")
+            if not isinstance(synthesis, str) or not synthesis.strip():
+                raise ValueError(
+                    "Combined benchmark requires a completed Markdown synthesis"
+                )
+            # An empty plan is a recorded abstention, not a verified answer.
+            # Preserve the ordinary result and say explicitly that no check ran.
+            if (
+                checked is not None
+                and checked.outcome == "unavailable_plan"
+                and checked.plan is not None
+                and checked.plan.status == "no_consequential_claim"
+                and not checked.plan.proposals
+                and not checked.assessments
+            ):
+                outcome = "unverified_no_claim"
+                return {
+                    **result,
+                    "result": (
+                        f"{synthesis}\n\n"
+                        "Claim checking did not identify a claim to assess. "
+                        "No claims in this answer were verified by this check."
+                    ),
+                }
             if (
                 checked is None
                 or checked.outcome != "complete"
@@ -224,11 +248,6 @@ def combined_research(
                 )
             ):
                 raise RuntimeError("Unassessed combined benchmark job")
-            synthesis = result.get("result")
-            if not isinstance(synthesis, str) or not synthesis.strip():
-                raise ValueError(
-                    "Combined benchmark requires a completed Markdown synthesis"
-                )
             report = render_claim_findings(
                 tuple(item.finding for item in checked.assessments)
             )

@@ -650,3 +650,60 @@ async def test_combined_job_stops_challenge_with_ordinary_work(
         json.loads((directory / "provider-calls.json").read_bytes())["outcome"]
         == "failed"
     )
+
+
+@pytest.mark.asyncio
+async def test_combined_empty_plan_returns_ordinary_answer_as_unverified(
+    allocation, first_pass, monkeypatch, tmp_path
+):
+    """An explicit planner abstention preserves the answer without claiming a check."""
+    planner = AsyncMock(spec=LLMClient)
+    planner.model = "planner"
+    planner.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps({"schema_version": "claim-challenge-proposals/1", "proposals": []}),
+        resolved_model="planner",
+    )
+    verifier = AsyncMock(spec=LLMClient)
+    verifier.model = "verifier"
+    search = AsyncMock()
+    fetch = AsyncMock()
+
+    @asynccontextmanager
+    async def adapters():
+        yield ShadowAdapters(
+            planner,
+            verifier,
+            VerifierRoute(name="fixture", expected_model="verifier"),
+            search,
+            fetch,
+        )
+
+    async def ordinary(**kwargs):
+        await kwargs["first_pass_observer"](first_pass)
+        return {"result": "The supplied evidence cannot determine this.", "sources": []}
+
+    monkeypatch.setattr(serve_m13_candidate, "open_shadow_adapters", adapters)
+    directory = tmp_path / "no-claim"
+    candidate = serve_m13_candidate.combined_research(ordinary, allocation, directory)
+    response = await candidate(
+        prompt=allocation.objective,
+        search_type="deep",
+        max_credits=allocation.total_credits,
+    )
+    assert response["result"].startswith("The supplied evidence cannot determine this.")
+    assert "No claims in this answer were verified" in response["result"]
+    receipt = read_shadow_receipt(
+        directory,
+        scope_id=allocation.scope_id,
+        research_id=allocation.research_id,
+        arm="targeted_followup",
+    )
+    assert receipt.result.plan.status == "no_consequential_claim"
+    assert receipt.result.outcome == "unavailable_plan"
+    assert receipt.result.assessments == []
+    assert json.loads((directory / "provider-calls.json").read_bytes())["outcome"] == (
+        "unverified_no_claim"
+    )
+    verifier.generate_with_provenance.assert_not_awaited()
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
