@@ -662,3 +662,8 @@ jobs:
           for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py; do
             docker start -ai "$container" < "qualification/.github/m13-independent/$probe"
           done
+      - name: Verify actual isolated worker volumes
+        shell: bash
+        env:
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+        run: python3 qualification/.github/m13-independent/test_real_volume.py
