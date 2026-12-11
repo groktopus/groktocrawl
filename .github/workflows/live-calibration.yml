@@ -119,9 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_COMPONENT_FIX_REVISION: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
-      M13_COMPONENT_IMAGE: m13-retained-component:${{ github.run_id }}
-      M13_CANDIDATE_REVISION: 664d29bfb12f2c33a9e1d3250f18dc1cfb3b2cb3
+      M13_CANDIDATE_REVISION: 3417d56774bc883797e30bd61662a458b17fec15
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -129,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 664d29bfb12f2c33a9e1d3250f18dc1cfb3b2cb3
+          ref: 3417d56774bc883797e30bd61662a458b17fec15
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -137,19 +135,13 @@ jobs:
           ref: ${{ github.sha }}
           path: qualification
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: a9e1ef4b4213ea3245c98ae011fb48d9a91c48fb
-          path: component-fix
-          fetch-depth: 2
-          persist-credentials: false
       - name: Build exact follow-up candidate and disposable relay runtime
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = f50ca2cf408c580ab2efbe5931792fdd09cc6f86
+          test "$tree" = 963efe782623ecef362ccd6d900b8d12cb304654
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -165,10 +157,9 @@ jobs:
           cp qualification/.github/m13-calibration/m13_bing_discovery.py "$scratch/meter/"
           printf 'FROM %s\nCOPY *.py /benchmark/scripts/\n' "$M13_CANDIDATE_IMAGE" > "$scratch/meter/Dockerfile"
           docker build --tag "$M13_METER_IMAGE" "$scratch/meter"
-          bash qualification/.github/m13-calibration/build-retained-control.sh component-fix             "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" "$M13_COMPONENT_FIX_REVISION"
-      - name: Rehearse retained fixed-control packet in the exact overlay
+      - name: Rehearse retained fixed-control packet on the merged candidate
         shell: bash
-        run: docker run --rm -i --network none --entrypoint python "$M13_COMPONENT_IMAGE" - < qualification/.github/m13-calibration/rehearse-retained-control-overlay.py
+        run: docker run --rm -i --network none --entrypoint python "$M13_CANDIDATE_IMAGE" - < qualification/.github/m13-calibration/rehearse-retained-control-overlay.py
       - name: Verify the retry entry points without network
         shell: bash
         run: |
@@ -229,7 +220,7 @@ jobs:
       - name: Remove task-owned images
         if: always()
         shell: bash
-        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" "$M13_COMPONENT_IMAGE" >/dev/null 2>&1 || true
+        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
 
   model-contract-smoke:
     if: >-
