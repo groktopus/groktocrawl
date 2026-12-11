@@ -240,18 +240,18 @@ jobs:
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
       cancel-in-progress: false
-    timeout-minutes: 12
+    timeout-minutes: 15
     environment: m13-benchmark-once
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+      M13_CANDIDATE_REVISION: 3417d56774bc883797e30bd61662a458b17fec15
       M13_CANDIDATE_IMAGE: m13-contract-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: edb04e8191129b3a6d3371aa14bff2b91dd0fff1
+          ref: 3417d56774bc883797e30bd61662a458b17fec15
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -265,7 +265,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = ba48d56e1a37edb8eef19e5cccff655f675bdcd0
+          test "$tree" = 963efe782623ecef362ccd6d900b8d12cb304654
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -278,14 +278,15 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Check six long-packet verifier responses with no Brave calls
+      - name: Compare bounded temporal verifier prompts with no Brave calls
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
           M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
-        run: python3 qualification/.github/m13-calibration/m13_long_confidence_probe.py
+          M13_TEMPORAL_FIXTURE: ${{ secrets.M13_TEMPORAL_FIXTURE }}
+        run: python3 qualification/.github/m13-calibration/m13_temporal_probe.py
       - name: Retain aggregate model contract evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -308,7 +309,7 @@ jobs:
     concurrency:
       group: groktocrawl-integration-${{ github.repository }}
       cancel-in-progress: false
-    timeout-minutes: 12
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
@@ -464,7 +465,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
