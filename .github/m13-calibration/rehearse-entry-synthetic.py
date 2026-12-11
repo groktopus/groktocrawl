@@ -55,8 +55,8 @@ budget = {
         "requalification": {"ceiling": 7},
         "decision": {"ceiling": 315},
     },
-    "retained_reservations": 260,
-    "attempted_requests": 260,
+    "retained_reservations": 315,
+    "attempted_requests": 315,
 }
 
 def exercise(*, missing=False, invalid=False, ungradable=False):
@@ -66,7 +66,7 @@ def exercise(*, missing=False, invalid=False, ungradable=False):
         if action == "status":
             return budget
         assert action == "admit" and kwargs["projected"] == 180
-        assert kwargs["decision_retry"]["stopped_launch"] == "5456af2d8192899c5026de39e1d1580559ae6010e03a46600b793edea768363e"
+        assert kwargs["decision_retry"]["stopped_launch"] == "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789"
     def execution(*args, **kwargs):
         calls.append(("execute", {}))
     with TemporaryDirectory() as temp:

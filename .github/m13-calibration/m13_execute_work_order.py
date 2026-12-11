@@ -289,7 +289,7 @@ if config["action"] == "admit":
         )
     elif config["phase"] == "split-decision":
         recovery = config["decision_retry"]
-        budget.admit_split_post796(
+        budget.admit_split_post800(
             config["digest"], recovery["stopped_launch"], recovery["proof"], config["projected"],
         )
     elif config["phase"] == "retained-plan-resume":
@@ -466,17 +466,17 @@ def execute_batch(root, launch, launch_sha, policy):
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"] != (248 if resuming else 260)
-            or budget["attempted_requests"] != (248 if resuming else 260)
+            or budget["retained_reservations"] != (248 if resuming else 315)
+            or budget["attempted_requests"] != (248 if resuming else 315)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 244 if resuming else 260
+        prior = 244 if resuming else 315
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
-            "stopped_launch": "5456af2d8192899c5026de39e1d1580559ae6010e03a46600b793edea768363e",
+            "stopped_launch": "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789",
         }
         if resuming:
             retry = {"archive_sha256": ARCHIVE}

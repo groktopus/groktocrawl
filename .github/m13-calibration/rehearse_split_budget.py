@@ -221,6 +221,12 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             pass
         else:
             raise AssertionError("Old launch escaped the database fence")
+    for index in range(55):
+        assert ledger.reserve(f"post796-retained-{index}", decision_retry=new_launch)
+    previous_launch = new_launch
+    new_launch = "4" * 64
+    ledger.admit_split_post800(new_launch, previous_launch, proof, 180)
+    assert not ledger.reserve("post796-stale", decision_retry=previous_launch)
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(pool.map(
             lambda index: ledger.reserve(f"fresh-{index}", decision_retry=new_launch),
@@ -240,5 +246,5 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             pass
         else:
             raise AssertionError("Direct dispatch exceeded the attempt limit")
-    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 440
+    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 495
 print("Disposable ledger admitted exactly 180 attempts and rejected stale and excess dispatches.")

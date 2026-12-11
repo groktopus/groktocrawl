@@ -9,6 +9,7 @@ EXTENSION_LIMIT = 384
 CONFIDENCE_SPLIT_LIMIT = 406
 RETAINED_PLAN_SPLIT_LIMIT = 424
 PROPOSED_DECISION_LIMIT = 440
+POST800_DECISION_LIMIT = 495
 PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
 EXPECTED_PREPARATION = 1
 EXPECTED_FOLLOWUP = 1
@@ -73,11 +74,13 @@ def validate_search_plan(
         ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and reserved_prior_attempts == 260:
         ceiling = PROPOSED_DECISION_LIMIT
+    if split_discovery and reserved_prior_attempts == 315:
+        ceiling = POST800_DECISION_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if approved_extension and (
@@ -108,7 +111,7 @@ def validate_search_plan(
             or allocation["deadline_ms"] != 120_000
         ):
             raise ValueError("The repaired candidate requires its rehearsed time allowance")
-        if split_discovery and reserved_prior_attempts in (244, 260) and (
+        if split_discovery and reserved_prior_attempts in (244, 260, 315) and (
             allocation.get("reuse_combined_claim_plan") is not True
         ):
             raise ValueError("Every retained-plan trial must use the serving planner receipt")
