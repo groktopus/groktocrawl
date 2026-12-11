@@ -514,7 +514,7 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
             launch,
             digest,
             policy["search_max"],
-            337,
+            345,
             require_reuse=True,
             split_discovery=True,
             paired_route=True,

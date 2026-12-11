@@ -309,6 +309,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "fresh46":
+        budget.admit_fresh46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "route46-resume":
         budget.admit_route46_resume(config["digest"], config["decision_retry"]["archive_sha256"], config["projected"])
     elif config["phase"] == "route46":
@@ -410,7 +412,7 @@ def execute_batch(root, launch, launch_sha, policy):
     manifest = json.loads(manifest_bytes)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     route46_resume = workflow_phase == "route46-resume"
-    route46 = workflow_phase in ("route46", "route46-resume")
+    route46 = workflow_phase == "fresh46"
     if manifest["purpose"] == "decision":
         if (
             len(entries) != (46 if route46 else 45)
@@ -489,6 +491,7 @@ def execute_batch(root, launch, launch_sha, policy):
         "retained-plan-resume",
         "route46",
         "route46-resume",
+        "fresh46",
     }
     policy["paired_route"] = route46
     if route46:
@@ -516,15 +519,15 @@ def execute_batch(root, launch, launch_sha, policy):
             or captured is not None
             or continuation is not None
             or budget["retained_reservations"]
-            != (341 if route46_resume else 337 if route46 else 248 if resuming else 315)
+            != (341 if route46_resume else 345 if route46 else 248 if resuming else 315)
             or budget["attempted_requests"]
-            != (341 if route46_resume else 337 if route46 else 248 if resuming else 315)
+            != (341 if route46_resume else 345 if route46 else 248 if resuming else 315)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 337 if route46 else 244 if resuming else 315
+        prior = 345 if route46 else 244 if resuming else 315
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
             "stopped_launch": "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789",
@@ -534,7 +537,7 @@ def execute_batch(root, launch, launch_sha, policy):
         elif route46_resume:
             retry = {"archive_sha256": ROUTE46_ARCHIVE}
         elif route46:
-            previous = policy.get("route46_previous_sha256")
+            previous = policy.get("fresh46_previous_sha256")
             if not isinstance(previous, str) or not re.fullmatch(
                 r"[a-f0-9]{64}", previous
             ):
@@ -739,6 +742,7 @@ def main():
             "split-decision": "decision",
             "route46": "decision",
             "route46-resume": "decision",
+            "fresh46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

@@ -54,7 +54,7 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         launch_root,
         launch_sha,
         {"control": 2, "treatment": 2, "components": 2},
-        337,
+        345,
         require_reuse=True,
         split_discovery=True,
         paired_route=True,

@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "default_serving_engine": "brave",
         "alternate_serving_engine": "bing-rss",
         "alternate_allocation_paths": [
-            x["allocation_path"] for x in plan["trials"][:7]
+            x["allocation_path"] for x in plan["trials"][:9]
         ],
     }
     raw = json.dumps(plan, sort_keys=True).encode()
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
     meter = root / "meters"
     meter.mkdir(mode=0o700)
     windows = []
-    for index in (0, 7):
+    for index in (0, 9):
         row = plan["trials"][index]
         trial = f"{row['case_id']}-{row['repetition']:02}"
         pair = receipts / f"deep-{trial}"

@@ -76,20 +76,20 @@ def validate_search_plan(
         ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and reserved_prior_attempts == 260:
         ceiling = PROPOSED_DECISION_LIMIT
-    if split_discovery and reserved_prior_attempts in (315, 337):
+    if split_discovery and reserved_prior_attempts in (315, 345):
         ceiling = POST800_DECISION_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 337)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 345)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     if paired_route and (
-        not split_discovery or not require_reuse or reserved_prior_attempts != 337
+        not split_discovery or not require_reuse or reserved_prior_attempts != 345
     ):
         raise ValueError("Paired-route decision requires the settled split ledger")
-    if reserved_prior_attempts == 337 and not paired_route:
+    if reserved_prior_attempts == 345 and not paired_route:
         raise ValueError("The settled ledger requires the paired-route decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
@@ -125,9 +125,9 @@ def validate_search_plan(
         ):
             raise ValueError("Invalid paired-serving-route overlay")
         alternate_paths = set(overlay["alternate_allocation_paths"])
-        if len(alternate_paths) != 7 or len(overlay["alternate_allocation_paths"]) != 7:
+        if len(alternate_paths) != 9 or len(overlay["alternate_allocation_paths"]) != 9:
             raise ValueError(
-                "Paired-route decision requires exactly seven distinct alternate pairs"
+                "Paired-route decision requires exactly nine distinct alternate pairs"
             )
     for trial in trials:
         relative = trial["allocation_path"]
@@ -154,7 +154,7 @@ def validate_search_plan(
             )
         if (
             split_discovery
-            and reserved_prior_attempts in (244, 260, 315, 337)
+            and reserved_prior_attempts in (244, 260, 315, 345)
             and (allocation.get("reuse_combined_claim_plan") is not True)
         ):
             raise ValueError(
@@ -181,6 +181,6 @@ def validate_search_plan(
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
-    if split_discovery and projected != (156 if paired_route else 180):
+    if split_discovery and projected != (148 if paired_route else 180):
         raise ValueError("Split decision does not match its authorized ceiling")
     return projected

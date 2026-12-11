@@ -41,7 +41,7 @@ assign = [
     if c.comparison == "combined_job"
     for r in range(1, c.repetitions + 1)
 ]
-ceilings = {k: ("bing-rss" if i < 7 else "brave") for i, k in enumerate(assign)}
+ceilings = {k: ("bing-rss" if i < 9 else "brave") for i, k in enumerate(assign)}
 rows = []
 for c in f.cases:
     for rep in range(1, c.repetitions + 1):
@@ -80,17 +80,17 @@ d = Dossier.model_validate_json(
 out = report(f, d, ceilings)
 low = out["strata"]["bing-rss"]["combined_job"]
 assert (
-    low["allocated_pairs"] == 7
-    and low["gradable_pairs"] == 6
-    and low["latency_delta_ms"]["paired_count"] == 6
+    low["allocated_pairs"] == 9
+    and low["gradable_pairs"] == 8
+    and low["latency_delta_ms"]["paired_count"] == 8
     and low["latency_delta_ms"]["mean"] == 10
     and low["latency_delta_ms"]["p95"] == 10
     and low["cost_delta_microusd"]["paired_count"] == 0
     and low["cost_delta_microusd"]["mean"] is None
 )
 assert (
-    out["strata"]["brave"]["combined_job"]["allocated_pairs"] == 39
-    and low["metrics"]["false"]["allocated_pairs"] == 7
+    out["strata"]["brave"]["combined_job"]["allocated_pairs"] == 37
+    and low["metrics"]["false"]["allocated_pairs"] == 9
     and low["metrics"]["false"]["control"] == 0
 )
 for bad in (

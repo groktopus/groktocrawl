@@ -20,7 +20,7 @@ def sealed_routes(launch, launch_sha, candidate_revision):
         launch,
         launch_sha,
         {"control": 2, "treatment": 2, "components": 2},
-        337,
+        345,
         require_reuse=True,
         split_discovery=True,
         paired_route=True,
@@ -61,8 +61,8 @@ def report(freeze, dossier, routes):
     ):
         raise ValueError("Routes must bind each assigned pair exactly once")
     if (
-        list(routes.values()).count("brave") != 39
-        or list(routes.values()).count("bing-rss") != 7
+        list(routes.values()).count("brave") != 37
+        or list(routes.values()).count("bing-rss") != 9
     ):
         raise ValueError("Route strata do not match the 46-pair plan")
     output = {"status": "descriptive-not-a-release-decision", "strata": {}}

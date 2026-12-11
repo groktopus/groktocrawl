@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_route46_continue]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -119,7 +119,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+      M13_CANDIDATE_REVISION: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
       M13_CANDIDATE_IMAGE: m13-route-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-route-meter:${{ github.run_id }}
       BASE_REVISION: bdef54640566895c23c782d5826c03f56b88d771
@@ -127,7 +127,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+          ref: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -141,7 +141,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = fcb6fd89def78b91c16de4bcb7a2779bb4801f41
+          test "$tree" = f56485101b9283b0f828bc92205f3d0dec960935
           git diff --exit-code "$BASE_REVISION" HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -213,10 +213,10 @@ jobs:
           docker run --rm -i --network none \
             -e PYTHONPATH=/benchmark/agent-svc:/benchmark:/benchmark/scripts \
             --entrypoint python "$M13_METER_IMAGE" - /tmp \
-            < qualification/.github/m13-calibration/rehearse-route46-budget.py
+            < qualification/.github/m13-calibration/rehearse-fresh46-budget.py
           container=''
           trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi' EXIT
-          for probe in test-route-allocation.py test-route-arm.py test-route-strata.py test-bing-cost.py test-model-quote.py test-route46-schedule.py test-route-reconciliation.py test-route46-resume-synthetic.py rehearse-route46.py; do
+          for probe in test-route-allocation.py test-route-arm.py test-route-strata.py test-bing-cost.py test-model-quote.py test-route46-schedule.py test-route-reconciliation.py rehearse-fresh46.py; do
             image="$M13_CANDIDATE_IMAGE"
             if [ "$probe" = test-route-reconciliation.py ]; then image="$M13_METER_IMAGE"; fi
             container=$(docker create -i --network none \
@@ -270,13 +270,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+      M13_CANDIDATE_REVISION: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
       M13_CANDIDATE_IMAGE: m13-contract-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+          ref: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -290,7 +290,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = fcb6fd89def78b91c16de4bcb7a2779bb4801f41
+          test "$tree" = f56485101b9283b0f828bc92205f3d0dec960935
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -304,7 +304,7 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Inspect verifier passage binding on retired development evidence
+      - name: Compare verifier guard on private development cases
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
@@ -492,7 +492,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      false && github.run_attempt == 1 && inputs.mode == 'budgeted_route46_continue'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_fresh46'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -502,9 +502,9 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: route46-resume
-      M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
-      M13_CANDIDATE_TREE: fcb6fd89def78b91c16de4bcb7a2779bb4801f41
+      M13_ADMITTED_PHASE: fresh46
+      M13_CANDIDATE_REVISION: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
+      M13_CANDIDATE_TREE: f56485101b9283b0f828bc92205f3d0dec960935
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -514,7 +514,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+          ref: 537dad4b7da3b63731ce868342a747ba1d2e6dfc
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -555,13 +555,15 @@ jobs:
           import sqlite3
           with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
               count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
-              assert count == (341, 341), "Campaign ledger has changed"
+              assert count == (345, 345), "Campaign ledger has changed"
               previous = ledger.execute("SELECT prior_attempts, allowance FROM split_post800 WHERE singleton=1").fetchone()
               assert previous == (315, 180), "Unexpected prior admission"
-              row = ledger.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1").fetchone()
-              assert row == ("a60a96074c7884c2db77a240f90099899b352da5d2389a5b937cd7377a94a14f", 337, 156), "Prior decision changed"
-              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("route46_resume",)).fetchone()
-              assert exists is None, "Continuation already admitted"
+              prior = ledger.execute("SELECT launch_sha256,prior_attempts,allowance FROM split_route46 WHERE singleton=1").fetchone()
+              assert prior == ("a60a96074c7884c2db77a240f90099899b352da5d2389a5b937cd7377a94a14f",337,156), "Prior decision changed"
+              resume = ledger.execute("SELECT prior_attempts,remaining FROM route46_resume WHERE singleton=1").fetchone()
+              assert resume == (341,152), "Retained continuation changed"
+              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("fresh46_decision",)).fetchone()
+              assert exists is None, "Fresh decision already admitted"
           '
       - name: Execute the sealed held-out pairs
         shell: bash

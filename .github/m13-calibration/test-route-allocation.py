@@ -55,8 +55,8 @@ with tempfile.TemporaryDirectory() as temp:
         i: [row for row in rows if int(row["case_id"][4:], 16) % 3 == i]
         for i in range(3)
     }
-    chosen = [*groups[0][:3], *groups[1][:2], *groups[2][:2]]
-    assert len(chosen) == len({x["allocation_path"] for x in chosen}) == 7
+    chosen = [*groups[0][:3], *groups[1][:3], *groups[2][:3]]
+    assert len(chosen) == len({x["allocation_path"] for x in chosen}) == 9
     manifest["qualification_route_overlay"] = {
         "schema_version": "m13-paired-route-overlay/1",
         "default_serving_engine": "brave",
@@ -87,15 +87,15 @@ with tempfile.TemporaryDirectory() as temp:
             in manifest["qualification_route_overlay"]["alternate_allocation_paths"]
             else "brave"
         )
-    assert collections.Counter(routes) == {"bing": 7, "brave": 39}
-    assert routes.count("brave") * 2 * 2 == 156
+    assert collections.Counter(routes) == {"bing": 9, "brave": 37}
+    assert routes.count("brave") * 2 * 2 == 148
     assert sum(x["repetitions"] == 2 for x in cases) == 10
     limits = {"control": 2, "treatment": 2, "components": 2}
     kw = {"require_reuse": True, "split_discovery": True, "paired_route": True}
-    assert policy.validate_search_plan(root, digest, limits, 337, **kw) == 156
+    assert policy.validate_search_plan(root, digest, limits, 345, **kw) == 148
     assert collections.Counter(sealed_routes(root, digest, "b" * 40).values()) == {
-        "brave": 39,
-        "bing-rss": 7,
+        "brave": 37,
+        "bing-rss": 9,
     }
     try:
         sealed_routes(root, digest, "c" * 40)
@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as temp:
         pass
     else:
         raise AssertionError("Unbound candidate accepted")
-    for bad_prior, bad_limits in ((338, limits), (337, dict(limits, control=1))):
+    for bad_prior, bad_limits in ((346, limits), (345, dict(limits, control=1))):
         try:
             policy.validate_search_plan(root, digest, bad_limits, bad_prior, **kw)
         except ValueError:
@@ -119,7 +119,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root / "launch.json").write_bytes(body)
     try:
         policy.validate_search_plan(
-            root, hashlib.sha256(body).hexdigest(), limits, 337, **kw
+            root, hashlib.sha256(body).hexdigest(), limits, 345, **kw
         )
     except ValueError:
         pass
@@ -140,7 +140,7 @@ with tempfile.TemporaryDirectory() as temp:
         (root / "launch.json").write_bytes(body)
         try:
             policy.validate_search_plan(
-                root, hashlib.sha256(body).hexdigest(), limits, 337, **kw
+                root, hashlib.sha256(body).hexdigest(), limits, 345, **kw
             )
         except ValueError:
             pass
@@ -150,7 +150,7 @@ with tempfile.TemporaryDirectory() as temp:
     changed = root / rows[0]["allocation_path"]
     changed.write_bytes(changed.read_bytes() + b" ")
     try:
-        policy.validate_search_plan(root, digest, limits, 337, **kw)
+        policy.validate_search_plan(root, digest, limits, 345, **kw)
     except ValueError:
         pass
     else:
@@ -210,5 +210,5 @@ with tempfile.TemporaryDirectory() as temp:
             )
     assert observed == [("bing-rss", 2, limits), ("brave", 2, limits)]
     print(
-        "Synthetic route feasibility: 46 pairs, every job retains two searches and the real first-pass boundary; 39 paired Brave routes cap at 156 attempts, seven paired Bing routes; no provider calls."
+        "Synthetic route feasibility: 46 pairs, every job retains two searches and the real first-pass boundary; 37 paired Brave routes cap at 148 attempts, nine paired Bing routes; no provider calls."
     )
