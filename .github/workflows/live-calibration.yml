@@ -637,7 +637,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3c397532fa61cf87a19b31e2c1f1badf8411b45f
+          ref: d3bcfdc3bcba57937fd91ad7cd830dc40029ff70
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -649,14 +649,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 3c397532fa61cf87a19b31e2c1f1badf8411b45f
-          test "$(git rev-parse 'HEAD^{tree}')" = 3a394e17358c2750dd7fdf3be37d6d19bef62d10
-          image=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
-          container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/tmp/agent-svc:/tmp --entrypoint python "$image" - /tmp)
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          docker cp agent-svc "$container:/tmp/agent-svc"
-          docker cp common "$container:/tmp/common"
-          docker cp scripts "$container:/tmp/scripts"
+          test "$(git rev-parse HEAD)" = d3bcfdc3bcba57937fd91ad7cd830dc40029ff70
+          test "$(git rev-parse 'HEAD^{tree}')" = 57cb1d4731f01b1b26277c59417d75f18ba9d67c
+          base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+          image="m13-independent-offline:${GITHUB_RUN_ID}"
+          container=''
+          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build -t "$image" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$base" \
+              --build-arg M13_REVISION=d3bcfdc3bcba57937fd91ad7cd830dc40029ff70 \
+              --build-arg M13_SOURCE_TREE=57cb1d4731f01b1b26277c59417d75f18ba9d67c -
+          container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
           docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
           docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
           for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py; do
