@@ -83,6 +83,8 @@ async def _exercise_combined_job(
     allocation,
     first_pass,
     issue_version_guard,
+    gap_budget_exhausted=False,
+    gap_unknown=False,
 ):
     if issue_version_guard:
         monkeypatch.setitem(
@@ -137,13 +139,22 @@ async def _exercise_combined_job(
             (kwargs["max_searches_per_request"], kwargs["max_credits"])
         )
         await kwargs["first_pass_observer"](first_pass)
-        if reuse_first_pass:
+        if reuse_first_pass and not (gap_budget_exhausted or gap_unknown):
             await kwargs["gap_plan_observer"](("ordinary gap query",))
+        elif reuse_first_pass:
+            assert "gap_plan_observer" in kwargs
         else:
             assert "gap_plan_observer" not in kwargs
         await planner_started.wait()
         ordinary_continued.set()
-        return {"result": synthesis, "sources": [], "source_details": []}
+        result = {"result": synthesis, "sources": [], "source_details": []}
+        if gap_budget_exhausted or gap_unknown:
+            result["coverage"] = {
+                "gap_check": {
+                    "status": "budget_exhausted" if gap_budget_exhausted else "not_run"
+                }
+            }
+        return result
 
     planner = AsyncMock(spec=LLMClient)
     planner.model = "planner"
@@ -254,14 +265,21 @@ async def _exercise_combined_job(
                         break
                     await asyncio.sleep(0.01)
         shared = receipt_dir / "component-baseline"
-        if reuse_first_pass:
+        if reuse_first_pass and not gap_unknown:
             component = tmp_path / "components"
             shutil.copytree(shared, component / "receipts")
             prepared = read_baseline_preparation(component / "receipts", allocation)
             assert prepared.first_pass == first_pass
             assert prepared.ordinary_job is not None
             assert prepared.ordinary_job.baseline_captures == first_pass.captures
-            assert prepared.ordinary_job.ordinary_queries == ("ordinary gap query",)
+            assert prepared.ordinary_job.ordinary_queries == (
+                () if gap_budget_exhausted else ("ordinary gap query",)
+            )
+            if gap_budget_exhausted:
+                assert (
+                    prepared.control["coverage"]["gap_check"]["status"]
+                    == "budget_exhausted"
+                )
             assert prepared.ordinary_job.budget == allocation.followup
             assert prepared.provider_calls == ()
             monkeypatch.setattr(
@@ -373,7 +391,10 @@ async def _exercise_combined_job(
                     )
                     assert discovery.result.plan == prepared.combined_claim_plan
                     assert discovery.result.followup is not None
-                    assert discovery.result.followup.queries_started == 1
+                    expected_queries = (
+                        0 if gap_budget_exhausted and arm == "ordinary_followup" else 1
+                    )
+                    assert discovery.result.followup.queries_started == expected_queries
                 monkeypatch.setattr(
                     run_m13_claim_shadow,
                     "read_launch_step",
@@ -407,7 +428,9 @@ async def _exercise_combined_job(
         else:
             assert not shared.exists()
         assert ordinary_calls == [(2, 3)]
-        expected_acquisitions = 3 if reuse_claim_plan else 1
+        expected_acquisitions = (
+            (2 if gap_budget_exhausted else 3) if reuse_claim_plan else 1
+        )
         assert search.await_count == fetch.await_count == expected_acquisitions
         assert verifier.generate_with_provenance.await_count == (
             8 if reuse_claim_plan else 2
@@ -513,6 +536,46 @@ async def test_disposable_combined_job_checks_and_polls(
         allocation,
         first_pass,
         issue_version_guard=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_budget_exhausted_first_pass_is_retained_without_inventing_gap_queries(
+    valkey_url, monkeypatch, tmp_path, allocation, first_pass
+):
+    await _exercise_combined_job(
+        valkey_url=valkey_url,
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+        valid_verdict=True,
+        reuse_first_pass=True,
+        slow_planner=False,
+        challenge_window_ms=2_000,
+        fixed_control_first=True,
+        allocation=allocation,
+        first_pass=first_pass,
+        issue_version_guard=False,
+        gap_budget_exhausted=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_missing_gap_plan_without_budget_exhaustion_stays_unavailable(
+    valkey_url, monkeypatch, tmp_path, allocation, first_pass
+):
+    await _exercise_combined_job(
+        valkey_url=valkey_url,
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+        valid_verdict=True,
+        reuse_first_pass=True,
+        slow_planner=False,
+        challenge_window_ms=2_000,
+        fixed_control_first=None,
+        allocation=allocation,
+        first_pass=first_pass,
+        issue_version_guard=False,
+        gap_unknown=True,
     )
 
 

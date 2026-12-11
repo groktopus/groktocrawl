@@ -166,6 +166,21 @@ def combined_research(
                             and challenge_task is not None
                         ):
                             await wait_for_challenge(challenge_task)
+                        # The ordinary loop records budget exhaustion before it
+                        # can call the gap observer. Preserve the fact that no
+                        # gap queries ran; this does not assert adequate coverage.
+                        coverage = result.get("coverage")
+                        gap_check = (
+                            coverage.get("gap_check")
+                            if isinstance(coverage, dict)
+                            else None
+                        )
+                        if (
+                            gap_queries is None
+                            and isinstance(gap_check, dict)
+                            and gap_check.get("status") == "budget_exhausted"
+                        ):
+                            gap_queries = ()
                         if (
                             allocation.reuse_combined_first_pass
                             and first_pass is not None
