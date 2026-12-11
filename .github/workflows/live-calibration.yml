@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -227,6 +227,9 @@ jobs:
             docker rm "$container" >/dev/null
             container=''
           done
+      - name: Exercise real isolated Bing serving arms without provider calls
+        shell: bash
+        run: python3 qualification/.github/m13-calibration/test-route-arm-live.py
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
@@ -489,7 +492,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      false && github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_route46'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -499,9 +502,9 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: split-decision
-      M13_CANDIDATE_REVISION: 78dfd348f97564423d7efc9d41c7b33fd191b845
-      M13_CANDIDATE_TREE: d3e14b1deec1c84c6869a3593d2334562ca23dd5
+      M13_ADMITTED_PHASE: route46
+      M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
+      M13_CANDIDATE_TREE: fcb6fd89def78b91c16de4bcb7a2779bb4801f41
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -511,7 +514,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 78dfd348f97564423d7efc9d41c7b33fd191b845
+          ref: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -549,18 +552,14 @@ jobs:
           docker run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
             --mount "type=volume,source=$volume,target=/milestone-budget" \
             --entrypoint python "$M13_METER_IMAGE" -c '
-          from pathlib import Path
-          from scripts.m13_brave_budget import BraveBudget
-          status = BraveBudget(Path("/milestone-budget/brave.sqlite3")).status()
-          assert status["request_limit"] == 440
-          assert status["phase_allocations"] == {
-              "calibration": {"ceiling": 14, "qualified": False, "settled_attempts": 9},
-              "requalification": {"ceiling": 7, "qualified": False},
-              "decision": {"ceiling": 315, "qualified": False},
-          }
-          assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 201}
-          assert status["retained_reservations"] == status["attempted_requests"] == 315
+          import sqlite3
+          with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
+              count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
+              assert count == (337, 337), "Campaign ledger has changed"
+              previous = ledger.execute("SELECT prior_attempts, allowance FROM split_post800 WHERE singleton=1").fetchone()
+              assert previous == (315, 180), "Unexpected prior admission"
+              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("split_route46",)).fetchone()
+              assert exists is None, "Fresh decision already admitted"
           '
       - name: Execute the sealed held-out pairs
         shell: bash
