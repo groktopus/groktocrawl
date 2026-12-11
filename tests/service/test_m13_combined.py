@@ -707,3 +707,154 @@ async def test_combined_empty_plan_returns_ordinary_answer_as_unverified(
     verifier.generate_with_provenance.assert_not_awaited()
     search.assert_not_awaited()
     fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_public_empty_plan_and_sealed_components_are_separate(
+    valkey_url, first_pass, monkeypatch, tmp_path
+):
+    import hashlib
+
+    from scripts.prepare_m13_work_order import materialize
+
+    order = {
+        "schema_version": "m13-shadow-work-order/1",
+        "purpose": "calibration",
+        "scope_id": "http-independent",
+        "policy_version": "fixture-1",
+        "baseline_revision": "a" * 40,
+        "candidate_revision": "b" * 40,
+        "source_cutoff": "2026-11-01T00:00:00Z",
+        "isolation_receipt_digest": "c" * 64,
+        "total_searches": 3,
+        "total_credits": 4,
+        "deadline_ms": 5000,
+        "reuse_combined_first_pass": True,
+        "followup": {
+            "search_queries": 1,
+            "fetch_attempts": 1,
+            "scrape_credits": 1,
+            "model_attempts": 3,
+            "elapsed_ms": 2000,
+        },
+        "cases": [
+            {
+                "case_id": "m13-000000000001",
+                "question": "Who may access the release?",
+                "repetitions": 1,
+                "component_proposal": PROPOSAL,
+            }
+        ],
+    }
+    launch = tmp_path / "launch"
+    manifest = materialize(json.dumps(order).encode(), launch)
+    launch_sha = hashlib.sha256((launch / "launch.json").read_bytes()).hexdigest()
+    trial = manifest["trials"][0]
+    allocation = BaselineAllocation.model_validate_json(
+        (launch / trial["allocation_path"]).read_bytes()
+    )
+    config = AgentSettings.model_validate(
+        {"VALKEY_HOST": "127.0.0.1", "VALKEY_PORT": urlsplit(valkey_url).port}
+    )
+    monkeypatch.delenv("GROKTOCRAWL_OUTPUTS_JSON", raising=False)
+    monkeypatch.setattr(application, "load_settings", lambda: config)
+    monkeypatch.setattr(worker, "_get_worker_settings", lambda: config)
+    app = application.create_app()
+    app.state.job_executor = JobExecutionCoordinator(
+        app.state.job_store, app.state.task_tracker, app
+    )
+    app.state.research_memory = AsyncMock()
+    planner = AsyncMock(spec=LLMClient)
+    planner.model = "planner"
+    planner.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps({"schema_version": "claim-challenge-proposals/1", "proposals": []}),
+        resolved_model="planner",
+    )
+    verifier = AsyncMock(spec=LLMClient)
+    verifier.model = "verifier"
+    search = AsyncMock()
+    fetch = AsyncMock()
+
+    @asynccontextmanager
+    async def adapters():
+        yield ShadowAdapters(
+            planner,
+            verifier,
+            VerifierRoute(name="fixture-verifier", expected_model="verifier"),
+            search,
+            fetch,
+        )
+
+    async def ordinary(**kwargs):
+        await kwargs["first_pass_observer"](first_pass)
+        await kwargs["gap_plan_observer"](())
+        return {
+            "result": "The available evidence does not determine access.",
+            "sources": [],
+        }
+
+    monkeypatch.setattr(serve_m13_candidate, "open_shadow_adapters", adapters)
+    monkeypatch.setattr(run_m13_claim_shadow, "open_shadow_adapters", adapters)
+    monkeypatch.setattr(
+        run_m13_claim_shadow, "source_revision", lambda *_a, **_k: "b" * 40
+    )
+    receipt_dir = tmp_path / "combined"
+    monkeypatch.setattr(
+        worker,
+        "run_research",
+        serve_m13_candidate.combined_research(ordinary, allocation, receipt_dir),
+    )
+    serve_m13_candidate.restrict_http(app, allocation)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://candidate"
+        ) as api:
+            accepted = await api.post(
+                "/v2/agent",
+                json=deep_request(allocation.objective, allocation.total_credits),
+            )
+            assert accepted.is_success
+            async with asyncio.timeout(6):
+                while True:
+                    status = (
+                        await api.get(f"/v2/agent/{accepted.json()['id']}")
+                    ).json()
+                    if status["status"] in ("completed", "failed"):
+                        break
+                    await asyncio.sleep(0.01)
+        assert status["status"] == "completed"
+        assert "No claims in this answer were verified" in status["data"]["result"]
+        assert planner.generate_with_provenance.await_count == 1
+        shutil.copytree(
+            receipt_dir / "component-baseline", launch / "receipts", dirs_exist_ok=True
+        )
+        args = Namespace(
+            launch_dir=launch,
+            launch_sha256=launch_sha,
+            trial="m13-000000000001-01",
+            step=2,
+            image=True,
+            fixed_control=False,
+            prepare_fixed=True,
+        )
+        assert await run_m13_claim_shadow._run(args) == "complete"
+        bundle = read_shadow_receipt(
+            launch / "receipts",
+            scope_id=allocation.scope_id,
+            research_id=allocation.research_id,
+            arm="fixed_packet",
+            preparation=True,
+        )
+        assert bundle.result.used_shared_plan
+        assert bundle.result.prepared_packets
+        assert planner.generate_with_provenance.await_count == 1
+        assert (
+            json.loads((receipt_dir / "provider-calls.json").read_bytes())["outcome"]
+            == "unverified_no_claim"
+        )
+    finally:
+        await app.state.task_tracker.shutdown()
+        await app.state.research_memory.close()
+        await app.state.scraper_client.close()
+        await app.state.searxng_client.close()
+        await app.state.llm_client.close()
