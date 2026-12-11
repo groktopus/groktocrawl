@@ -1,0 +1,202 @@
+"""Bind the proposed per-stage Brave ceilings to exact pre-dispatch allocations."""
+
+import hashlib
+import json
+from pathlib import Path
+
+MILESTONE_LIMIT = 332
+EXTENSION_LIMIT = 384
+CONFIDENCE_SPLIT_LIMIT = 406
+RETAINED_PLAN_SPLIT_LIMIT = 424
+PROPOSED_DECISION_LIMIT = 440
+POST800_DECISION_LIMIT = 495
+PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
+EXPECTED_PREPARATION = 1
+EXPECTED_FOLLOWUP = 1
+EXPECTED_COMBINED_ARM = 2
+
+
+def expected_search_limits(allocation):
+    try:
+        combined = allocation["total_searches"]
+        reuse = allocation.get("reuse_combined_first_pass", False)
+        if type(reuse) is not bool:
+            raise ValueError("Invalid first-pass reuse flag")
+        if reuse and "preparation_search_limit" in allocation:
+            raise ValueError("Reused first pass cannot reserve a separate search")
+        preparation = 0 if reuse else allocation["preparation_search_limit"]
+        followup = allocation["followup"]["search_queries"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError("The launch is missing its bound search allocation") from exc
+    limits = (combined, preparation, followup)
+    if any(type(value) is not int for value in limits) or limits != (
+        EXPECTED_COMBINED_ARM,
+        0 if reuse else EXPECTED_PREPARATION,
+        EXPECTED_FOLLOWUP,
+    ):
+        raise ValueError("The allocation is outside the milestone search budget")
+    return {
+        "control": combined,
+        "treatment": combined,
+        "components": preparation + 2 * followup,
+    }
+
+
+def validate_search_plan(
+    launch_dir,
+    launch_sha256,
+    configured_limits,
+    reserved_prior_attempts,
+    *,
+    require_reuse=False,
+    approved_extension=False,
+    split_discovery=False,
+    paired_route=False,
+    frozen_components=False,
+):
+    root = Path(launch_dir).resolve(strict=True)
+    raw = (root / "launch.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != launch_sha256:
+        raise ValueError("The launch manifest changed")
+    manifest = json.loads(raw)
+    purpose = manifest["purpose"]
+    if purpose not in PHASE_MAX_TRIALS:
+        raise ValueError("Unexpected launch purpose")
+    trials = manifest["trials"]
+    expected_trials = 46 if paired_route else PHASE_MAX_TRIALS[purpose]
+    if not 1 <= len(trials) <= expected_trials or (
+        purpose == "decision" and len(trials) != expected_trials
+    ):
+        raise ValueError("The launch count is outside the approved phase")
+    ceiling = (
+        EXTENSION_LIMIT if approved_extension or split_discovery else MILESTONE_LIMIT
+    )
+    if split_discovery and reserved_prior_attempts == 226:
+        ceiling = CONFIDENCE_SPLIT_LIMIT
+    if split_discovery and reserved_prior_attempts == 244:
+        ceiling = RETAINED_PLAN_SPLIT_LIMIT
+    if split_discovery and reserved_prior_attempts == 260:
+        ceiling = PROPOSED_DECISION_LIMIT
+    if split_discovery and reserved_prior_attempts in (315, 345):
+        ceiling = POST800_DECISION_LIMIT
+    if split_discovery and (
+        approved_extension
+        or purpose != "decision"
+        or not require_reuse
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 345)
+    ):
+        raise ValueError("Split discovery requires its settled decision budget")
+    if paired_route and (
+        not split_discovery or not require_reuse or reserved_prior_attempts != 345
+    ):
+        raise ValueError("Paired-route decision requires the settled split ledger")
+    if type(frozen_components) is not bool:
+        raise ValueError("Invalid frozen component policy")
+    if frozen_components and (not paired_route or reserved_prior_attempts != 345):
+        raise ValueError("Frozen components require the paired-route budget")
+    if reserved_prior_attempts == 345 and not paired_route:
+        raise ValueError("The settled ledger requires the paired-route decision")
+    if approved_extension and (
+        purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
+    ):
+        raise ValueError("The extension must follow the exact retained decision")
+    if (
+        type(reserved_prior_attempts) is not int
+        or not 0 <= reserved_prior_attempts <= ceiling
+    ):
+        raise ValueError("The campaign's existing reservations must be known")
+    projected = 0
+    known_paths = set()
+    alternate_paths = set()
+    if paired_route:
+        overlay = manifest.get("qualification_route_overlay")
+        if (
+            not isinstance(overlay, dict)
+            or set(overlay)
+            != {
+                "schema_version",
+                "default_serving_engine",
+                "alternate_serving_engine",
+                "alternate_allocation_paths",
+            }
+            or overlay["schema_version"] != "m13-paired-route-overlay/1"
+            or overlay["default_serving_engine"] != "brave"
+            or overlay["alternate_serving_engine"] != "bing-rss"
+            or not isinstance(overlay["alternate_allocation_paths"], list)
+            or any(
+                not isinstance(value, str)
+                for value in overlay["alternate_allocation_paths"]
+            )
+        ):
+            raise ValueError("Invalid paired-serving-route overlay")
+        alternate_paths = set(overlay["alternate_allocation_paths"])
+        if len(alternate_paths) != 9 or len(overlay["alternate_allocation_paths"]) != 9:
+            raise ValueError(
+                "Paired-route decision requires exactly nine distinct alternate pairs"
+            )
+    for trial in trials:
+        relative = trial["allocation_path"]
+        candidate = (root / relative).resolve(strict=True)
+        if not candidate.is_relative_to(root / "cases") or relative in known_paths:
+            raise ValueError("Unallocated or duplicate trial source")
+        known_paths.add(relative)
+        contents = candidate.read_bytes()
+        if hashlib.sha256(contents).hexdigest() != trial["allocation_sha256"]:
+            raise ValueError("A trial input changed")
+        allocation = json.loads(contents)
+        if require_reuse and allocation.get("reuse_combined_first_pass") is not True:
+            raise ValueError("Every reduced trial must reuse the combined first pass")
+        if (
+            split_discovery
+            and reserved_prior_attempts >= 178
+            and (
+                allocation["followup"]["elapsed_ms"] != 45_000
+                or allocation["deadline_ms"] != 120_000
+            )
+        ):
+            raise ValueError(
+                "The repaired candidate requires its rehearsed time allowance"
+            )
+        if (
+            split_discovery
+            and reserved_prior_attempts in (244, 260, 315, 345)
+        ):
+            if frozen_components:
+                component = trial.get("component_proposal_path")
+                expected_component = relative.replace("cases/", "component-proposals/", 1)
+                if (allocation.get("reuse_combined_claim_plan", False) is not False
+                    or component != expected_component
+                    or not isinstance(trial.get("component_proposal_sha256"), str)):
+                    raise ValueError("Invalid independent component binding")
+                component_file = (root / component).resolve(strict=True)
+                if (not component_file.is_relative_to(root / "component-proposals")
+                    or hashlib.sha256(component_file.read_bytes()).hexdigest() != trial["component_proposal_sha256"]):
+                    raise ValueError("Independent component input changed")
+            elif allocation.get("reuse_combined_claim_plan") is not True:
+                raise ValueError(
+                    "Every retained-plan trial must use the serving planner receipt"
+                )
+        limits = expected_search_limits(allocation)
+        if (
+            not isinstance(configured_limits, dict)
+            or any(type(value) is not int for value in configured_limits.values())
+            or configured_limits != limits
+        ):
+            raise ValueError(
+                "The runner's metered calls do not match the sealed trials"
+            )
+        if not (paired_route and relative in alternate_paths):
+            projected += (
+                limits["control"] + limits["treatment"]
+                if split_discovery
+                else sum(limits.values())
+            )
+    if paired_route and not alternate_paths <= known_paths:
+        raise ValueError("Paired-route overlay includes an unknown allocation")
+    if projected + reserved_prior_attempts > ceiling:
+        raise ValueError("The launch would exceed the remaining Brave budget")
+    if approved_extension and projected != 270:
+        raise ValueError("The extension requires the frozen 270-attempt allocation")
+    if split_discovery and projected != (148 if paired_route else 180):
+        raise ValueError("Split decision does not match its authorized ceiling")
+    return projected
