@@ -208,6 +208,16 @@ jobs:
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
+      - name: Exercise the isolated Bing discovery route
+        shell: bash
+        run: python3 qualification/.github/m13-calibration/rehearse_split_topology.py
+      - name: Retain the split route rehearsal receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-split-route-rehearsal
+          path: ${{ runner.temp }}/m13-split-route-receipt.json
+          retention-days: 7
+          if-no-files-found: error
       - name: Retain aggregate fixture accounting
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
