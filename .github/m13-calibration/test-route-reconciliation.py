@@ -136,6 +136,22 @@ with tempfile.TemporaryDirectory() as tmp:
         5000,
     ]
     assert all(x["cost_microusd_by_service"]["model"] == 10000 for x in result["rows"])
+    # Unknown provider charge can use an explicitly labeled frozen gateway quote.
+    model_file = meter / windows[0]["trial_id"] / "control" / "model" / ("a" * 32 + ".json")
+    model_file.write_text(json.dumps({"provider_call_id": None, "provider_reported_cost_usd": None,
+        "requested_model": "fixture", "reported_model": "fixture-resolved", "delivered": True,
+        "upstream_status": 200, "input_tokens": 1000, "output_tokens": 500}))
+    model_dir = model_file.parent
+    windows[0]["model_seal"] = {p.name: sha(p.read_bytes()) for p in model_dir.iterdir()}
+    config["model_gateway_quotes"] = {"fixture": {"resolved_model": "fixture-resolved",
+        "input_usd_per_token": "0.0000001", "output_usd_per_token": "0.0000005", "basis": "fixture quote"}}
+    estimated = reconcile(launch, plan, digest, meter, config)["rows"][0]
+    assert estimated["cost_microusd_by_service"]["model"] == 350
+    assert estimated["model_cost_basis"] == "gateway_quote_estimate"
+    assert estimated["model_provider_cost_microusd"] is None
+    config["model_gateway_quotes"]["fixture"]["resolved_model"] = "wrong-model"
+    assert reconcile(launch, plan, digest, meter, config)["rows"][0]["cost_microusd_by_service"]["model"] is None
+    config.pop("model_gateway_quotes")
     config.pop("alternate_search_unit_microusd")
     assert (
         reconcile(launch, plan, digest, meter, config)["rows"][0][

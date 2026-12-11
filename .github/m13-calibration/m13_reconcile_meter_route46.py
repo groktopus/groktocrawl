@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from m13_bing_cost import summarize_bing
+from m13_model_quote import estimate as estimate_model
 from m13_blind_review import optional, private_directory, read, sha, write
 from m13_brave_meter import summarize as summarize_search
 from m13_capped_search_policy import validate_search_plan
@@ -115,6 +116,11 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         model_sha = seal(model_path, window["model_seal"])
         search_sha = seal(search_path, window["search_seal"])
         model = summarize_model(model_path)
+        estimate = estimate_model(model_path, config.get("model_gateway_quotes"))
+        model_cost = model["provider_cost_microusd"]
+        model_cost_basis = "provider_reported" if model_cost is not None else None
+        if model_cost is None and estimate is not None:
+            model_cost, model_cost_basis = estimate, "gateway_quote_estimate"
         alternate = assigned[trial]["allocation_path"] in alternate_paths
         if not alternate:
             intents = list(search_path.glob("*.intent.json"))
@@ -142,10 +148,13 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
                 "arm": arm,
                 "receipt_sha256": terminal_sha,
                 "cost_microusd_by_service": {
-                    "model": model["provider_cost_microusd"],
+                    "model": model_cost,
                     "search": search["search_cost_microusd"],
                     "acquisition": acquisition,
                 },
+                "model_cost_basis": model_cost_basis,
+                "model_gateway_estimate_microusd": estimate,
+                "model_provider_cost_microusd": model["provider_cost_microusd"],
                 "model_ledger_sha256": model_sha,
                 "search_ledger_sha256": search_sha,
                 "model_attempts": model["attempted_calls"],

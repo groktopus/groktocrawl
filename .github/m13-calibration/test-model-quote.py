@@ -1,0 +1,14 @@
+import json,tempfile
+from pathlib import Path
+from m13_model_quote import estimate
+with tempfile.TemporaryDirectory() as p:
+ root=Path(p); ident='a'*32
+ q={'model':{'resolved_model':'resolved','input_usd_per_token':'0.0000001','output_usd_per_token':'0.0000005','basis':'gateway estimate'}}
+ (root/f'{ident}.intent.json').write_text(json.dumps({'model':'model'}))
+ row={'requested_model':'model','reported_model':'resolved','delivered':True,'upstream_status':200,'input_tokens':1000,'output_tokens':500}
+ f=root/f'{ident}.json'; f.write_text(json.dumps(row)); assert estimate(root,q)==350
+ q['model']['input_usd_per_token']=q['model']['output_usd_per_token']='0'; assert estimate(root,q)==0
+ for key,value in [('reported_model','other'),('input_tokens',None),('delivered',False),('upstream_status',500)]:
+  other=dict(row); other[key]=value; f.write_text(json.dumps(other)); assert estimate(root,q) is None
+ f.unlink(); assert estimate(root,q) is None
+print('Gateway quote estimates preserve zero quotes, missing usage and unverified model identity.')
