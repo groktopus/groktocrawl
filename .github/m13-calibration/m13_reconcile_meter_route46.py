@@ -121,7 +121,8 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         # provider charges separate when they are also available.
         model_cost = estimate
         model_cost_basis = "gateway_quote_estimate" if estimate is not None else None
-        if model_cost is None and model["provider_cost_microusd"] is not None:
+        if (model_cost is None and not config.get("model_gateway_quotes")
+            and model["provider_cost_microusd"] is not None):
             model_cost = model["provider_cost_microusd"]
             model_cost_basis = "provider_reported"
         alternate = assigned[trial]["allocation_path"] in alternate_paths

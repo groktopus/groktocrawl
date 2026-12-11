@@ -156,11 +156,11 @@ with tempfile.TemporaryDirectory() as tmp:
     both = reconcile(launch, plan, digest, meter, config)["rows"][0]
     assert both["cost_microusd_by_service"]["model"] == 350
     assert both["model_provider_cost_microusd"] == 10000
+    config["model_gateway_quotes"]["fixture"]["resolved_model"] = "wrong-model"
+    assert reconcile(launch, plan, digest, meter, config)["rows"][0]["cost_microusd_by_service"]["model"] is None
     recorded.update(provider_call_id=None, provider_reported_cost_usd=None)
     model_file.write_text(json.dumps(recorded))
     windows[0]["model_seal"] = {p.name: sha(p.read_bytes()) for p in model_dir.iterdir()}
-    config["model_gateway_quotes"]["fixture"]["resolved_model"] = "wrong-model"
-    assert reconcile(launch, plan, digest, meter, config)["rows"][0]["cost_microusd_by_service"]["model"] is None
     config.pop("model_gateway_quotes")
     config.pop("alternate_search_unit_microusd")
     assert (
