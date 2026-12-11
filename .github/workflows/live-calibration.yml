@@ -259,13 +259,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: 78dfd348f97564423d7efc9d41c7b33fd191b845
+      M13_CANDIDATE_REVISION: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
       M13_CANDIDATE_IMAGE: m13-contract-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 78dfd348f97564423d7efc9d41c7b33fd191b845
+          ref: 841ebc60d6dfaa4504e425e37e85d73dfe4f675a
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -279,20 +279,21 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = d3e14b1deec1c84c6869a3593d2334562ca23dd5
+          test "$tree" = fcb6fd89def78b91c16de4bcb7a2779bb4801f41
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             tar -xf - -C "$scratch"
           cp qualification/.github/m13-calibration/m13_quoted_calibration_meter.py "$scratch/scripts/"
+          cp qualification/.github/m13-calibration/m13_guard_baseline.py "$scratch/agent-svc/agent/research/m13_guard_baseline.py"
           printf '\nCOPY scripts/m13_quoted_calibration_meter.py scripts/\n' >> "$scratch/deploy/m13-benchmark/Dockerfile"
           docker build --pull --tag "$M13_CANDIDATE_IMAGE" \
             --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Compare retired planner input privately
+      - name: Compare verifier guard on private development cases
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
