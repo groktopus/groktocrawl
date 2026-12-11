@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_rehearse_live_routes import READY, summarize
 
-PROBE = '"""Compare planner instructions only on a retired development case."""\nimport asyncio, json, sys, time\nfrom agent.llm import LLMClient\nfrom agent.research.claim_planner import _SYSTEM_PROMPT, _PlannerReply\n\nasync def main():\n    settings = json.load(sys.stdin)\n    case = settings[\'case\']\n    client = LLMClient(base_url=settings[\'base\'], api_key=settings[\'token\'], model=settings[\'planner\'])\n    rows = []\n    try:\n        for mode in (\'current\', \'hypothesis\'):\n            task = \'Identify candidate claims raised by these sources.\'\n            if mode == \'hypothesis\':\n                task += (\' Also identify consequential propositions implicit in the question as working hypotheses, even when the sources cannot resolve them. Do not assume that any hypothesis is true.\')\n            row = {\'mode\': mode}\n            started = time.monotonic()\n            try:\n                result = await client.generate_with_provenance(\n                    system_prompt=_SYSTEM_PROMPT,\n                    user_prompt=json.dumps({\'task\': task, \'query\': case[\'query\'], \'evidence\': case[\'evidence\']}, ensure_ascii=False),\n                    schema=_PlannerReply.model_json_schema(), stage=\'claim_challenge_planner\')\n                reply = _PlannerReply.model_validate_json(result.content)\n                row.update(model=result.resolved_model, input_tokens=result.input_tokens,\n                           output_tokens=result.output_tokens,\n                           proposals=[x.model_dump(mode=\'json\') for x in reply.proposals])\n            except Exception as exc:\n                row[\'error\'] = type(exc).__name__\n            row[\'elapsed_ms\'] = round((time.monotonic()-started)*1000)\n            rows.append(row)\n    finally:\n        await client.close()\n    print(json.dumps({\'rows\': rows}, sort_keys=True))\nasyncio.run(main())\n'
+PROBE = '"""Compare two working-claim forms on one retired development packet."""\nimport asyncio,json,sys,time\nimport httpx\nfrom agent.research.claim_verifier import _STRICT_SYSTEM_PROMPT,_strict_verifier_schema,BlindedVerdict\nasync def main():\n settings=json.load(sys.stdin); rows=[]\n async with httpx.AsyncClient(timeout=55,follow_redirects=False) as client:\n  for case in settings[\'case\'][\'cases\']:\n   payload=case[\'payload\']; labels=[x[\'span_id\'] for x in payload[\'evidence\']]; schema=_strict_verifier_schema(labels)\n   request={\'model\':settings[\'verifier\'],\'messages\':[{\'role\':\'system\',\'content\':_STRICT_SYSTEM_PROMPT+\'\\n\\nYou MUST respond with valid JSON matching this schema:\\n\'+json.dumps(schema,indent=2)},{\'role\':\'user\',\'content\':json.dumps(payload,ensure_ascii=False)}],\'temperature\':0.3,\'max_tokens\':4096,\'response_format\':{\'type\':\'json_schema\',\'json_schema\':{\'name\':\'claim_verifier\',\'strict\':True,\'schema\':schema}}}\n   row={\'mode\':case[\'name\']};start=time.monotonic()\n   try:\n    response=await client.post(settings[\'base\']+\'/chat/completions\',headers={\'Authorization\':\'Bearer \'+settings[\'token\']},json=request);row[\'http_status\']=response.status_code\n    if response.status_code==200:\n     data=response.json();row[\'resolved_model_match\']=data.get(\'model\')==settings[\'resolved_verifier\'];row[\'usage\']=data.get(\'usage\');v=BlindedVerdict.model_validate_json(data[\'choices\'][0][\'message\'][\'content\']);a=list(v.evidence_span_ids);b=list(v.contradiction_span_ids)\n     row.update(verdict=v.verdict,confidence=v.confidence,reason=v.reason,unknown_label_count=sum(x not in labels for x in a+b),duplicate_count=len(a)-len(set(a))+len(b)-len(set(b)),missing_required_label=(v.verdict==\'supported\' and not set(a)-set(b)) or (v.verdict==\'contradicted\' and not b))\n   except Exception as e:row[\'error\']=type(e).__name__\n   row[\'elapsed_ms\']=round((time.monotonic()-start)*1000);rows.append(row)\n print(json.dumps({\'rows\':rows},sort_keys=True))\nasyncio.run(main())\n'
 
 def run():
     image = os.environ["M13_CANDIDATE_IMAGE"]
@@ -44,7 +44,7 @@ def run():
                 "--port",
                 "19101",
                 "--model",
-                planner,
+                verifier,
                 "--max-calls",
                 "2",
             ),
@@ -86,12 +86,12 @@ def run():
                         {
                             "base": f"http://{name}:19101/v1",
                             "token": window.model_key,
-                            "planner": planner,
+                            "verifier": verifier,
                             "resolved_verifier": os.environ["M13_VERIFIER_RESOLVED"],
                             "case": json.loads(os.environ["M13_PROBE_CASE"]),
                         }
                     ).encode(),
-                    timeout=300,
+                    timeout=180,
                 )
             )
         except (RuntimeError, TimeoutExpired, ValueError):
