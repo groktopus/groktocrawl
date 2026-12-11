@@ -201,7 +201,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm -i --network none             -v "$PWD/qualification/.github/m13-calibration:/fixture:ro"             -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts             --entrypoint python "$M13_CANDIDATE_IMAGE" -             < qualification/.github/m13-calibration/rehearse-entry-synthetic.py
+          container=$(docker create -i --network none             -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts             --entrypoint python "$M13_CANDIDATE_IMAGE" -)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp qualification/.github/m13-calibration "$container:/fixture"
+          docker start -ai "$container"             < qualification/.github/m13-calibration/rehearse-entry-synthetic.py
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
