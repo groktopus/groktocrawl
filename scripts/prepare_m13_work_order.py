@@ -335,6 +335,12 @@ def read_component_proposal(
         launch_dir / "component-proposals", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     )
     try:
+        directory_info = os.fstat(dirfd)
+        if (
+            directory_info.st_uid != os.getuid()
+            or stat.S_IMODE(directory_info.st_mode) & 0o077
+        ):
+            raise ValueError("component proposal directory must be private and owned")
         fd = os.open(
             f"{trial_id}.json",
             os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,

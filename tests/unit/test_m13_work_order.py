@@ -506,6 +506,15 @@ def test_frozen_component_proposal_is_sealed_and_absent_from_combined_input(
     assert proposal["claim"] not in (directory / trial["allocation_path"]).read_text()
     assert proposal["claim"] not in (directory / "launch.json").read_text()
     proposal_path = directory / trial["component_proposal_path"]
+    proposal_path.parent.chmod(0o755)
+    with pytest.raises(ValueError, match="directory must be private"):
+        read_component_proposal(
+            directory,
+            manifest_sha256=manifest_sha,
+            candidate_revision=order["candidate_revision"],
+            trial_id="m13-000000000001-01",
+        )
+    proposal_path.parent.chmod(0o700)
     proposal_path.chmod(0o644)
     with pytest.raises(ValueError, match="private owned regular file"):
         read_component_proposal(
