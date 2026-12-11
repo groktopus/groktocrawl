@@ -90,6 +90,24 @@ def alternate_route_unavailable(trial_root):
     return False
 
 
+def alternate_serving_unavailable(trial_root):
+    for arm in ("control", "treatment"):
+        directory = trial_root / "meter" / arm / "search"
+        if not directory.is_dir():
+            return True
+        for intent in directory.glob("*.intent.json"):
+            if json.loads(intent.read_bytes()) != {"endpoint": "bing-rss"}:
+                raise IsolationFailure("Unexpected engine in alternate serving receipt")
+            result = intent.with_name(
+                intent.name.removesuffix(".intent.json") + ".json"
+            )
+            if not result.is_file() or not json.loads(result.read_bytes()).get(
+                "delivered"
+            ):
+                return True
+    return False
+
+
 def combined_accounting_available(trial_root, case):
     """Check the completed allocation before admitting any more paid work."""
     terminal_states = ("completed", "failed", "cancelled")
@@ -190,9 +208,11 @@ def has_component_receipts(receipts, case, research_id):
                     discovery.add(arm)
     except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return False
-    return prepared == assessed and prepared > 0 and discovery == {
-        "ordinary_followup", "targeted_followup"
-    }
+    return (
+        prepared == assessed
+        and prepared > 0
+        and discovery == {"ordinary_followup", "targeted_followup"}
+    )
 
 
 def ungradable_comparisons(receipts, case):
@@ -287,6 +307,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "route46":
+        budget.admit_split_route46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "split-decision":
         recovery = config["decision_retry"]
         budget.admit_split_post800(
@@ -382,9 +404,11 @@ def execute_batch(root, launch, launch_sha, policy):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
     manifest = json.loads(manifest_bytes)
+    workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
+    route46 = workflow_phase == "route46"
     if manifest["purpose"] == "decision":
         if (
-            len(entries) != 45
+            len(entries) != (46 if route46 else 45)
             or len({row["case_id"] for row in manifest["trials"]}) != 36
         ):
             raise ValueError("Held-out allocation count changed")
@@ -396,7 +420,6 @@ def execute_batch(root, launch, launch_sha, policy):
             != policy["live_isolation_receipt_sha256"]
         ):
             raise ValueError("Launch is bound to a different topology")
-    workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     resuming = workflow_phase == "retained-plan-resume"
     observed = root / "trial-status"
     trials = root / "trials"
@@ -408,11 +431,15 @@ def execute_batch(root, launch, launch_sha, policy):
             root, manifest, launch_sha, load_archive(os.environ["M13_CANDIDATE_IMAGE"])
         )
         fix = os.environ["M13_COMPONENT_FIX_REVISION"]
-        if policy.get("retained_fix_revision") != fix or not re.fullmatch(r"[a-f0-9]{40}", fix):
+        if policy.get("retained_fix_revision") != fix or not re.fullmatch(
+            r"[a-f0-9]{40}", fix
+        ):
             raise ValueError("The component repair differs from the sealed policy")
         policy["component_candidate"] = os.environ["M13_COMPONENT_IMAGE"]
         (trials / FIRST / "continuation-custody.json").write_text(
-            json.dumps({"original_receipt_sha256": ARCHIVE, "component_fix_revision": fix})
+            json.dumps(
+                {"original_receipt_sha256": ARCHIVE, "component_fix_revision": fix}
+            )
         )
     else:
         observed.mkdir(mode=0o700)
@@ -446,7 +473,12 @@ def execute_batch(root, launch, launch_sha, policy):
     continuation = policy.get("continuation")
     pending = manifest["trials"]
     known_failures: Counter[str] = Counter()
-    policy["split_discovery"] = workflow_phase in {"split-decision", "retained-plan-resume"}
+    policy["split_discovery"] = workflow_phase in {
+        "split-decision",
+        "retained-plan-resume",
+        "route46",
+    }
+    policy["paired_route"] = route46
     if policy.get("discovery_engine") != (
         "bing-rss" if policy["split_discovery"] else None
     ):
@@ -459,27 +491,38 @@ def execute_batch(root, launch, launch_sha, policy):
             or policy.get("verifier_confidence_scale_sha256")
             != "88b888c4be805a21b45beee0482323d86774e05b069a2621f636766fce2ebf79"
         ):
-            raise ValueError("Split decision requires the verified strict response format")
+            raise ValueError(
+                "Split decision requires the verified strict response format"
+            )
         if (
             phase != "decision"
             or retry is not None
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"] != (248 if resuming else 315)
-            or budget["attempted_requests"] != (248 if resuming else 315)
+            or budget["retained_reservations"]
+            != (337 if route46 else 248 if resuming else 315)
+            or budget["attempted_requests"]
+            != (337 if route46 else 248 if resuming else 315)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 244 if resuming else 315
+        prior = 337 if route46 else 244 if resuming else 315
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
             "stopped_launch": "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789",
         }
         if resuming:
             retry = {"archive_sha256": ARCHIVE}
+        elif route46:
+            previous = policy.get("route46_previous_sha256")
+            if not isinstance(previous, str) or not re.fullmatch(
+                r"[a-f0-9]{64}", previous
+            ):
+                raise ValueError("Fresh decision requires its previous launch binding")
+            retry = {"previous": previous}
         policy["decision_retry_manifest"] = launch_sha
     elif workflow_phase == "decision-continuation":
         if retry is not None or original is not None or captured is not None:
@@ -536,6 +579,7 @@ def execute_batch(root, launch, launch_sha, policy):
         require_reuse=retry is not None,
         approved_extension=phase in ("decision-extension", "decision-continuation"),
         split_discovery=policy["split_discovery"],
+        paired_route=route46,
     )
     if resuming:
         if projected != 180:
@@ -568,8 +612,14 @@ def execute_batch(root, launch, launch_sha, policy):
                 os.fsync(file.fileno())
         try:
             execute(
-                launch, launch_sha, case, trials / case, policy,
-                retained_preparation=retained_preparation if recovering_components else None,
+                launch,
+                launch_sha,
+                case,
+                trials / case,
+                policy,
+                retained_preparation=retained_preparation
+                if recovering_components
+                else None,
             )
             status = "receipt_collected"
         except IsolationFailure:
@@ -578,7 +628,9 @@ def execute_batch(root, launch, launch_sha, policy):
             status = "terminal_evidence_incomplete"
         statuses[status] = statuses.get(status, 0) + 1
         result_file = observed / f"{case}.result.json"
-        pending_result = root / "component-result.pending" if recovering_components else result_file
+        pending_result = (
+            root / "component-result.pending" if recovering_components else result_file
+        )
         with pending_result.open("x") as file:
             json.dump({"trial": case, "outcome": status}, file)
             file.flush()
@@ -588,6 +640,13 @@ def execute_batch(root, launch, launch_sha, policy):
         if manifest["purpose"] == "decision":
             if policy["split_discovery"] and alternate_route_unavailable(trials / case):
                 return statuses, "alternate_discovery_unavailable"
+            if (
+                route46
+                and row["allocation_path"]
+                in manifest["qualification_route_overlay"]["alternate_allocation_paths"]
+                and alternate_serving_unavailable(trials / case)
+            ):
+                return statuses, "alternate_serving_unavailable"
             receipts = trials / case / "receipts"
             if policy["split_discovery"] and not has_component_receipts(
                 receipts, case, row["research_id"]
@@ -642,6 +701,7 @@ def main():
             "decision-extension": "decision",
             "decision-continuation": "decision",
             "split-decision": "decision",
+            "route46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

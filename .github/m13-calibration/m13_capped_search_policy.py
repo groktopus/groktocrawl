@@ -51,6 +51,7 @@ def validate_search_plan(
     require_reuse=False,
     approved_extension=False,
     split_discovery=False,
+    paired_route=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -61,8 +62,9 @@ def validate_search_plan(
     if purpose not in PHASE_MAX_TRIALS:
         raise ValueError("Unexpected launch purpose")
     trials = manifest["trials"]
-    if not 1 <= len(trials) <= PHASE_MAX_TRIALS[purpose] or (
-        purpose == "decision" and len(trials) != 45
+    expected_trials = 46 if paired_route else PHASE_MAX_TRIALS[purpose]
+    if not 1 <= len(trials) <= expected_trials or (
+        purpose == "decision" and len(trials) != expected_trials
     ):
         raise ValueError("The launch count is outside the approved phase")
     ceiling = (
@@ -74,15 +76,21 @@ def validate_search_plan(
         ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and reserved_prior_attempts == 260:
         ceiling = PROPOSED_DECISION_LIMIT
-    if split_discovery and reserved_prior_attempts == 315:
+    if split_discovery and reserved_prior_attempts in (315, 337):
         ceiling = POST800_DECISION_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 337)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
+    if paired_route and (
+        not split_discovery or not require_reuse or reserved_prior_attempts != 337
+    ):
+        raise ValueError("Paired-route decision requires the settled split ledger")
+    if reserved_prior_attempts == 337 and not paired_route:
+        raise ValueError("The settled ledger requires the paired-route decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
     ):
@@ -94,6 +102,33 @@ def validate_search_plan(
         raise ValueError("The campaign's existing reservations must be known")
     projected = 0
     known_paths = set()
+    alternate_paths = set()
+    if paired_route:
+        overlay = manifest.get("qualification_route_overlay")
+        if (
+            not isinstance(overlay, dict)
+            or set(overlay)
+            != {
+                "schema_version",
+                "default_serving_engine",
+                "alternate_serving_engine",
+                "alternate_allocation_paths",
+            }
+            or overlay["schema_version"] != "m13-paired-route-overlay/1"
+            or overlay["default_serving_engine"] != "brave"
+            or overlay["alternate_serving_engine"] != "bing-rss"
+            or not isinstance(overlay["alternate_allocation_paths"], list)
+            or any(
+                not isinstance(value, str)
+                for value in overlay["alternate_allocation_paths"]
+            )
+        ):
+            raise ValueError("Invalid paired-serving-route overlay")
+        alternate_paths = set(overlay["alternate_allocation_paths"])
+        if len(alternate_paths) != 7 or len(overlay["alternate_allocation_paths"]) != 7:
+            raise ValueError(
+                "Paired-route decision requires exactly seven distinct alternate pairs"
+            )
     for trial in trials:
         relative = trial["allocation_path"]
         candidate = (root / relative).resolve(strict=True)
@@ -106,15 +141,25 @@ def validate_search_plan(
         allocation = json.loads(contents)
         if require_reuse and allocation.get("reuse_combined_first_pass") is not True:
             raise ValueError("Every reduced trial must reuse the combined first pass")
-        if split_discovery and reserved_prior_attempts >= 178 and (
-            allocation["followup"]["elapsed_ms"] != 45_000
-            or allocation["deadline_ms"] != 120_000
+        if (
+            split_discovery
+            and reserved_prior_attempts >= 178
+            and (
+                allocation["followup"]["elapsed_ms"] != 45_000
+                or allocation["deadline_ms"] != 120_000
+            )
         ):
-            raise ValueError("The repaired candidate requires its rehearsed time allowance")
-        if split_discovery and reserved_prior_attempts in (244, 260, 315) and (
-            allocation.get("reuse_combined_claim_plan") is not True
+            raise ValueError(
+                "The repaired candidate requires its rehearsed time allowance"
+            )
+        if (
+            split_discovery
+            and reserved_prior_attempts in (244, 260, 315, 337)
+            and (allocation.get("reuse_combined_claim_plan") is not True)
         ):
-            raise ValueError("Every retained-plan trial must use the serving planner receipt")
+            raise ValueError(
+                "Every retained-plan trial must use the serving planner receipt"
+            )
         limits = expected_search_limits(allocation)
         if (
             not isinstance(configured_limits, dict)
@@ -124,15 +169,18 @@ def validate_search_plan(
             raise ValueError(
                 "The runner's metered calls do not match the sealed trials"
             )
-        projected += (
-            limits["control"] + limits["treatment"]
-            if split_discovery
-            else sum(limits.values())
-        )
+        if not (paired_route and relative in alternate_paths):
+            projected += (
+                limits["control"] + limits["treatment"]
+                if split_discovery
+                else sum(limits.values())
+            )
+    if paired_route and not alternate_paths <= known_paths:
+        raise ValueError("Paired-route overlay includes an unknown allocation")
     if projected + reserved_prior_attempts > ceiling:
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
-    if split_discovery and projected != 180:
-        raise ValueError("Split decision must cap Brave at 180 attempts")
+    if split_discovery and projected != (156 if paired_route else 180):
+        raise ValueError("Split decision does not match its authorized ceiling")
     return projected

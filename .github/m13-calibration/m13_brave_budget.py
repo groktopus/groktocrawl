@@ -243,7 +243,7 @@ class BraveBudget:
             recovery = self.recovery(connection)
             retry = self.retry_admission(connection)
             extension = self.extension_admission(connection)
-            authorized_split = self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
+            authorized_split = self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                 connection
             ) or self.split_confidence_admission(connection)
         phases = {
@@ -926,6 +926,27 @@ class BraveBudget:
             connection.execute("DROP TRIGGER require_split_launch")
             connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_post800 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_post800 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized decision allowance'); END")
 
+    @staticmethod
+    def split_route46_admission(connection):
+        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='split_route46'").fetchone() is None:
+            return None
+        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1").fetchone()
+
+    def admit_split_route46(self, launch, previous, projected):
+        if (not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in (launch, previous))
+            or launch == previous or type(projected) is not int or projected != 156):
+            raise ValueError("Invalid fresh-decision allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (self.split_post800_admission(connection) != (previous, 315, 180)
+                or self.split_route46_admission(connection) is not None
+                or connection.execute("SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches", (previous,)).fetchone() != (337,337,22)):
+                raise ValueError("The prior decision or its settled ledger does not match")
+            connection.execute("CREATE TABLE split_route46 (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=337), allowance INTEGER NOT NULL CHECK(allowance=156))")
+            connection.execute("INSERT INTO split_route46 VALUES (1, ?, 337, 156)", (launch,))
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_route46 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_route46 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized fresh decision allowance'); END")
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -936,7 +957,7 @@ class BraveBudget:
                     "SELECT count(*) FROM dispatches"
                 ).fetchone()[0]
                 continuation = self.continuation_admission(connection)
-                authorized_split = self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
+                authorized_split = self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                     connection
                 ) or self.split_confidence_admission(connection)
                 if authorized_split is None and attempted - prior_attempts >= allowance:

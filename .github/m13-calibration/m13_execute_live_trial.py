@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 
 from m13_live_docker import RESTRICTIONS, Window, docker
+from m13_capped_search_policy import validate_search_plan
 from m13_rehearse_live_routes import READY
 from m13_trial_capsule import verified_entries
 
@@ -43,7 +44,13 @@ def open_arm(stack, options, leaf, terminal):
     arm = stack.enter_context(Window(options["prefix"], leaf, options["scratch"]))
     model_ledger, model_keeper = arm.seed_volume("model-ledger", options["meter"])
     search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
-    bing = leaf == "components" and options.get("split_discovery") is True
+    bing = options.get("split_discovery") is True and (
+        leaf == "components"
+        or (
+            leaf in {"control", "treatment"}
+            and options.get("serving_engine") == "bing-rss"
+        )
+    )
     search_leaf = "bing" if bing else "brave-meter"
     for name, module, volume, port, settings, argv in (
         (
@@ -427,9 +434,7 @@ def run_components(options, allocation, root, trial, *, retained_preparation=Non
         shared_receipt = receipts[0]
     with contextlib.ExitStack() as stack:
         arm, settings = open_arm(stack, options, "components", root / "component-meter")
-        mount, keeper = isolate_allocation(
-            arm, component_image, allocation, "launch"
-        )
+        mount, keeper = isolate_allocation(arm, component_image, allocation, "launch")
         if shared_receipt is not None:
             docker("cp", str(shared_receipt), f"{keeper}:/proof/receipts/")
         if retained_preparation is not None:
@@ -503,6 +508,23 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     if hashlib.sha256(raw).hexdigest() != entries[expected_path]:
         raise ValueError("Trial allocation changed")
     params = json.loads(raw)
+    serving_engine = None
+    if policy.get("paired_route"):
+        validate_search_plan(
+            launch,
+            digest,
+            policy["search_max"],
+            337,
+            require_reuse=True,
+            split_discovery=True,
+            paired_route=True,
+        )
+        overlay = json.loads(manifest_bytes)["qualification_route_overlay"]
+        serving_engine = (
+            "bing-rss"
+            if expected_path in overlay["alternate_allocation_paths"]
+            else "brave"
+        )
     if retained_preparation is None:
         root.mkdir(mode=0o700, exist_ok=False)
     elif retained_preparation.parent != root / "receipts":
@@ -513,6 +535,7 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     (private / expected_path).write_bytes(raw)
     options = {
         **policy,
+        "serving_engine": serving_engine,
         "prefix": f"m13-live-{os.environ['GITHUB_RUN_ID']}-{trial_id}",
         "scratch": root,
         "candidate": os.environ["M13_CANDIDATE_IMAGE"],
@@ -534,7 +557,9 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     try:
         if retained_preparation is None:
             run_combined(options, private, root)
-        run_components(options, private, root, trial, retained_preparation=retained_preparation)
+        run_components(
+            options, private, root, trial, retained_preparation=retained_preparation
+        )
     finally:
         shutil.rmtree(private)
 
