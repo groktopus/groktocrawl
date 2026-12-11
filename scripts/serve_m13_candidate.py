@@ -293,6 +293,8 @@ def main() -> int:
         parser.error("the disposable API requires a valid port")
     if not os.environ.get("API_KEY"):
         parser.error("set the disposable API credential")
+    if os.path.lexists(args.launch_dir / "component-proposals"):
+        parser.error("component-only inputs must not be mounted in the combined worker")
     try:
         revision = source_revision(ROOT, image=args.image)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:

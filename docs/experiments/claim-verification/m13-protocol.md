@@ -142,6 +142,31 @@ in the contradiction list. Unknown or duplicate labels within a list fail
 validation. A supported verdict that also cites direct counterevidence becomes
 indeterminate. Record the prompt version before a fresh live comparison.
 
+## Independently frozen component claims
+
+A future work order may freeze a label-free working claim for each case before
+any decision output is inspected. This permits the fixed-packet and matched
+discovery comparisons to measure their respective components even when the
+combined job's planner proposes no claim. The claim and its evidence
+obligations are experimental inputs, not reference judgments: they do not
+assert that the claim is true or permit publication. Record their source,
+construction method, review limitations and digests in the decision record.
+Do not include verdicts, reference answers or grader annotations in these
+component inputs.
+
+The combined worker receives only its ordinary question and allocation. Keep
+the component claim outside its mounted inputs until that worker terminates;
+then deliver the sealed claim only to the disposable component worker. Bind it
+to the retained first-pass captures and use the same claim and input for both
+fixed-packet arms and both discovery arms. A missing or altered claim, capture,
+packet, budget or receipt remains unavailable and cannot pass its gate.
+Continue to score the combined job separately, including empty plans, failed
+jobs and unverified output, against all allocated cases. Preserve all existing
+sample, reliability, safety, quality, cost, latency and confidence gates.
+This is a new comparison design: record the amendment before execution, retire
+exposed development cases and sites, and freeze a fresh decision set and
+execution manifest. No result from an earlier stopped decision is upgraded.
+
 ## Preparing the common first pass
 
 Use `--prepare-baseline` with a `claim-baseline-allocation/1` JSON input. Set

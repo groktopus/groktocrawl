@@ -6,11 +6,18 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path[:0] = [str(ROOT / "agent-svc"), str(ROOT)]
+
+from agent.research.claim_challenge import ClaimProposal
 
 Identity = Annotated[str, Field(min_length=1, max_length=200)]
 Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
@@ -35,6 +42,7 @@ class TrialCase(Record):
     case_id: Annotated[str, Field(pattern=r"^m13-[0-9a-f]{12}$")]
     question: Annotated[str, Field(min_length=1, max_length=100_000)]
     repetitions: Annotated[int, Field(ge=1, le=20)]
+    component_proposal: ClaimProposal | None = None
 
 
 class WorkOrder(Record):
@@ -76,6 +84,16 @@ class WorkOrder(Record):
             or self.followup.elapsed_ms > self.deadline_ms
         ):
             raise ValueError("follow-up allowance cannot exceed the total allocation")
+        component_inputs = [case.component_proposal is not None for case in self.cases]
+        if any(component_inputs) and (
+            not all(component_inputs)
+            or not self.reuse_combined_first_pass
+            or self.reuse_combined_claim_plan
+        ):
+            raise ValueError(
+                "frozen component proposals require all cases, retained first pass, "
+                "and an independent combined plan"
+            )
         if self.reuse_combined_claim_plan and not self.reuse_combined_first_pass:
             raise ValueError(
                 "combined claim-plan reuse requires combined first-pass reuse"
@@ -119,6 +137,9 @@ def materialize(raw: bytes, launch_dir: Path) -> dict:
     cases_dir = launch_dir / "cases"
     cases_dir.mkdir(mode=0o700)
     (launch_dir / "receipts").mkdir(mode=0o700)
+    components_dir = launch_dir / "component-proposals"
+    if order.cases[0].component_proposal is not None:
+        components_dir.mkdir(mode=0o700)
     steps: list[dict] = []
     allocation_number = 0
 
@@ -155,8 +176,19 @@ def materialize(raw: bytes, launch_dir: Path) -> dict:
                 if allocation_number % 2 == 0
                 else ["targeted_followup", "ordinary_followup"]
             )
+            component_entry = {}
+            if case.component_proposal is not None:
+                proposal_data = _json(case.component_proposal.model_dump(mode="json"))
+                _write_new(components_dir, f"{trial_id}.json", proposal_data)
+                component_entry = {
+                    "component_proposal_path": f"component-proposals/{trial_id}.json",
+                    "component_proposal_sha256": hashlib.sha256(
+                        proposal_data
+                    ).hexdigest(),
+                }
             steps.append(
                 {
+                    **component_entry,
                     "case_id": case.case_id,
                     "repetition": repetition,
                     "research_id": research_id,
@@ -272,6 +304,65 @@ def read_launch_step(
     if hashlib.sha256(data).hexdigest() != trial["allocation_sha256"]:
         raise ValueError("case allocation differs from the approved bytes")
     return data, LaunchStep.model_validate(trial["commands"][step_number - 1])
+
+
+def read_component_proposal(
+    launch_dir: Path, *, manifest_sha256: str, candidate_revision: str, trial_id: str
+) -> tuple[bytes, str]:
+    """Read a component-only proposal bound to the approved launch."""
+    if re.fullmatch(r"m13-[0-9a-f]{12}-[0-9]{2}", trial_id) is None:
+        raise ValueError("unknown trial identity")
+    launch = read_launch_manifest(launch_dir, manifest_sha256)
+    if launch.get("candidate_revision") != candidate_revision:
+        raise ValueError("checkout does not match the approved candidate revision")
+    matches = [
+        entry
+        for entry in launch["trials"]
+        if f"{entry['case_id']}-{entry['repetition']:02d}" == trial_id
+    ]
+    if len(matches) != 1:
+        raise ValueError("trial is missing or duplicated in the approved launch")
+    trial = matches[0]
+    expected_path = f"component-proposals/{trial_id}.json"
+    digest = trial.get("component_proposal_sha256")
+    if (
+        trial.get("component_proposal_path") != expected_path
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+    ):
+        raise ValueError("invalid component proposal binding")
+    dirfd = os.open(
+        launch_dir / "component-proposals", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    )
+    try:
+        directory_info = os.fstat(dirfd)
+        if (
+            directory_info.st_uid != os.getuid()
+            or stat.S_IMODE(directory_info.st_mode) & 0o077
+        ):
+            raise ValueError("component proposal directory must be private and owned")
+        fd = os.open(
+            f"{trial_id}.json",
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=dirfd,
+        )
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) & 0o077
+            ):
+                raise ValueError(
+                    "component proposal must be a private owned regular file"
+                )
+            data = handle.read(MAX_INPUT_BYTES + 1)
+    finally:
+        os.close(dirfd)
+    if len(data) > MAX_INPUT_BYTES or hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("component proposal differs from approved bytes")
+    ClaimProposal.model_validate_json(data)
+    return data, digest
 
 
 def main() -> int:

@@ -469,3 +469,128 @@ def test_container_candidate_requires_embedded_revision(order, tmp_path, monkeyp
     monkeypatch.setenv("GROKTOCRAWL_REVISION", order["baseline_revision"])
     with pytest.raises(ValueError, match="approved candidate revision"):
         serve_m13_candidate.main()
+
+
+def test_frozen_component_proposal_is_sealed_and_absent_from_combined_input(
+    order, tmp_path
+):
+    from scripts.prepare_m13_work_order import read_component_proposal
+
+    proposal = {
+        "claim": "The release is generally available.",
+        "relevance": "Adoption depends on availability.",
+        "alternatives": ["The release is limited to invited users."],
+        "disconfirming_or_narrowing_evidence": "Release notes describing the scope.",
+        "obligation": {
+            "authority": "Publisher documentation",
+            "temporal_scope": "Current release",
+            "applicability": "All users",
+            "independence": "Distinct source origin",
+        },
+    }
+    order["reuse_combined_first_pass"] = True
+    for case in order["cases"]:
+        case["component_proposal"] = proposal
+    directory = tmp_path / "sealed"
+    manifest = materialize(encoded(order), directory)
+    manifest_sha = hashlib.sha256((directory / "launch.json").read_bytes()).hexdigest()
+    trial = manifest["trials"][0]
+    raw, digest = read_component_proposal(
+        directory,
+        manifest_sha256=manifest_sha,
+        candidate_revision=order["candidate_revision"],
+        trial_id="m13-000000000001-01",
+    )
+    assert json.loads(raw) == proposal
+    assert hashlib.sha256(raw).hexdigest() == digest
+    assert proposal["claim"] not in (directory / trial["allocation_path"]).read_text()
+    assert proposal["claim"] not in (directory / "launch.json").read_text()
+    proposal_path = directory / trial["component_proposal_path"]
+    proposal_path.parent.chmod(0o755)
+    with pytest.raises(ValueError, match="directory must be private"):
+        read_component_proposal(
+            directory,
+            manifest_sha256=manifest_sha,
+            candidate_revision=order["candidate_revision"],
+            trial_id="m13-000000000001-01",
+        )
+    proposal_path.parent.chmod(0o700)
+    proposal_path.chmod(0o644)
+    with pytest.raises(ValueError, match="private owned regular file"):
+        read_component_proposal(
+            directory,
+            manifest_sha256=manifest_sha,
+            candidate_revision=order["candidate_revision"],
+            trial_id="m13-000000000001-01",
+        )
+    proposal_path.chmod(0o600)
+    proposal_path.write_bytes(raw + b" ")
+    with pytest.raises(ValueError, match="approved bytes"):
+        read_component_proposal(
+            directory,
+            manifest_sha256=manifest_sha,
+            candidate_revision=order["candidate_revision"],
+            trial_id="m13-000000000001-01",
+        )
+    order["cases"][0]["component_proposal"]["expected_verdict"] = "supported"
+    with pytest.raises(ValidationError):
+        materialize(encoded(order), tmp_path / "labeled-component")
+
+
+def test_frozen_component_proposals_require_complete_independent_allocation(
+    order, tmp_path
+):
+    proposal = {
+        "claim": "The service is available.",
+        "relevance": "Availability affects use.",
+        "alternatives": [],
+        "disconfirming_or_narrowing_evidence": "A restriction is documented.",
+        "obligation": {
+            "authority": "Publisher",
+            "temporal_scope": "Current",
+            "applicability": "All users",
+            "independence": "Distinct origin",
+        },
+    }
+    order["cases"][0]["component_proposal"] = proposal
+    with pytest.raises(ValidationError, match="require all cases"):
+        materialize(
+            encoded(order | {"reuse_combined_first_pass": True}), tmp_path / "partial"
+        )
+    order["cases"][1]["component_proposal"] = proposal
+    with pytest.raises(ValidationError, match="require all cases"):
+        materialize(encoded(order), tmp_path / "no-first-pass")
+    with pytest.raises(ValidationError, match="independent combined plan"):
+        materialize(
+            encoded(
+                order
+                | {"reuse_combined_first_pass": True, "reuse_combined_claim_plan": True}
+            ),
+            tmp_path / "mixed",
+        )
+
+
+def test_combined_server_refuses_component_only_mount(tmp_path, monkeypatch, capsys):
+    from scripts import serve_m13_candidate
+
+    (tmp_path / "component-proposals").mkdir()
+    monkeypatch.setenv("API_KEY", "fixture")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "serve_m13_candidate",
+            "--launch-dir",
+            str(tmp_path),
+            "--launch-sha256",
+            "a" * 64,
+            "--trial",
+            "m13-000000000001-01",
+            "--port",
+            "8000",
+        ],
+    )
+    with pytest.raises(SystemExit) as error:
+        serve_m13_candidate.main()
+    assert error.value.code == 2
+    assert "component-only inputs must not be mounted" in capsys.readouterr().err

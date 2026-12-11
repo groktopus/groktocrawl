@@ -42,7 +42,13 @@ from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
 
 from scripts.m13_fixed_control import run_fixed_control
-from scripts.prepare_m13_work_order import read_launch_step, source_revision
+from scripts.m13_frozen_component_plan import bind_frozen_component_plan
+from scripts.prepare_m13_work_order import (
+    read_component_proposal,
+    read_launch_manifest,
+    read_launch_step,
+    source_revision,
+)
 
 _MAX_CASE_BYTES = 20 * 1024 * 1024
 
@@ -182,6 +188,33 @@ async def _run(args: argparse.Namespace) -> str:
     else:
         job = TypeAdapter(ShadowJob).validate_json(raw)
     shared_plan = None
+    if (
+        args.launch_dir is not None
+        and args.prepare_fixed
+        and args.prepared_arm
+        and not allocation.reuse_combined_claim_plan
+    ):
+        launch = read_launch_manifest(args.launch_dir, args.launch_sha256)
+        trial = next(
+            row
+            for row in launch["trials"]
+            if f"{row['case_id']}-{row['repetition']:02d}" == args.trial
+        )
+        if "component_proposal_path" in trial or "component_proposal_sha256" in trial:
+            if (
+                not allocation.reuse_combined_first_pass
+                or allocation.reuse_combined_claim_plan
+            ):
+                raise ValueError(
+                    "component proposal requires an independent retained first pass"
+                )
+            proposal, digest = read_component_proposal(
+                args.launch_dir,
+                manifest_sha256=args.launch_sha256,
+                candidate_revision=revision,
+                trial_id=args.trial,
+            )
+            shared_plan = await bind_frozen_component_plan(job, proposal, digest)
     if (
         args.prepare_fixed
         and args.prepared_arm

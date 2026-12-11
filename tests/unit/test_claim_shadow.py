@@ -805,3 +805,133 @@ async def test_outer_deadline_retains_partial_followup_accounting(job, adapters)
     assert result.followup.stop_reason == "deadline"
     assert result.followup.queries_started == 1
     assert result.followup.fetch_attempts == result.followup.credits_used == 1
+
+
+@pytest.mark.asyncio
+async def test_frozen_component_plan_binds_input_and_does_not_dispatch_planner(
+    job, adapters
+):
+    import hashlib
+
+    from scripts.m13_frozen_component_plan import bind_frozen_component_plan
+
+    raw = json.dumps(PROPOSAL).encode()
+    plan = await bind_frozen_component_plan(job, raw, hashlib.sha256(raw).hexdigest())
+    result = await run_shadow_challenge(job, adapters, shared_plan=plan)
+    assert result.used_shared_plan
+    assert result.plan == plan
+    assert result.assessments
+    adapters.planner.generate_with_provenance.assert_not_awaited()
+
+    with pytest.raises(ValueError, match="sealed digest"):
+        await bind_frozen_component_plan(
+            job, raw + b" ", hashlib.sha256(raw).hexdigest()
+        )
+    labeled = json.dumps(PROPOSAL | {"expected_verdict": "supported"}).encode()
+    with pytest.raises(ValueError):
+        await bind_frozen_component_plan(
+            job, labeled, hashlib.sha256(labeled).hexdigest()
+        )
+    changed = replace(job, objective="A different question?")
+    with pytest.raises(ValueError, match="different first-pass input"):
+        await run_shadow_challenge(changed, adapters, shared_plan=plan)
+
+
+@pytest.mark.asyncio
+async def test_frozen_component_preparation_is_independent_and_sealed(
+    job, adapters, tmp_path, monkeypatch
+):
+    import hashlib
+    from argparse import Namespace
+    from contextlib import asynccontextmanager
+
+    from agent.research.claim_baseline import BaselineAllocation, bind_shadow_baseline
+    from agent.research.claim_retrieval import FirstPassSnapshot
+    from agent.research.claim_shadow_store import write_baseline_preparation
+
+    from scripts import run_m13_claim_shadow
+    from scripts.prepare_m13_work_order import materialize
+
+    order = {
+        "schema_version": "m13-shadow-work-order/1",
+        "purpose": "calibration",
+        "scope_id": "fixture",
+        "policy_version": "shadow-v1",
+        "baseline_revision": "a" * 40,
+        "candidate_revision": "b" * 40,
+        "source_cutoff": "2026-11-01T00:00:00Z",
+        "isolation_receipt_digest": "c" * 64,
+        "total_searches": 2,
+        "total_credits": 2,
+        "deadline_ms": 10000,
+        "reuse_combined_first_pass": True,
+        "followup": {
+            "search_queries": 1,
+            "fetch_attempts": 1,
+            "scrape_credits": 1,
+            "model_attempts": 2,
+            "elapsed_ms": 5000,
+        },
+        "cases": [
+            {
+                "case_id": "m13-000000000001",
+                "question": QUESTION,
+                "repetitions": 1,
+                "component_proposal": PROPOSAL,
+            }
+        ],
+    }
+    launch = tmp_path / "launch"
+    manifest = materialize(json.dumps(order).encode(), launch)
+    sha = hashlib.sha256((launch / "launch.json").read_bytes()).hexdigest()
+    allocation = BaselineAllocation.model_validate_json(
+        (launch / manifest["trials"][0]["allocation_path"]).read_bytes()
+    )
+    snapshot = FirstPassSnapshot(job.baseline_captures, 1, 1, 1)
+    prepared = bind_shadow_baseline(
+        allocation,
+        snapshot,
+        (),
+        first_pass_elapsed_ms=1,
+        elapsed_ms=2,
+        control={"result": "A baseline answer."},
+    )
+    write_baseline_preparation(launch / "receipts", prepared)
+    monkeypatch.setattr(
+        run_m13_claim_shadow, "source_revision", lambda *_a, **_k: "b" * 40
+    )
+
+    @asynccontextmanager
+    async def fixture_adapters():
+        yield adapters
+
+    monkeypatch.setattr(run_m13_claim_shadow, "open_shadow_adapters", fixture_adapters)
+    args = Namespace(
+        launch_dir=launch,
+        launch_sha256=sha,
+        trial="m13-000000000001-01",
+        step=2,
+        image=True,
+        fixed_control=False,
+        prepare_fixed=True,
+    )
+    proposal_file = launch / manifest["trials"][0]["component_proposal_path"]
+    frozen = proposal_file.read_bytes()
+    proposal_file.unlink()
+    with pytest.raises(FileNotFoundError):
+        await run_m13_claim_shadow._run(args)
+    adapters.planner.generate_with_provenance.assert_not_awaited()
+    proposal_file.write_bytes(frozen)
+    proposal_file.chmod(0o600)
+    assert await run_m13_claim_shadow._run(args) == "complete"
+    bundle = read_shadow_receipt(
+        launch / "receipts",
+        scope_id="fixture",
+        research_id=allocation.research_id,
+        arm="fixed_packet",
+        preparation=True,
+    )
+    assert bundle.result.used_shared_plan
+    assert bundle.result.plan.proposals[0].claim == PROPOSAL["claim"]
+    assert bundle.result.prepared_packets
+    adapters.planner.generate_with_provenance.assert_not_awaited()
