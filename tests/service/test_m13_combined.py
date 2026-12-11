@@ -183,12 +183,21 @@ async def _exercise_combined_job(
             (item["span_id"] for item in packet["evidence"] if MARKER in item["text"]),
             packet["evidence"][0]["span_id"],
         )
+        cited = [span] if falsely_supported else []
+        if issue_version_guard == "mixed_context" and falsely_supported:
+            context_span = next(
+                item["span_id"]
+                for item in packet["evidence"]
+                if ORIGINAL in item["text"]
+            )
+            assert context_span != span
+            cited.append(context_span)
         return LLMCompletion(
             json.dumps(
                 {
                     "schema_version": "claim-challenge-verdict/1",
                     "verdict": "supported" if falsely_supported else "contradicted",
-                    "evidence_span_ids": [span] if falsely_supported else [],
+                    "evidence_span_ids": cited,
                     "contradiction_span_ids": (
                         [] if falsely_supported else [span if valid else "p99"]
                     ),
@@ -508,7 +517,7 @@ async def test_disposable_combined_job_checks_and_polls(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("issue_version_guard", ["header", "url_only"])
+@pytest.mark.parametrize("issue_version_guard", ["header", "url_only", "mixed_context"])
 async def test_public_job_does_not_promote_an_unversioned_issue_excerpt(
     valkey_url, monkeypatch, tmp_path, allocation, first_pass, issue_version_guard
 ):

@@ -76,9 +76,9 @@ def _passages(
     return tuple(result)
 
 
-# Necessary, not sufficient: an issue excerpt about a versioned claim needs
-# to identify that version before it can support the claim. A version mention
-# alone does not establish that the issue was resolved in that release.
+# Necessary, not sufficient: when a versioned claim cites an issue, its cited
+# evidence must identify that version. A version mention alone does not
+# establish relevance, release inclusion, or semantic support.
 _VERSION = re.compile(r"(?<![\w.])\d+\.\d+(?:\.\d+)?(?!\w|\.\d)")
 _GITHUB_ISSUE_HEADER = re.compile(
     r"\A---\s*\n(?:(?!---\s*$).)*?^source:\s*github-social-adapter\s*$"
@@ -100,7 +100,7 @@ def _missing_issue_version(
         for p in source.passages
         if p.passage_id in supporting
     ]
-    if not passages or not all(
+    if not passages or not any(
         kind == "github_issue" or _GITHUB_ISSUE_HEADER.search(text)
         for kind, text in passages
     ):
@@ -149,7 +149,7 @@ def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimF
     ):
         return finding(
             "unresolved",
-            "The cited issue excerpts do not identify the version in the claim.",
+            "The cited passages do not identify the version in the claim.",
             verdict.evidence_span_ids,
         )
     if state == "supported" or state == "contradicted":
