@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -621,3 +621,44 @@ jobs:
         if: always() && steps.encrypted-decision-receipts.outputs.artifact-id != ''
         shell: bash
         run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+
+  independent-offline:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'independent_offline'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3c397532fa61cf87a19b31e2c1f1badf8411b45f
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Rehearse sealed component and budget boundaries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 3c397532fa61cf87a19b31e2c1f1badf8411b45f
+          test "$(git rev-parse 'HEAD^{tree}')" = 3a394e17358c2750dd7fdf3be37d6d19bef62d10
+          image=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+          container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/tmp/agent-svc:/tmp --entrypoint python "$image" - /tmp)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp agent-svc "$container:/tmp/agent-svc"
+          docker cp common "$container:/tmp/common"
+          docker cp scripts "$container:/tmp/scripts"
+          docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
+          docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
+          for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py; do
+            docker start -ai "$container" < "qualification/.github/m13-independent/$probe"
+          done
