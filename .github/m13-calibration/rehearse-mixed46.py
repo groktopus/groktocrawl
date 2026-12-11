@@ -32,17 +32,33 @@ order = {
                  "model_attempts":3, "scrape_credits":3},
     "cases": [
         {"case_id":f"m13-{index:012x}", "question":f"Synthetic fixture question {index}?",
-         "repetitions":2 if index < 3 else 1}
+         "repetitions":2 if index < 10 else 1}
         for index in range(36)
     ],
 }
-materialize(json.dumps(order).encode(), launch)
+manifest = materialize(json.dumps(order).encode(), launch)
+rows = manifest["trials"]
+groups = {i: [row for row in rows if int(row["case_id"][4:], 16) % 3 == i] for i in range(3)}
+selected = [*groups[0][:5], *groups[1][:4], *groups[2][:4]]
+for row in selected:
+    path = launch / row["allocation_path"]
+    allocation = json.loads(path.read_text())
+    allocation["total_searches"] = 1
+    contents = (json.dumps(allocation, sort_keys=True, indent=2) + "\n").encode()
+    path.write_bytes(contents)
+    row["allocation_sha256"] = hashlib.sha256(contents).hexdigest()
+manifest["qualification_allocation_overlay"] = {
+    "schema_version": "m13-mixed-search-overlay/1", "default_per_arm": 2,
+    "reduced_per_arm": 1,
+    "reduced_allocation_paths": sorted(row["allocation_path"] for row in selected),
+}
+(launch / "launch.json").write_text(json.dumps(manifest, sort_keys=True, indent=2))
 raw = (launch / "launch.json").read_bytes()
 launch_sha = hashlib.sha256(raw).hexdigest()
 policy = {
     "search_max":{"control":2,"treatment":2,"components":2},
     "discovery_engine":"bing-rss",
-    "fresh39_previous_sha256":"f"*64,
+    "mixed46_previous_sha256":"f"*64,
     "live_isolation_receipt_sha256":"d"*64,
     "brave_price_sha256":"e"*64,
     "verifier_response_format":"json_schema",
@@ -66,12 +82,12 @@ def exercise(*, missing=False, invalid=False, ungradable=False):
         calls.append((action, kwargs))
         if action == "status":
             return budget
-        assert action == "admit" and kwargs["projected"] == 156
+        assert action == "admit" and kwargs["projected"] == 158
         assert kwargs["decision_retry"]["previous"] == "f"*64
     def execution(*args, **kwargs):
         calls.append(("execute", {}))
     with TemporaryDirectory() as temp:
-        environment = {"M13_ADMITTED_PHASE": "fresh39", "M13_SEARCH_CONFIG": "/fixture"}
+        environment = {"M13_ADMITTED_PHASE": "mixed46", "M13_SEARCH_CONFIG": "/fixture"}
         candidate_policy = deepcopy(policy)
         if invalid:
             candidate_policy["verifier_confidence_scale_sha256"] = "0"*64
@@ -95,11 +111,11 @@ def exercise(*, missing=False, invalid=False, ungradable=False):
             if invalid:
                 raise AssertionError("invalid policy admitted")
             assert sum(name == "admit" for name, _ in calls) == 1
-            assert sum(name == "execute" for name, _ in calls) == (1 if missing else 4 if ungradable else 39)
+            assert sum(name == "execute" for name, _ in calls) == (1 if missing else 5 if ungradable else 46)
             assert status[1] == ("component_input_receipts_unavailable" if missing else "pair_reliability_unreachable" if ungradable else None)
 
 exercise()
 exercise(missing=True)
 exercise(invalid=True)
 exercise(ungradable=True)
-print("Offline entry point admitted 156, honored missing-receipt and unreachable-gate stops, and rejected a wrong verifier binding. Provider calls: zero.")
+print("Offline entry point admitted 158, honored missing-receipt and unreachable-gate stops, and rejected a wrong verifier binding. Provider calls: zero.")

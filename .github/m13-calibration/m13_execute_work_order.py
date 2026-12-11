@@ -287,8 +287,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
-    elif config["phase"] == "fresh39":
-        budget.admit_split_fresh39(config["digest"], config["decision_retry"]["previous"], config["projected"])
+    elif config["phase"] == "mixed46":
+        budget.admit_split_mixed46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "split-decision":
         recovery = config["decision_retry"]
         budget.admit_split_post800(
@@ -385,10 +385,10 @@ def execute_batch(root, launch, launch_sha, policy):
     entries = verified_entries(manifest_bytes, launch_sha)
     manifest = json.loads(manifest_bytes)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
-    fresh39 = workflow_phase == "fresh39"
+    mixed46 = workflow_phase == "mixed46"
     if manifest["purpose"] == "decision":
         if (
-            len(entries) != (39 if fresh39 else 45)
+            len(entries) != (46 if mixed46 else 45)
             or len({row["case_id"] for row in manifest["trials"]}) != 36
         ):
             raise ValueError("Held-out allocation count changed")
@@ -449,7 +449,8 @@ def execute_batch(root, launch, launch_sha, policy):
     continuation = policy.get("continuation")
     pending = manifest["trials"]
     known_failures: Counter[str] = Counter()
-    policy["split_discovery"] = workflow_phase in {"split-decision", "retained-plan-resume", "fresh39"}
+    policy["split_discovery"] = workflow_phase in {"split-decision", "retained-plan-resume", "mixed46"}
+    policy["mixed_search"] = mixed46
     if policy.get("discovery_engine") != (
         "bing-rss" if policy["split_discovery"] else None
     ):
@@ -469,22 +470,22 @@ def execute_batch(root, launch, launch_sha, policy):
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"] != (337 if fresh39 else 248 if resuming else 315)
-            or budget["attempted_requests"] != (337 if fresh39 else 248 if resuming else 315)
+            or budget["retained_reservations"] != (337 if mixed46 else 248 if resuming else 315)
+            or budget["attempted_requests"] != (337 if mixed46 else 248 if resuming else 315)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 337 if fresh39 else 244 if resuming else 315
+        prior = 337 if mixed46 else 244 if resuming else 315
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
             "stopped_launch": "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789",
         }
         if resuming:
             retry = {"archive_sha256": ARCHIVE}
-        elif fresh39:
-            previous = policy.get("fresh39_previous_sha256")
+        elif mixed46:
+            previous = policy.get("mixed46_previous_sha256")
             if not isinstance(previous, str) or not re.fullmatch(r"[a-f0-9]{64}", previous):
                 raise ValueError("Fresh decision requires its previous launch binding")
             retry = {"previous": previous}
@@ -544,7 +545,7 @@ def execute_batch(root, launch, launch_sha, policy):
         require_reuse=retry is not None,
         approved_extension=phase in ("decision-extension", "decision-continuation"),
         split_discovery=policy["split_discovery"],
-        fresh39=fresh39,
+        mixed_decision=mixed46,
     )
     if resuming:
         if projected != 180:
@@ -651,7 +652,7 @@ def main():
             "decision-extension": "decision",
             "decision-continuation": "decision",
             "split-decision": "decision",
-            "fresh39": "decision",
+            "mixed46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

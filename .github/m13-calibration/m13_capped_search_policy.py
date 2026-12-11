@@ -16,7 +16,7 @@ EXPECTED_FOLLOWUP = 1
 EXPECTED_COMBINED_ARM = 2
 
 
-def expected_search_limits(allocation):
+def expected_search_limits(allocation, *, mixed_decision=False):
     try:
         combined = allocation["total_searches"]
         reuse = allocation.get("reuse_combined_first_pass", False)
@@ -29,8 +29,8 @@ def expected_search_limits(allocation):
     except (KeyError, TypeError) as exc:
         raise ValueError("The launch is missing its bound search allocation") from exc
     limits = (combined, preparation, followup)
-    if any(type(value) is not int for value in limits) or limits != (
-        EXPECTED_COMBINED_ARM,
+    valid_combined = (1, EXPECTED_COMBINED_ARM) if mixed_decision else (EXPECTED_COMBINED_ARM,)
+    if any(type(value) is not int for value in limits) or combined not in valid_combined or limits[1:] != (
         0 if reuse else EXPECTED_PREPARATION,
         EXPECTED_FOLLOWUP,
     ):
@@ -51,7 +51,7 @@ def validate_search_plan(
     require_reuse=False,
     approved_extension=False,
     split_discovery=False,
-    fresh39=False,
+    mixed_decision=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -62,8 +62,9 @@ def validate_search_plan(
     if purpose not in PHASE_MAX_TRIALS:
         raise ValueError("Unexpected launch purpose")
     trials = manifest["trials"]
-    if not 1 <= len(trials) <= PHASE_MAX_TRIALS[purpose] or (
-        purpose == "decision" and len(trials) != (39 if fresh39 else 45)
+    expected_trials = 46 if mixed_decision else PHASE_MAX_TRIALS[purpose]
+    if not 1 <= len(trials) <= expected_trials or (
+        purpose == "decision" and len(trials) != expected_trials
     ):
         raise ValueError("The launch count is outside the approved phase")
     ceiling = (
@@ -84,10 +85,10 @@ def validate_search_plan(
         or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 337)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
-    if fresh39 and (not split_discovery or reserved_prior_attempts != 337 or not require_reuse):
-        raise ValueError("Fresh 39-trial decision requires the settled split budget")
-    if not fresh39 and reserved_prior_attempts == 337:
-        raise ValueError("Prior allocation belongs to the fresh 39-trial decision")
+    if mixed_decision and (not split_discovery or not require_reuse or reserved_prior_attempts != 337):
+        raise ValueError("Mixed decision requires the exact settled split ledger")
+    if reserved_prior_attempts == 337 and not mixed_decision:
+        raise ValueError("Prior reservations require the mixed decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
     ):
@@ -99,6 +100,14 @@ def validate_search_plan(
         raise ValueError("The campaign's existing reservations must be known")
     projected = 0
     known_paths = set()
+    reduced_paths = set()
+    if mixed_decision:
+        overlay = manifest.get("qualification_allocation_overlay")
+        if not isinstance(overlay, dict) or set(overlay) != {"schema_version", "default_per_arm", "reduced_per_arm", "reduced_allocation_paths"} or overlay["schema_version"] != "m13-mixed-search-overlay/1" or type(overlay["default_per_arm"]) is not int or overlay["default_per_arm"] != 2 or type(overlay["reduced_per_arm"]) is not int or overlay["reduced_per_arm"] != 1 or not isinstance(overlay["reduced_allocation_paths"], list):
+            raise ValueError("Invalid mixed-search overlay")
+        reduced_paths = set(overlay["reduced_allocation_paths"])
+        if len(reduced_paths) != 13 or len(overlay["reduced_allocation_paths"]) != 13:
+            raise ValueError("Mixed decision requires exactly 13 distinct reduced pairs")
     for trial in trials:
         relative = trial["allocation_path"]
         candidate = (root / relative).resolve(strict=True)
@@ -120,11 +129,14 @@ def validate_search_plan(
             allocation.get("reuse_combined_claim_plan") is not True
         ):
             raise ValueError("Every retained-plan trial must use the serving planner receipt")
-        limits = expected_search_limits(allocation)
+        limits = expected_search_limits(allocation, mixed_decision=mixed_decision)
+        if mixed_decision and (limits["control"] == 1) != (relative in reduced_paths):
+            raise ValueError("Allocation differs from frozen per-pair ceiling")
+        expected_config = {"control": 2, "treatment": 2, "components": 2} if mixed_decision else limits
         if (
             not isinstance(configured_limits, dict)
             or any(type(value) is not int for value in configured_limits.values())
-            or configured_limits != limits
+            or configured_limits != expected_config
         ):
             raise ValueError(
                 "The runner's metered calls do not match the sealed trials"
@@ -134,10 +146,12 @@ def validate_search_plan(
             if split_discovery
             else sum(limits.values())
         )
+    if mixed_decision and not reduced_paths <= known_paths:
+        raise ValueError("Mixed-search overlay includes an unknown allocation")
     if projected + reserved_prior_attempts > ceiling:
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
-    if split_discovery and projected != (156 if fresh39 else 180):
-        raise ValueError("Split decision does not match its authorized attempt ceiling")
+    if split_discovery and projected != (158 if mixed_decision else 180):
+        raise ValueError("Split decision does not match its authorized ceiling")
     return projected

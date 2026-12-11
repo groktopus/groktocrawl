@@ -503,6 +503,12 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     if hashlib.sha256(raw).hexdigest() != entries[expected_path]:
         raise ValueError("Trial allocation changed")
     params = json.loads(raw)
+    search_max = policy["search_max"]
+    if policy.get("mixed_search"):
+        ceiling = params["total_searches"]
+        if type(ceiling) is not int or ceiling not in (1, 2):
+            raise ValueError("Trial exceeds its sealed per-pair allowance")
+        search_max = {**search_max, "control": ceiling, "treatment": ceiling}
     if retained_preparation is None:
         root.mkdir(mode=0o700, exist_ok=False)
     elif retained_preparation.parent != root / "receipts":
@@ -513,6 +519,7 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     (private / expected_path).write_bytes(raw)
     options = {
         **policy,
+        "search_max": search_max,
         "prefix": f"m13-live-{os.environ['GITHUB_RUN_ID']}-{trial_id}",
         "scratch": root,
         "candidate": os.environ["M13_CANDIDATE_IMAGE"],

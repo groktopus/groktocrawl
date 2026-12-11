@@ -205,20 +205,25 @@ jobs:
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker cp qualification/.github/m13-calibration "$container:/fixture"
           docker start -ai "$container"             < qualification/.github/m13-calibration/rehearse-entry-synthetic.py
-      - name: Rehearse fresh budget and admission without network
+      - name: Rehearse mixed budget and admission without network
         shell: bash
         run: |
           set -euo pipefail
           docker run --rm -i --network none \
             -e PYTHONPATH=/benchmark/agent-svc:/benchmark:/benchmark/scripts \
             --entrypoint python "$M13_METER_IMAGE" - /tmp \
-            < qualification/.github/m13-calibration/rehearse-fresh39-budget.py
-          container=$(docker create -i --network none \
-            -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts \
-            --entrypoint python "$M13_CANDIDATE_IMAGE" -)
-          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
-          docker cp qualification/.github/m13-calibration "$container:/fixture"
-          docker start -ai "$container" < qualification/.github/m13-calibration/rehearse-fresh39.py
+            < qualification/.github/m13-calibration/rehearse-mixed46-budget.py
+          container=''
+          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi' EXIT
+          for probe in rehearse-mixed46.py rehearse-mixed46-allocation.py; do
+            container=$(docker create -i --network none \
+              -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts \
+              --entrypoint python "$M13_CANDIDATE_IMAGE" -)
+            docker cp qualification/.github/m13-calibration "$container:/fixture"
+            docker start -ai "$container" < "qualification/.github/m13-calibration/$probe"
+            docker rm "$container" >/dev/null
+            container=''
+          done
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py

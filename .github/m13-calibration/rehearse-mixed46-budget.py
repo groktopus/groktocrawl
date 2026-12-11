@@ -231,24 +231,24 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         assert ledger.reserve(f"post800-retained-{index}", decision_retry=new_launch)
     previous_launch = new_launch
     new_launch = "6" * 64
-    for wrong_previous, wrong_allowance in (("7" * 64, 156), (previous_launch, 155), (previous_launch, 157)):
+    for wrong_previous, wrong_allowance in (("7" * 64, 158), (previous_launch, 157), (previous_launch, 159)):
         try:
-            ledger.admit_split_fresh39(new_launch, wrong_previous, wrong_allowance)
+            ledger.admit_split_mixed46(new_launch, wrong_previous, wrong_allowance)
         except ValueError:
             pass
         else:
-            raise AssertionError("Invalid fresh39 admission")
-    ledger.admit_split_fresh39(new_launch, previous_launch, 156)
+            raise AssertionError("Invalid mixed46 admission")
+    ledger.admit_split_mixed46(new_launch, previous_launch, 158)
     assert not ledger.reserve("stale-post800", decision_retry=previous_launch)
     try:
-        ledger.admit_split_fresh39(new_launch, previous_launch, 156)
+        ledger.admit_split_mixed46(new_launch, previous_launch, 158)
     except ValueError:
         pass
     else:
-        raise AssertionError("Fresh39 admitted twice")
+        raise AssertionError("Mixed46 admitted twice")
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(pool.map(lambda index: ledger.reserve(f"fresh-{index}", decision_retry=new_launch), range(200)))
-    assert sum(admitted) == 156
+    assert sum(admitted) == 158
     ledger.release_nonbillable(f"fresh-{admitted.index(True)}")
     assert not ledger.reserve("over-cap", decision_retry=new_launch)
     with closing(ledger.connect()) as db, db:
@@ -258,5 +258,5 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
             pass
         else:
             raise AssertionError("Direct dispatch exceeded the attempt limit")
-    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 493
-print("Disposable ledger admitted exactly 156 fresh attempts and rejected stale and excess dispatches.")
+    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 495
+print("Disposable ledger admitted exactly 158 mixed attempts and rejected stale and excess dispatches.")
