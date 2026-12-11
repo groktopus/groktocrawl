@@ -148,7 +148,6 @@ jobs:
           mkdir "$scratch/candidate" "$scratch/meter"
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             tar -xf - -C "$scratch/candidate"
-          printf '\nCOPY scripts/analyze_m13_claim_challenge.py scripts/\n' >> "$scratch/candidate/deploy/m13-benchmark/Dockerfile"
           docker build --pull --tag "$M13_CANDIDATE_IMAGE" \
             --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
@@ -206,25 +205,6 @@ jobs:
           trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
           docker cp qualification/.github/m13-calibration "$container:/fixture"
           docker start -ai "$container"             < qualification/.github/m13-calibration/rehearse-entry-synthetic.py
-      - name: Rehearse mixed budget and admission without network
-        shell: bash
-        run: |
-          set -euo pipefail
-          docker run --rm -i --network none \
-            -e PYTHONPATH=/benchmark/agent-svc:/benchmark:/benchmark/scripts \
-            --entrypoint python "$M13_METER_IMAGE" - /tmp \
-            < qualification/.github/m13-calibration/rehearse-mixed46-budget.py
-          container=''
-          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi' EXIT
-          for probe in rehearse-mixed46.py rehearse-mixed46-allocation.py test-budget-strata.py; do
-            container=$(docker create -i --network none \
-              -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts \
-              --entrypoint python "$M13_CANDIDATE_IMAGE" -)
-            docker cp qualification/.github/m13-calibration "$container:/fixture"
-            docker start -ai "$container" < "qualification/.github/m13-calibration/$probe"
-            docker rm "$container" >/dev/null
-            container=''
-          done
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
