@@ -149,6 +149,16 @@ with tempfile.TemporaryDirectory() as tmp:
     assert estimated["cost_microusd_by_service"]["model"] == 350
     assert estimated["model_cost_basis"] == "gateway_quote_estimate"
     assert estimated["model_provider_cost_microusd"] is None
+    recorded = json.loads(model_file.read_text())
+    recorded.update(provider_call_id="charge-id", provider_reported_cost_usd="0.01")
+    model_file.write_text(json.dumps(recorded))
+    windows[0]["model_seal"] = {p.name: sha(p.read_bytes()) for p in model_dir.iterdir()}
+    both = reconcile(launch, plan, digest, meter, config)["rows"][0]
+    assert both["cost_microusd_by_service"]["model"] == 350
+    assert both["model_provider_cost_microusd"] == 10000
+    recorded.update(provider_call_id=None, provider_reported_cost_usd=None)
+    model_file.write_text(json.dumps(recorded))
+    windows[0]["model_seal"] = {p.name: sha(p.read_bytes()) for p in model_dir.iterdir()}
     config["model_gateway_quotes"]["fixture"]["resolved_model"] = "wrong-model"
     assert reconcile(launch, plan, digest, meter, config)["rows"][0]["cost_microusd_by_service"]["model"] is None
     config.pop("model_gateway_quotes")

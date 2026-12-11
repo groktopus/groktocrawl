@@ -117,10 +117,13 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         search_sha = seal(search_path, window["search_seal"])
         model = summarize_model(model_path)
         estimate = estimate_model(model_path, config.get("model_gateway_quotes"))
-        model_cost = model["provider_cost_microusd"]
-        model_cost_basis = "provider_reported" if model_cost is not None else None
-        if model_cost is None and estimate is not None:
-            model_cost, model_cost_basis = estimate, "gateway_quote_estimate"
+        # A consistent frozen quote supports paired comparison; keep actual
+        # provider charges separate when they are also available.
+        model_cost = estimate
+        model_cost_basis = "gateway_quote_estimate" if estimate is not None else None
+        if model_cost is None and model["provider_cost_microusd"] is not None:
+            model_cost = model["provider_cost_microusd"]
+            model_cost_basis = "provider_reported"
         alternate = assigned[trial]["allocation_path"] in alternate_paths
         if not alternate:
             intents = list(search_path.glob("*.intent.json"))
