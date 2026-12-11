@@ -51,6 +51,7 @@ def validate_search_plan(
     require_reuse=False,
     approved_extension=False,
     split_discovery=False,
+    fresh39=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -62,7 +63,7 @@ def validate_search_plan(
         raise ValueError("Unexpected launch purpose")
     trials = manifest["trials"]
     if not 1 <= len(trials) <= PHASE_MAX_TRIALS[purpose] or (
-        purpose == "decision" and len(trials) != 45
+        purpose == "decision" and len(trials) != (39 if fresh39 else 45)
     ):
         raise ValueError("The launch count is outside the approved phase")
     ceiling = (
@@ -74,15 +75,19 @@ def validate_search_plan(
         ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and reserved_prior_attempts == 260:
         ceiling = PROPOSED_DECISION_LIMIT
-    if split_discovery and reserved_prior_attempts == 315:
+    if split_discovery and reserved_prior_attempts in (315, 337):
         ceiling = POST800_DECISION_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315)
+        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 337)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
+    if fresh39 and (not split_discovery or reserved_prior_attempts != 337 or not require_reuse):
+        raise ValueError("Fresh 39-trial decision requires the settled split budget")
+    if not fresh39 and reserved_prior_attempts == 337:
+        raise ValueError("Prior allocation belongs to the fresh 39-trial decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
     ):
@@ -111,7 +116,7 @@ def validate_search_plan(
             or allocation["deadline_ms"] != 120_000
         ):
             raise ValueError("The repaired candidate requires its rehearsed time allowance")
-        if split_discovery and reserved_prior_attempts in (244, 260, 315) and (
+        if split_discovery and reserved_prior_attempts in (244, 260, 315, 337) and (
             allocation.get("reuse_combined_claim_plan") is not True
         ):
             raise ValueError("Every retained-plan trial must use the serving planner receipt")
@@ -133,6 +138,6 @@ def validate_search_plan(
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
-    if split_discovery and projected != 180:
-        raise ValueError("Split decision must cap Brave at 180 attempts")
+    if split_discovery and projected != (156 if fresh39 else 180):
+        raise ValueError("Split decision does not match its authorized attempt ceiling")
     return projected
