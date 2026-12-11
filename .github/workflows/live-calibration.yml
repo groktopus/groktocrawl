@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -671,3 +671,64 @@ jobs:
         env:
           PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
         run: python3 qualification/.github/m13-independent/test_real_volume.py
+
+  independent-topology:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'independent_topology'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      M13_CANDIDATE_REVISION: d3bcfdc3bcba57937fd91ad7cd830dc40029ff70
+      M13_CANDIDATE_IMAGE: m13-independent-topology:${{ github.run_id }}
+      M13_METER_IMAGE: m13-independent-topology-meter:${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d3bcfdc3bcba57937fd91ad7cd830dc40029ff70
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Build exact candidate and relay images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = 57cb1d4731f01b1b26277c59417d75f18ba9d67c
+          base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build -t "$M13_CANDIDATE_IMAGE" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$base" --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
+              --build-arg M13_SOURCE_TREE=57cb1d4731f01b1b26277c59417d75f18ba9d67c -
+          container=$(docker create --entrypoint sleep "$M13_CANDIDATE_IMAGE" infinity)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp qualification/.github/m13-calibration/m13_bing_discovery.py "$container:/benchmark/scripts/"
+          docker commit "$container" "$M13_METER_IMAGE" >/dev/null
+      - name: Verify isolated alternate route
+        shell: bash
+        env:
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+        run: |
+          set -euo pipefail
+          python3 qualification/.github/m13-independent/test-route-arm-live.py
+          python3 qualification/.github/m13-independent/rehearse_split_topology.py
+      - name: Retain route evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-independent-topology
+          path: ${{ runner.temp }}/m13-split-route-receipt.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove task images
+        if: always()
+        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
