@@ -492,7 +492,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      false && github.run_attempt == 1 && inputs.mode == 'budgeted_fresh46'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_fresh46'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
