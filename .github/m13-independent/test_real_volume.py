@@ -20,5 +20,8 @@ with TemporaryDirectory() as tmp:
         docker('exec',component_keeper,'sh','-c','test -f /proof/component-proposals/case.json')
         docker('exec',ordinary_keeper,'sh','-c','test ! -e /proof/component-proposals')
     finally:
-        component.resources.close(); combined.resources.close()
+        try:
+            component.resources.close()
+        finally:
+            combined.resources.close()
 print('Real isolated Docker volumes kept component data out of the combined worker.')
