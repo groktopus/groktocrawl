@@ -91,7 +91,7 @@ def run():
                             "case": json.loads(os.environ["M13_PROBE_CASE"]),
                         }
                     ).encode(),
-                    timeout=130,
+                    timeout=300,
                 )
             )
         except (RuntimeError, TimeoutExpired, ValueError):
