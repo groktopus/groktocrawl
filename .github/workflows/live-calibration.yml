@@ -278,7 +278,7 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Compare bounded temporal verifier prompts with no Brave calls
+      - name: Evaluate a second bounded evidence-obligation candidate
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
