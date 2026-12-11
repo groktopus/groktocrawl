@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='m13-route46-topology-') as directory:
         'scratch': scratch,
         'meter': os.environ['M13_METER_IMAGE'],
         'candidate': os.environ['M13_CANDIDATE_IMAGE'],
-        'provider_url': 'http://127.0.0.1:9',
+        'provider_url': 'https://fixture.invalid/v1',
         'provider_key': 'unused-model-token',
         'incumbent': 'fixture-model',
         'verifier': 'fixture-verifier',
