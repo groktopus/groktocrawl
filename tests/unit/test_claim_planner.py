@@ -191,3 +191,25 @@ async def test_external_cancellation_propagates():
     plan.cancel()
     with pytest.raises(asyncio.CancelledError):
         await plan
+
+
+@pytest.mark.asyncio
+async def test_invalid_planner_record_logs_only_safe_error_categories(caplog):
+    llm = AsyncMock(spec=LLMClient)
+    private_marker = "private-injected-source-text"
+    invalid = dict(PROPOSAL, **{private_marker: private_marker})
+    invalid.pop("relevance")
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {"schema_version": "claim-challenge-proposals/1", "proposals": [invalid]}
+        ),
+        resolved_model="fixture-model",
+    )
+    result = await propose_challenges(
+        llm, query=private_marker, first_pass_evidence=private_marker, budget=BUDGET
+    )
+    assert result.status == "invalid_output"
+    assert result.invalid_output_stage == "record"
+    assert "extra_forbidden" in caplog.text
+    assert "missing" in caplog.text
+    assert private_marker not in caplog.text
