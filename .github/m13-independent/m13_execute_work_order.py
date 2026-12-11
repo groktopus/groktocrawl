@@ -20,7 +20,7 @@ from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
 from m13_reconcile_completed_stages import reconciled_counts
 from m13_retained_plan_resume import ARCHIVE, FIRST, load_archive, restore_prefix
-from m13_trial_capsule import unpack_capsule, verified_entries
+from m13_trial_capsule import unpack_capsule, unpack_independent_capsule, verified_entries
 
 
 def digest(body):
@@ -737,7 +737,10 @@ def main():
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
         capsule = os.environ.pop("M13_TRIAL_CAPSULE")
-        unpack_capsule(capsule.encode(), launch, args.launch_sha256)
+        if os.environ.get("M13_ADMITTED_PHASE") == "independent46":
+            unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
+        else:
+            unpack_capsule(capsule.encode(), launch, args.launch_sha256)
         del capsule
         manifest = json.loads((launch / "launch.json").read_bytes())
         workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
