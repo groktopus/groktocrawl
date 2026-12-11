@@ -774,3 +774,34 @@ async def test_fixed_control_receives_exact_treatment_packet_and_cannot_redispat
     with pytest.raises(FileExistsError):
         await run_fixed_control(bundle, incumbent, directory)
     incumbent.generate_with_provenance.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_outer_deadline_retains_partial_followup_accounting(job, adapters):
+    started = asyncio.Event()
+    drained = asyncio.Event()
+
+    async def slow_fetch(url):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            drained.set()
+
+    search = AsyncMock(
+        return_value=([{"url": "https://example.test/new"}], SearchHealth())
+    )
+    adapters = replace(adapters, fetch=slow_fetch, search=search)
+    limited = replace(
+        job,
+        arm="ordinary_followup",
+        budget=job.budget.model_copy(update={"elapsed_ms": 100}),
+    )
+    result = await run_shadow_challenge(limited, adapters)
+
+    assert started.is_set() and drained.is_set()
+    assert result.outcome == "deadline"
+    assert result.followup is not None
+    assert result.followup.stop_reason == "deadline"
+    assert result.followup.queries_started == 1
+    assert result.followup.fetch_attempts == result.followup.credits_used == 1

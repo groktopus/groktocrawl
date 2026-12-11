@@ -122,6 +122,7 @@ async def run_shadow_challenge(
     started = time.monotonic()
     overall_seconds = job.budget.elapsed_ms / 1_000
     verification_tasks: list[asyncio.Task[ShadowAssessment]] = []
+    retrieving_followup = False
 
     async def assess_packet(
         packet: ChallengePacket, generators: frozenset[str]
@@ -195,15 +196,19 @@ async def run_shadow_challenge(
                         q for proposal in proposals for q in challenge_queries(proposal)
                     )
                 )
+                result.followup = FollowupResult()
+                retrieving_followup = True
                 with defer_source_capture():
-                    result.followup = await retrieve_followup(
+                    await retrieve_followup(
                         queries,
                         budget=remaining_budget(),
                         scope=job.source_scope,
                         existing=job.baseline_captures,
                         search=adapters.search,
                         fetch=adapters.fetch,
+                        result=result.followup,
                     )
+                retrieving_followup = False
                 if result.followup.stop_reason == "deadline":
                     result.outcome = "deadline"
                     return result
@@ -250,6 +255,8 @@ async def run_shadow_challenge(
                 await asyncio.gather(*verification_tasks)
     except TimeoutError:
         result.outcome = "deadline"
+        if retrieving_followup and result.followup is not None:
+            result.followup.stop_reason = "deadline"
     finally:
         if verification_tasks:
             for task in verification_tasks:
