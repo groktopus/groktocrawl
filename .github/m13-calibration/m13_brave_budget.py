@@ -243,7 +243,7 @@ class BraveBudget:
             recovery = self.recovery(connection)
             retry = self.retry_admission(connection)
             extension = self.extension_admission(connection)
-            authorized_split = self.split_plan_reuse_admission(
+            authorized_split = self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                 connection
             ) or self.split_confidence_admission(connection)
         phases = {
@@ -848,6 +848,63 @@ class BraveBudget:
                 "INSERT INTO split_plan_resume VALUES (1, ?, ?)", (launch, archive)
             )
 
+    @staticmethod
+    def split_post796_admission(connection):
+        if connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'split_post796'"
+        ).fetchone() is None:
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM split_post796"
+        ).fetchone()
+
+    def admit_split_post796(self, launch, stopped_launch, continuation_proof, projected):
+        if (
+            not re.fullmatch(r"[a-f0-9]{64}", launch)
+            or launch in {stopped_launch, continuation_proof}
+            or projected != 180
+        ):
+            raise ValueError("Invalid proposed fresh-decision allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            extension = self.extension_admission(connection)
+            if (
+                extension is None
+                or extension[1:] != (114, 270)
+                or launch == extension[0]
+                or self.continuation_admission(connection) != (continuation_proof, 129, 246)
+                or self.split_plan_reuse_admission(connection) != (stopped_launch, 244, 180)
+                or self.split_post796_admission(connection) is not None
+                or connection.execute(
+                    "SELECT launch_sha256 FROM split_plan_resume WHERE singleton = 1"
+                ).fetchone() != (stopped_launch,)
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
+                    "SUM(CASE WHEN split_launch = ? THEN 1 ELSE 0 END) FROM dispatches",
+                    (stopped_launch,),
+                ).fetchone() != (260, 260, 16)
+            ):
+                raise ValueError("Fresh decision requires the exact settled previous run")
+            connection.execute(
+                "CREATE TABLE split_post796 ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts = 260), "
+                "allowance INTEGER NOT NULL CHECK(allowance = 180))"
+            )
+            connection.execute(
+                "INSERT INTO split_post796 VALUES (1, ?, 260, 180)", (launch,)
+            )
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM split_post796 WHERE singleton = 1) OR "
+                "(SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM split_post796 WHERE singleton = 1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the fresh-decision allowance'); END"
+            )
+
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -858,7 +915,7 @@ class BraveBudget:
                     "SELECT count(*) FROM dispatches"
                 ).fetchone()[0]
                 continuation = self.continuation_admission(connection)
-                authorized_split = self.split_plan_reuse_admission(
+                authorized_split = self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                     connection
                 ) or self.split_confidence_admission(connection)
                 if authorized_split is None and attempted - prior_attempts >= allowance:

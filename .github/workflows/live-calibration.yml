@@ -197,6 +197,11 @@ jobs:
               --entrypoint python "$M13_METER_IMAGE" - /tmp \
               < "qualification/.github/m13-calibration/$probe"
           done
+      - name: Rehearse fresh decision admission without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network none             -v "$PWD/qualification/.github/m13-calibration:/fixture:ro"             -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts             --entrypoint python "$M13_CANDIDATE_IMAGE" -             < qualification/.github/m13-calibration/rehearse-entry-synthetic.py
       - name: Verify early stop on missing component inputs
         if: inputs.mode == 'offline_fixture'
         run: python3 qualification/.github/m13-calibration/rehearse_component_receipts.py
@@ -456,7 +461,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_split_resume'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_split_resume'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}

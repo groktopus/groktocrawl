@@ -289,7 +289,7 @@ if config["action"] == "admit":
         )
     elif config["phase"] == "split-decision":
         recovery = config["decision_retry"]
-        budget.admit_split_plan_reuse(
+        budget.admit_split_post796(
             config["digest"], recovery["stopped_launch"], recovery["proof"], config["projected"],
         )
     elif config["phase"] == "retained-plan-resume":
@@ -456,6 +456,8 @@ def execute_batch(root, launch, launch_sha, policy):
             policy.get("verifier_response_format") != "json_schema"
             or policy.get("verifier_contract_sha256")
             != "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
+            or policy.get("verifier_confidence_scale_sha256")
+            != "88b888c4be805a21b45beee0482323d86774e05b069a2621f636766fce2ebf79"
         ):
             raise ValueError("Split decision requires the verified strict response format")
         if (
@@ -464,17 +466,17 @@ def execute_batch(root, launch, launch_sha, policy):
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"] != (248 if resuming else 244)
-            or budget["attempted_requests"] != (248 if resuming else 244)
+            or budget["retained_reservations"] != (248 if resuming else 260)
+            or budget["attempted_requests"] != (248 if resuming else 260)
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 244
+        prior = 244 if resuming else 260
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
-            "stopped_launch": "a6d2cadb958bac37b8abf8030f348ede9e13946d9d7bf9f41eb7fefc397357d5",
+            "stopped_launch": "5456af2d8192899c5026de39e1d1580559ae6010e03a46600b793edea768363e",
         }
         if resuming:
             retry = {"archive_sha256": ARCHIVE}

@@ -184,28 +184,61 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
         pass
     else:
         raise AssertionError("The continuation could be admitted twice")
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        admitted = list(
-            pool.map(
-                lambda index: ledger.reserve(f"split-{index}", decision_retry=plan_reuse),
-                range(200),
-            )
-        )
-    assert sum(admitted) == 176
-    charged = admitted.index(True)
-    ledger.release_nonbillable(f"split-{charged}")
-    assert not ledger.reserve("attempt-177", decision_retry=plan_reuse)
+    for index in range(12):
+        assert ledger.reserve(f"continuation-consumed-{index}", decision_retry=plan_reuse)
+    new_launch = "3" * 64
+    for token, prior, allowance in ((new_launch, confidence, 180), (new_launch, plan_reuse, 181)):
+        try:
+            ledger.admit_split_post796(token, prior, proof, allowance)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid fresh decision admitted")
+    ledger.admit_split_post796(new_launch, plan_reuse, proof, 180)
+    assert not ledger.reserve("stale-old-launch", decision_retry=plan_reuse)
+    try:
+        ledger.admit_split_post796(new_launch, plan_reuse, proof, 180)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Fresh decision was admitted twice")
+    with closing(ledger.connect()) as db, db:
+        for stale_extension, stale_proof in ((confidence, proof), (launch, confidence)):
+            try:
+                db.execute(
+                    "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                    " VALUES (?, ?, ?, ?)", ("wrong-custody", stale_extension, stale_proof, new_launch),
+                )
+            except sqlite3.IntegrityError:
+                continue
+            raise AssertionError("Prior custody bindings were bypassed")
     with closing(ledger.connect()) as db, db:
         try:
             db.execute(
                 "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
-                " VALUES (?, ?, ?, ?)", ("direct-attempt-177", launch, proof, plan_reuse),
+                " VALUES (?, ?, ?, ?)", ("stale-direct", launch, proof, plan_reuse),
+            )
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Old launch escaped the database fence")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        admitted = list(pool.map(
+            lambda index: ledger.reserve(f"fresh-{index}", decision_retry=new_launch),
+            range(200),
+        ))
+    assert sum(admitted) == 180
+    charged = admitted.index(True)
+    ledger.release_nonbillable(f"fresh-{charged}")
+    assert not ledger.reserve("attempt-181", decision_retry=new_launch)
+    with closing(ledger.connect()) as db, db:
+        try:
+            db.execute(
+                "INSERT INTO dispatches(request_id, extension_launch, continuation_proof, split_launch)"
+                " VALUES (?, ?, ?, ?)", ("direct-attempt-181", launch, proof, new_launch),
             )
         except sqlite3.IntegrityError:
             pass
         else:
             raise AssertionError("Direct dispatch exceeded the attempt limit")
-    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 424
-sys.stdout.write(
-    "Four original attempts retained; 176 continuation attempts admitted; concurrent attempt 177 refused.\n"
-)
+    assert ledger.status()["attempted_requests"] == ledger.status()["request_limit"] == 440
+print("Disposable ledger admitted exactly 180 attempts and rejected stale and excess dispatches.")
