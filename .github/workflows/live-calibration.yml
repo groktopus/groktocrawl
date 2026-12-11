@@ -148,6 +148,7 @@ jobs:
           mkdir "$scratch/candidate" "$scratch/meter"
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             tar -xf - -C "$scratch/candidate"
+          printf '\nCOPY scripts/analyze_m13_claim_challenge.py scripts/\n' >> "$scratch/candidate/deploy/m13-benchmark/Dockerfile"
           docker build --pull --tag "$M13_CANDIDATE_IMAGE" \
             --build-arg "BASE_IMAGE=$BASE_IMAGE" \
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
@@ -215,7 +216,7 @@ jobs:
             < qualification/.github/m13-calibration/rehearse-mixed46-budget.py
           container=''
           trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi' EXIT
-          for probe in rehearse-mixed46.py rehearse-mixed46-allocation.py; do
+          for probe in rehearse-mixed46.py rehearse-mixed46-allocation.py test-budget-strata.py; do
             container=$(docker create -i --network none \
               -e PYTHONPATH=/fixture:/benchmark/agent-svc:/benchmark:/benchmark/scripts \
               --entrypoint python "$M13_CANDIDATE_IMAGE" -)
