@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from m13_capped_search_policy import validate_search_plan
+from m13_model_quote import estimate as estimate_model, validate_quotes
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
@@ -479,6 +480,9 @@ def execute_batch(root, launch, launch_sha, policy):
         "route46",
     }
     policy["paired_route"] = route46
+    if route46:
+        validate_quotes(policy.get("model_gateway_quotes"),
+                        (os.environ["M13_MODEL_ALIAS"], os.environ["M13_VERIFIER_ALIAS"]))
     if policy.get("discovery_engine") != (
         "bing-rss" if policy["split_discovery"] else None
     ):
@@ -660,6 +664,11 @@ def execute_batch(root, launch, launch_sha, policy):
                 return statuses, "pair_reliability_unreachable"
             if not combined_accounting_available(trials / case, case):
                 return statuses, "combined_accounting_unavailable"
+            if route46 and any(
+                estimate_model(trials / case / "meter" / arm / "model", policy["model_gateway_quotes"]) is None
+                for arm in ("control", "treatment")
+            ):
+                return statuses, "quoted_model_cost_unavailable"
             if not combined_completion_counts_available(
                 trials / case, case, row["research_id"]
             ):

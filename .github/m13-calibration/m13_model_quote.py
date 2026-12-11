@@ -3,6 +3,22 @@ import json
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 
+def validate_quotes(quotes, required):
+    if not isinstance(quotes, dict) or set(quotes) != set(required) or len(quotes) != 2:
+        raise ValueError('Gateway quote does not bind both model routes')
+    for alias, quote in quotes.items():
+        if (not isinstance(alias, str) or not alias or not isinstance(quote, dict)
+            or set(quote) != {'resolved_model', 'input_usd_per_token', 'output_usd_per_token', 'basis'}
+            or not all(isinstance(quote[k], str) and quote[k] for k in quote)):
+            raise ValueError('Malformed gateway quote')
+        try:
+            rates = [Decimal(quote[k]) for k in ('input_usd_per_token', 'output_usd_per_token')]
+        except InvalidOperation as exc:
+            raise ValueError('Malformed gateway rate') from exc
+        if any(not x.is_finite() or x < 0 for x in rates):
+            raise ValueError('Malformed gateway rate')
+
+
 def estimate(ledger, quotes):
     if not isinstance(quotes, dict) or not quotes:
         return None

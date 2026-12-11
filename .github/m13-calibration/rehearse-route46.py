@@ -57,6 +57,7 @@ manifest["qualification_route_overlay"] = {
 raw = (launch / "launch.json").read_bytes()
 launch_sha = hashlib.sha256(raw).hexdigest()
 policy = {
+    "model_gateway_quotes": {name: {"resolved_model": name, "input_usd_per_token": "0.1", "output_usd_per_token": "0.2", "basis": "fixture"} for name in ("incumbent", "verifier")},
     "search_max": {"control": 2, "treatment": 2, "components": 2},
     "discovery_engine": "bing-rss",
     "route46_previous_sha256": "f" * 64,
@@ -78,7 +79,7 @@ budget = {
 }
 
 
-def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=False):
+def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=False, quote_failure=False):
     calls = []
 
     def ledger(action, **kwargs):
@@ -92,7 +93,7 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
         calls.append(("execute", {}))
 
     with TemporaryDirectory() as temp:
-        environment = {"M13_ADMITTED_PHASE": "route46", "M13_SEARCH_CONFIG": "/fixture"}
+        environment = {"M13_ADMITTED_PHASE": "route46", "M13_SEARCH_CONFIG": "/fixture", "M13_MODEL_ALIAS": "incumbent", "M13_VERIFIER_ALIAS": "verifier"}
         candidate_policy = deepcopy(policy)
         if invalid:
             candidate_policy["verifier_confidence_scale_sha256"] = "0" * 64
@@ -111,6 +112,7 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
                 return_value={"matched_discovery"} if ungradable else set(),
             ),
             patch.object(work, "combined_accounting_available", return_value=True),
+            patch.object(work, "estimate_model", return_value=None if quote_failure else 0),
             patch.object(
                 work, "combined_completion_counts_available", return_value=True
             ),
@@ -128,10 +130,12 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
                 raise AssertionError("invalid policy admitted")
             assert sum(name == "admit" for name, _ in calls) == 1
             assert sum(name == "execute" for name, _ in calls) == (
-                1 if missing or bing_failure else 5 if ungradable else 46
+                1 if missing or bing_failure or quote_failure else 5 if ungradable else 46
             )
             assert status[1] == (
-                "alternate_serving_unavailable"
+                "quoted_model_cost_unavailable"
+                if quote_failure
+                else "alternate_serving_unavailable"
                 if bing_failure
                 else "component_input_receipts_unavailable"
                 if missing
@@ -146,6 +150,7 @@ exercise(missing=True)
 exercise(invalid=True)
 exercise(ungradable=True)
 exercise(bing_failure=True)
+exercise(quote_failure=True)
 print(
     "Offline entry point admitted 156, honored missing-receipt and unreachable-gate stops, and rejected a wrong verifier binding. Provider calls: zero."
 )

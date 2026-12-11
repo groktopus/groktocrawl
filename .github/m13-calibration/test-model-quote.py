@@ -1,6 +1,6 @@
 import json,tempfile
 from pathlib import Path
-from m13_model_quote import estimate
+from m13_model_quote import estimate, validate_quotes
 with tempfile.TemporaryDirectory() as p:
  root=Path(p); ident='a'*32
  q={'model':{'resolved_model':'resolved','input_usd_per_token':'0.0000001','output_usd_per_token':'0.0000005','basis':'gateway estimate'}}
@@ -12,3 +12,10 @@ with tempfile.TemporaryDirectory() as p:
   other=dict(row); other[key]=value; f.write_text(json.dumps(other)); assert estimate(root,q) is None
  f.unlink(); assert estimate(root,q) is None
 print('Gateway quote estimates preserve zero quotes, missing usage and unverified model identity.')
+
+valid={"a":{"resolved_model":"a","input_usd_per_token":"0","output_usd_per_token":"0","basis":"quote"},"b":{"resolved_model":"b","input_usd_per_token":"1","output_usd_per_token":"1","basis":"quote"}}
+validate_quotes(valid,("a","b"))
+for required in (("a",), ("a","c")):
+ try: validate_quotes(valid,required)
+ except ValueError: continue
+ raise AssertionError("unbound quote accepted")
