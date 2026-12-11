@@ -117,7 +117,7 @@ def create_meter(
         raise ValueError(
             "meter needs authentication, admitted models and a call ceiling"
         )
-    verifier_only = max_calls in (6, 9, 14) and models == frozenset({"local"})
+    verifier_only = max_calls in (2, 6, 9, 14) and models == frozenset({"local"})
     priced_calibration = max_calls == 3 and len(models) == 2 and "local" in models
     planner_only = max_calls == 2 and models == frozenset({"general"})
     if not (verifier_only or priced_calibration or planner_only):
