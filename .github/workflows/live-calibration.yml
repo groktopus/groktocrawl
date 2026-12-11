@@ -464,7 +464,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
+      false && github.run_attempt == 1 && inputs.mode == 'budgeted_split_decision'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -475,8 +475,8 @@ jobs:
       contents: read
     env:
       M13_ADMITTED_PHASE: split-decision
-      M13_CANDIDATE_REVISION: 3417d56774bc883797e30bd61662a458b17fec15
-      M13_CANDIDATE_TREE: 963efe782623ecef362ccd6d900b8d12cb304654
+      M13_CANDIDATE_REVISION: 78dfd348f97564423d7efc9d41c7b33fd191b845
+      M13_CANDIDATE_TREE: d3e14b1deec1c84c6869a3593d2334562ca23dd5
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
       M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
@@ -486,7 +486,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 3417d56774bc883797e30bd61662a458b17fec15
+          ref: 78dfd348f97564423d7efc9d41c7b33fd191b845
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -527,15 +527,15 @@ jobs:
           from pathlib import Path
           from scripts.m13_brave_budget import BraveBudget
           status = BraveBudget(Path("/milestone-budget/brave.sqlite3")).status()
-          assert status["request_limit"] == 424
+          assert status["request_limit"] == 440
           assert status["phase_allocations"] == {
               "calibration": {"ceiling": 14, "qualified": False, "settled_attempts": 9},
               "requalification": {"ceiling": 7, "qualified": False},
               "decision": {"ceiling": 315, "qualified": False},
           }
           assert status["decision_retry"] == {"ceiling": 270, "attempted_requests": 83}
-          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 146}
-          assert status["retained_reservations"] == status["attempted_requests"] == 260
+          assert status["decision_extension"] == {"ceiling": 270, "attempted_requests": 201}
+          assert status["retained_reservations"] == status["attempted_requests"] == 315
           '
       - name: Execute the sealed held-out pairs
         shell: bash
