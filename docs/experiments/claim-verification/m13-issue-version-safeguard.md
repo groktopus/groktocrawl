@@ -47,3 +47,18 @@ The disposable public create-and-poll regression also supplies a versioned
 claim, an unversioned issue excerpt and an incorrect supported verifier result.
 It checks that the completed public report and retained finding are unresolved.
 This uses fixture adapters and a local disposable store, with no provider calls.
+
+A follow-on development check found that a selected passage can omit the
+adapter header. A false supported verdict on such a passage escaped the
+original guard. The provenance candidate classifies canonical GitHub issue
+URLs at capture time and retains only a coarse source kind in the private
+packet, not the URL; the guard can then recognize header-free excerpts. The
+classification is not proof of authoritativeness, version applicability, or
+entailment. An issue mentioning a version incidentally or predicting a future
+release can still be overaccepted; this remains part of #797.
+
+All 57 retained assessments reloaded with their original input digests and
+unchanged dispositions under the candidate. These are development records, not
+a held-out decision. Focused tests cover issue, pull request and spoofed-host
+URLs, header-free excerpts, old serialization and public create-and-poll. No
+provider calls were made in this check.

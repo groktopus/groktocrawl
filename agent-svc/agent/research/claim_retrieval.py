@@ -1,9 +1,11 @@
 """Bounded follow-up retrieval for an isolated claim challenge run."""
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Literal
+from urllib.parse import urlsplit
 
 from ..barrier_guard import is_barrier_flagged
 from ..cancel import JobCancelledError, raise_if_cancelled
@@ -317,6 +319,16 @@ def _retain_followup(
     result.fetch_outcomes[url] = "captured"
 
 
+def _source_kind(url: str) -> Literal["github_issue"] | None:
+    """Retain issue identity without putting the source URL in the packet."""
+    parsed = urlsplit(url)
+    if parsed.hostname == "github.com" and re.fullmatch(
+        r"/[^/]+/[^/]+/issues/[0-9]+/?", parsed.path
+    ):
+        return "github_issue"
+    return None
+
+
 async def followup_passages(
     captures: list[FollowupCapture],
     *,
@@ -367,6 +379,7 @@ async def followup_passages(
                 content_digest=capture.digest,
                 normalization_version="scraper-markdown-1",
                 origin_id=capture.origin_id,
+                source_kind=_source_kind(capture.url),
                 acquisition_ids=tuple(capture.search_ids),
                 passages=tuple(passages),
             )
