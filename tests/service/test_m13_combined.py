@@ -3,6 +3,7 @@
 import asyncio
 import json
 import shutil
+import sys
 from argparse import Namespace
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
@@ -70,31 +71,7 @@ def first_pass():
     )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    (
-        "reuse_first_pass",
-        "valid_verdict",
-        "slow_planner",
-        "challenge_window_ms",
-        "fixed_control_first",
-    ),
-    [
-        (True, True, False, 2_000, None),
-        (True, False, False, 2_000, None),
-        pytest.param(True, True, False, 2_000, True, id="retained-plan-control-first"),
-        pytest.param(
-            True, True, False, 2_000, False, id="retained-plan-treatment-first"
-        ),
-        (False, True, False, 2_000, None),
-        (False, False, False, 2_000, None),
-        pytest.param(True, True, True, 3_500, None, id="observed-tail-exhausts-window"),
-        pytest.param(
-            True, True, True, 4_500, None, id="observed-tail-leaves-verifier-room"
-        ),
-    ],
-)
-async def test_disposable_combined_job_checks_and_polls(
+async def _exercise_combined_job(
     valkey_url,
     monkeypatch,
     tmp_path,
@@ -105,7 +82,18 @@ async def test_disposable_combined_job_checks_and_polls(
     fixed_control_first,
     allocation,
     first_pass,
+    issue_version_guard,
 ):
+    if issue_version_guard:
+        monkeypatch.setitem(
+            PROPOSAL, "claim", "Version 3.12 does not support grouped errors."
+        )
+        monkeypatch.setattr(
+            sys.modules[__name__],
+            "MARKER",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\n"
+            "Grouped errors are not supported in this historical report.",
+        )
     reuse_claim_plan = fixed_control_first is not None
     allocation = allocation.model_copy(
         update={
@@ -424,7 +412,13 @@ async def test_disposable_combined_job_checks_and_polls(
             assert status["status"] == "completed", status
             report = status["data"]["result"]
             assert report.startswith(f"{synthesis}\n\n")
-            assert "**Supported**" in report
+            if issue_version_guard:
+                assert "**Supported**" not in report
+                assert "**Unresolved**" in report
+                assert "do not identify the version" in report
+                assert bundle.result.assessments[0].finding.disposition == "unresolved"
+            else:
+                assert "**Supported**" in report
             assert "**Contradicted**" in report
             assert report.index(
                 "Treat any disagreement with the synthesis as unresolved."
@@ -453,6 +447,76 @@ async def test_disposable_combined_job_checks_and_polls(
         await app.state.scraper_client.close()
         await app.state.searxng_client.close()
         await app.state.llm_client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    (
+        "reuse_first_pass",
+        "valid_verdict",
+        "slow_planner",
+        "challenge_window_ms",
+        "fixed_control_first",
+    ),
+    [
+        (True, True, False, 2_000, None),
+        (True, False, False, 2_000, None),
+        pytest.param(True, True, False, 2_000, True, id="retained-plan-control-first"),
+        pytest.param(
+            True, True, False, 2_000, False, id="retained-plan-treatment-first"
+        ),
+        (False, True, False, 2_000, None),
+        (False, False, False, 2_000, None),
+        pytest.param(True, True, True, 3_500, None, id="observed-tail-exhausts-window"),
+        pytest.param(
+            True, True, True, 4_500, None, id="observed-tail-leaves-verifier-room"
+        ),
+    ],
+)
+async def test_disposable_combined_job_checks_and_polls(
+    valkey_url,
+    monkeypatch,
+    tmp_path,
+    valid_verdict,
+    reuse_first_pass,
+    slow_planner,
+    challenge_window_ms,
+    fixed_control_first,
+    allocation,
+    first_pass,
+):
+    await _exercise_combined_job(
+        valkey_url,
+        monkeypatch,
+        tmp_path,
+        valid_verdict,
+        reuse_first_pass,
+        slow_planner,
+        challenge_window_ms,
+        fixed_control_first,
+        allocation,
+        first_pass,
+        issue_version_guard=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_public_job_does_not_promote_an_unversioned_issue_excerpt(
+    valkey_url, monkeypatch, tmp_path, allocation, first_pass
+):
+    await _exercise_combined_job(
+        valkey_url=valkey_url,
+        monkeypatch=monkeypatch,
+        tmp_path=tmp_path,
+        valid_verdict=True,
+        reuse_first_pass=True,
+        slow_planner=False,
+        challenge_window_ms=2_000,
+        fixed_control_first=None,
+        allocation=allocation,
+        first_pass=first_pass,
+        issue_version_guard=True,
+    )
 
 
 @pytest.mark.asyncio

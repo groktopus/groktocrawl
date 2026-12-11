@@ -42,3 +42,8 @@ closed and open issue excerpts, explicit version text, adjacent version numbers,
 a non-versioned historical claim, a non-issue source and a contradicted verdict.
 The disposable public create-and-poll fixture and claim-verification tests also
 run without live providers.
+
+The disposable public create-and-poll regression also supplies a versioned
+claim, an unversioned issue excerpt and an incorrect supported verifier result.
+It checks that the completed public report and retained finding are unresolved.
+This uses fixture adapters and a local disposable store, with no provider calls.
