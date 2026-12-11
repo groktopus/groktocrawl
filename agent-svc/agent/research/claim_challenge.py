@@ -4,9 +4,14 @@ Only the application assigns scope, capture identities, budgets and policy.
 Planner output describes what to check and carries no execution authority.
 """
 
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from ..experimental.answer_units import SourcePassage
 from ..experimental.canonical import admit_canonical_json
@@ -49,8 +54,18 @@ class CapturedEvidence(StrictRecord):
     content_digest: Digest
     normalization_version: Identity
     origin_id: Identity | None
+    source_kind: Literal["github_issue"] | None = None
     acquisition_ids: tuple[Identity, ...] = Field(min_length=1, max_length=32)
     passages: tuple[SourcePassage, ...] = Field(min_length=1, max_length=20)
+
+    @model_serializer(mode="wrap")
+    def serialize_legacy_compatible(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.source_kind is None:
+            data.pop("source_kind", None)
+        return data
 
     @model_validator(mode="after")
     def validate_references(self) -> Self:

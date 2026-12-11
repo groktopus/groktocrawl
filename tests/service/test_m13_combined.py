@@ -88,12 +88,19 @@ async def _exercise_combined_job(
         monkeypatch.setitem(
             PROPOSAL, "claim", "Version 3.12 does not support grouped errors."
         )
-        monkeypatch.setattr(
-            sys.modules[__name__],
-            "MARKER",
-            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\n"
-            "Grouped errors are not supported in this historical report.",
-        )
+        issue_excerpt = "Grouped errors are not supported in this historical report."
+        if issue_version_guard == "header":
+            issue_excerpt = (
+                "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\n"
+                + issue_excerpt
+            )
+        else:
+            monkeypatch.setattr(
+                sys.modules[__name__],
+                "SHADOW_URL",
+                "https://github.com/example/project/issues/123",
+            )
+        monkeypatch.setattr(sys.modules[__name__], "MARKER", issue_excerpt)
     reuse_claim_plan = fixed_control_first is not None
     allocation = allocation.model_copy(
         update={
@@ -501,8 +508,9 @@ async def test_disposable_combined_job_checks_and_polls(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("issue_version_guard", ["header", "url_only"])
 async def test_public_job_does_not_promote_an_unversioned_issue_excerpt(
-    valkey_url, monkeypatch, tmp_path, allocation, first_pass
+    valkey_url, monkeypatch, tmp_path, allocation, first_pass, issue_version_guard
 ):
     await _exercise_combined_job(
         valkey_url=valkey_url,
@@ -515,7 +523,7 @@ async def test_public_job_does_not_promote_an_unversioned_issue_excerpt(
         fixed_control_first=None,
         allocation=allocation,
         first_pass=first_pass,
-        issue_version_guard=True,
+        issue_version_guard=issue_version_guard,
     )
 
 

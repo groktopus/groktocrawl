@@ -747,3 +747,30 @@ def test_issue_excerpt_without_claimed_version_is_not_promoted(
         assess_claim(changed, _attempt(changed, verdict=verdict)).disposition
         == expected
     )
+
+
+def test_issue_guard_uses_source_identity_when_excerpt_omits_adapter_header(packet):
+    claim = "Version 4.2 lacks grouped error filtering."
+    quote = "The old release lacks grouped error filtering."
+    capture = _capture("issue-excerpt", quote, quote).model_copy(
+        update={"source_kind": "github_issue"}
+    )
+    changed = ChallengePacket.model_validate(
+        packet.model_copy(
+            update={
+                "proposal": packet.proposal.model_copy(update={"claim": claim}),
+                "evidence": (capture,),
+            }
+        )
+    )
+    assert assess_claim(changed, _attempt(changed)).disposition == "unresolved"
+    reloaded = ChallengePacket.model_validate_json(changed.model_dump_json())
+    assert reloaded.evidence[0].source_kind == "github_issue"
+    assert reloaded.input_digest() == changed.input_digest()
+
+
+def test_legacy_evidence_serialization_omits_unspecified_source_kind(packet):
+    document = json.loads(packet.model_dump_json())
+    assert "source_kind" not in document["evidence"][0]
+    reloaded = ChallengePacket.model_validate_json(packet.model_dump_json())
+    assert reloaded.input_digest() == packet.input_digest()

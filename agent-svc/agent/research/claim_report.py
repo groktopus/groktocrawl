@@ -95,14 +95,19 @@ def _missing_issue_version(
         return False
     supporting = set(cited) - set(contrary)
     passages = [
-        p.quote
+        (source.source_kind, p.quote)
         for source in packet.evidence
         for p in source.passages
         if p.passage_id in supporting
     ]
-    if not passages or not all(_GITHUB_ISSUE_HEADER.search(text) for text in passages):
+    if not passages or not all(
+        kind == "github_issue" or _GITHUB_ISSUE_HEADER.search(text)
+        for kind, text in passages
+    ):
         return False
-    return not versions <= set(_VERSION.findall("\n".join(passages)))
+    return not versions <= set(
+        _VERSION.findall("\n".join(text for _, text in passages))
+    )
 
 
 def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimFinding:

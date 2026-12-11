@@ -266,3 +266,53 @@ async def test_shadow_fetch_suppresses_inherited_output_capture(monkeypatch):
         assert len(result.captures) == 1
     finally:
         await service.redis.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://github.com/owner/repo/issues/123", "github_issue"),
+        ("https://github.com/owner/repo/pull/123", None),
+        ("https://github.com.example/owner/repo/issues/123", None),
+    ],
+)
+async def test_passage_keeps_issue_identity_when_excerpt_omits_header(
+    monkeypatch, url, expected
+):
+    from agent.research import claim_retrieval
+
+    text = "Issue metadata and unrelated context. The old release lacks filtering."
+    quote = "The old release lacks filtering."
+    start = text.index(quote)
+    monkeypatch.setattr(
+        claim_retrieval,
+        "build_evidence_async",
+        AsyncMock(
+            return_value={
+                "coverage": {
+                    "sources": [
+                        {
+                            "spans": [
+                                {
+                                    "start": start,
+                                    "end": start + len(quote),
+                                    "quote_digest": text_digest(quote),
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        ),
+    )
+    capture = FollowupCapture(
+        url, text, "snapshot", text_digest(text), search_ids=["q"]
+    )
+    (evidence,) = await followup_passages(
+        [capture], scope_id="fixture", research_id="run", query="filtering"
+    )
+    assert evidence.source_kind == expected
+    assert evidence.passages[0].quote == quote
+    assert url not in evidence.model_dump_json()
+    evidence.verify_retained_text(text)
