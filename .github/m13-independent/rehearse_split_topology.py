@@ -31,12 +31,13 @@ asyncio.run(main())
 """
 
 
-def verify_strict_verifier(image):
+def verify_strict_verifier(image, planner_format, verifier_format):
     options = {
         "incumbent": "planner",
         "verifier": "verifier",
         "resolved_verifier": "resolved-verifier",
-        "verifier_response_format": "json_schema",
+        "planner_response_format": planner_format,
+        "verifier_response_format": verifier_format,
     }
     baseline = {
         "LLM_BASE_URL": "http://fixture.invalid/v1",
@@ -62,11 +63,17 @@ def verify_strict_verifier(image):
         "-c",
         """
 import asyncio
+import os
 from scripts.run_m13_claim_shadow import open_shadow_adapters
 
 async def main():
     async with open_shadow_adapters() as adapters:
-        assert adapters.verifier_route.response_format == "json_schema"
+        assert adapters.verifier_route.response_format == os.environ[
+            "GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT"
+        ]
+        assert getattr(adapters, "strict_planner_schema", False) == (
+            os.environ["GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT"] == "json_schema"
+        )
         assert adapters.verifier_route.expected_model == "resolved-verifier"
         assert adapters.verifier.model == "verifier"
         assert adapters.planner.model == "planner"
@@ -84,7 +91,10 @@ def main():
         raise ValueError("Split-route rehearsal has live benchmark inputs")
     image = os.environ["M13_CANDIDATE_IMAGE"]
     meter = os.environ["M13_METER_IMAGE"]
-    verify_strict_verifier(image)
+    bounded = os.environ.get("M13_BOUNDED_TOPOLOGY") == "1"
+    planner_format = "json_schema" if bounded else "json_object"
+    verifier_format = "json_schema_passage_roles" if bounded else "json_schema"
+    verify_strict_verifier(image, planner_format, verifier_format)
     owner = f"m13-live-{os.environ['GITHUB_RUN_ID']}-m13-000000000001-01"
     with TemporaryDirectory(prefix=owner) as path:
         with Window(owner, "components", Path(path)) as arm:
@@ -129,13 +139,15 @@ def main():
     result.update(
         candidate_revision=os.environ["M13_CANDIDATE_REVISION"],
         component_engine="bing-rss",
-        verifier_response_format="json_schema",
+        verifier_response_format=verifier_format,
         isolated_component_route=True,
         component_attempts=1,
         brave_attempts=0,
         model_attempts=0,
         held_out_cases=0,
     )
+    if bounded:
+        result["planner_response_format"] = planner_format
     target = Path(os.environ["RUNNER_TEMP"]) / "m13-split-route-receipt.json"
     target.write_text(json.dumps(result, sort_keys=True) + "\n")
 
