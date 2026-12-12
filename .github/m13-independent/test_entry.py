@@ -155,3 +155,23 @@ exercise(quote_failure=True)
 print(
     "Offline entry point admitted 148, honored missing-receipt and unreachable-gate stops, and rejected a wrong verifier binding. Provider calls: zero."
 )
+
+# A legitimate no-claim terminal must reconcile exactly; incomplete traces fail.
+with TemporaryDirectory() as temp:
+    trial = Path(temp)
+    case, research = "synthetic-case-01", "synthetic-research"
+    combined = trial / "receipts" / f"combined-{case}"
+    meter = trial / "meter" / "treatment" / "model"
+    combined.mkdir(parents=True)
+    meter.mkdir(parents=True)
+    trace = {"research_id": research, "outcome": "unverified_no_claim", "calls": [
+        {"outcome": "success", "stage": "plan", "requested_model": "g", "resolved_model": "g-model", "input_tokens": 2, "output_tokens": 1}
+    ]}
+    (combined / "provider-calls.json").write_text(json.dumps(trace))
+    (meter / "call.intent.json").write_text(json.dumps({"model": "g"}))
+    (meter / "call.json").write_text(json.dumps({"delivered": True, "upstream_status": 200, "provider_call_id": "one", "requested_model": "g", "reported_model": "g-model", "input_tokens": 2, "output_tokens": 1}))
+    assert work.combined_completion_counts_available(trial, case, research)
+    trace["calls"] = []
+    (combined / "provider-calls.json").write_text(json.dumps(trace))
+    assert not work.combined_completion_counts_available(trial, case, research)
+print("No-claim accounting accepts matched receipts and rejects incomplete traces.")
