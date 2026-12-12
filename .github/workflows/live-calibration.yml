@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, verifier_passage_reliability, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live, free_web_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, verifier_passage_reliability, verifier_private_replay, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live, free_web_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -401,7 +401,8 @@ jobs:
       github.run_attempt == 1 &&
       (inputs.mode == 'verifier_format_compatibility' || inputs.mode == 'verifier_retired_issue' ||
       inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate' ||
-      inputs.mode == 'verifier_evidence_order' || inputs.mode == 'verifier_passage_reliability')
+      inputs.mode == 'verifier_evidence_order' || inputs.mode == 'verifier_passage_reliability' ||
+      inputs.mode == 'verifier_private_replay')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -411,8 +412,8 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: ${{ inputs.mode == 'verifier_passage_reliability' && 'cc210957670e193bc71ba2c6b642a0c1e45ec553' || 'dc81b56cd15f8f8238830baf454d362a045dd2a3' }}
-      M13_CANDIDATE_TREE: ${{ inputs.mode == 'verifier_passage_reliability' && '298943dafd574c343794f22fb5c2d3f98eb83d34' || '086e22314182eda326983dc83ef8d9f5e2ea912e' }}
+      M13_CANDIDATE_REVISION: ${{ (inputs.mode == 'verifier_passage_reliability' || inputs.mode == 'verifier_private_replay') && 'cc210957670e193bc71ba2c6b642a0c1e45ec553' || 'dc81b56cd15f8f8238830baf454d362a045dd2a3' }}
+      M13_CANDIDATE_TREE: ${{ (inputs.mode == 'verifier_passage_reliability' || inputs.mode == 'verifier_private_replay') && '298943dafd574c343794f22fb5c2d3f98eb83d34' || '086e22314182eda326983dc83ef8d9f5e2ea912e' }}
       M13_CANDIDATE_IMAGE: m13-verifier-format-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
@@ -446,7 +447,7 @@ jobs:
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
       - name: Check configured verifier applicability
-        if: inputs.mode != 'verifier_scope_alternate' && inputs.mode != 'verifier_passage_reliability'
+        if: inputs.mode != 'verifier_scope_alternate' && inputs.mode != 'verifier_passage_reliability' && inputs.mode != 'verifier_private_replay'
         env:
           M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
@@ -455,10 +456,10 @@ jobs:
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
         run: python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
       - name: Check passage reliability using the Saru-local model route
-        if: inputs.mode == 'verifier_passage_reliability'
+        if: inputs.mode == 'verifier_passage_reliability' || inputs.mode == 'verifier_private_replay'
         shell: bash
         env:
-          M13_PUBLIC_VERIFIER_CASE: verifier_passage_reliability
+          M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
           M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
           PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
           PYTHONDONTWRITEBYTECODE: '1'
@@ -473,8 +474,13 @@ jobs:
           stage_followup_local /runner/m13-custody "$work" "$M13_LAUNCH_SHA" "$GITHUB_RUN_ID"
           actual=$(sha256sum "$work/request/capsule.json" | cut -d ' ' -f 1)
           test "$actual" = "$M13_LAUNCH_SHA"
-          M13_LOCAL_MODEL_ROUTE="$work/request/provider-env.json" \
-            python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
+          if [[ "$M13_PUBLIC_VERIFIER_CASE" == verifier_private_replay ]]; then
+            python3 qualification/.github/m13-calibration/m13_private_verifier_replay.py \
+              "$work" "$M13_LAUNCH_SHA" "$encrypted_output"
+          else
+            M13_LOCAL_MODEL_ROUTE="$work/request/provider-env.json" \
+              python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
+          fi
       - name: Check alternate verifier on the same public scope cases
         if: inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate'
         env:
@@ -486,7 +492,7 @@ jobs:
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_ALTERNATE_VERIFIER_RESOLVED }}
         run: python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
       - name: Retain aggregate verifier compatibility evidence
-        if: always()
+        if: always() && inputs.mode != 'verifier_private_replay'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m13-verifier-format-compatibility

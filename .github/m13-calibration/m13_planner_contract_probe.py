@@ -68,9 +68,12 @@ def run_model_probe(
     *,
     public_verifier_alternate: bool = False,
     max_calls: int = 2,
+    private_packets: list[dict] | None = None,
 ):
     if max_calls not in (2, 6) or (public_verifier_alternate and max_calls != 2):
         raise ValueError("Unsupported public model comparison envelope")
+    if private_packets is not None and len(private_packets) != max_calls:
+        raise ValueError("Private replay must use its full sealed call allocation")
     image = os.environ["M13_CANDIDATE_IMAGE"]
     prefix = f"m13-contract-{os.environ['GITHUB_RUN_ID']}"
     module = "scripts.m13_quoted_calibration_meter"
@@ -151,6 +154,11 @@ def run_model_probe(
                             "token": window.model_key,
                             "model": model,
                             "expected_model": expected_model,
+                            **(
+                                {"packets": private_packets}
+                                if private_packets is not None
+                                else {}
+                            ),
                         }
                     ).encode(),
                     timeout=max_calls * 45 + 10,
