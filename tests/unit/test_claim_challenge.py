@@ -508,12 +508,21 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
     outgoing = llm.generate_with_provenance.call_args.kwargs
     assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles_v2"
     schema = outgoing["schema"]["properties"]
+    assert list(schema) == [
+        "schema_version",
+        "passage_roles",
+        "reason",
+        "verdict",
+        "confidence",
+    ]
+    assert outgoing["schema"]["required"] == list(schema)
+    assert "do not choose contradicted" in outgoing["system_prompt"]
     assert set(schema["passage_roles"]["properties"]) == {"p1", "p2"}
     assert schema["passage_roles"]["required"] == ["p1", "p2"]
     assert schema["passage_roles"]["additionalProperties"] is False
     assert "evidence_span_ids" not in schema
     assert "contradiction_span_ids" not in schema
-    assert result.prompt_version == "claim-challenge-verifier/7"
+    assert result.prompt_version == "claim-challenge-verifier/8"
     assert result.response_format == route.response_format
     assert result.input_digest == packet.input_digest()
     assert result.invalid_output_stage == invalid_stage

@@ -16,7 +16,7 @@ from .claim_challenge import ChallengePacket
 
 _SCHEMA: Final = "claim-challenge-verdict/1"
 _PASSAGE_ROLE_SCHEMA = "claim-challenge-passage-verdict/2"
-_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/7"
+_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/8"
 _PROMPT_VERSION: Final = "claim-challenge-verifier/4"
 _STRICT_PROMPT_VERSION: Final = "claim-challenge-verifier/5"
 _ASSESSMENT_PROMPT = (
@@ -51,15 +51,17 @@ _STRICT_SYSTEM_PROMPT: Final = (
 
 _PASSAGE_ROLE_PROMPT: Final = (
     _ASSESSMENT_PROMPT
-    + "Give each provided span_id one passage role. Use supporting only for text "
+    + "Assign a role to each provided span_id before choosing a verdict. "
+    "Use supporting only for text "
     "that establishes part of the claim in the required scope. Use context for "
     "background, nearby versions, proposals, or statements about different "
     "conditions. An issue's closed status or a mention of a version does not "
     "establish resolution or release inclusion. Use contrary for direct "
     "counterevidence and unused for other passages. Supported requires positive "
     "support for every material qualifier and no direct counterevidence. "
-    "Contradicted requires a contrary passage. Use insufficient when the "
-    "passages do not justify either verdict. "
+    "Choose contradicted only after assigning at least one passage the contrary role. "
+    "If none directly refutes the claim as written, do not choose contradicted. "
+    "When the passages do not establish support or contradiction, choose insufficient. "
     "Give an advisory assessment and confidence as an integer from 0 to 100. "
     "Use higher values only when the evidence clearly establishes your assessment."
 )
@@ -165,6 +167,7 @@ class VerifierAttempt(StrictRecord):
         "claim-challenge-verifier/5",
         "claim-challenge-verifier/6",
         "claim-challenge-verifier/7",
+        "claim-challenge-verifier/8",
     ] = "claim-challenge-verifier/1"
     route: Identity
     response_format: VerifierResponseFormat = "json_object"
@@ -280,10 +283,17 @@ def _passage_roles_schema(labels: list[str]) -> dict:
         "required": labels,
         "additionalProperties": False,
     }
+    ordered_fields = (
+        "schema_version",
+        "passage_roles",
+        "reason",
+        "verdict",
+        "confidence",
+    )
     return {
         "type": "object",
-        "properties": properties,
-        "required": list(properties),
+        "properties": {name: properties[name] for name in ordered_fields},
+        "required": list(ordered_fields),
         "additionalProperties": False,
     }
 
