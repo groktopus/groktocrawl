@@ -493,8 +493,9 @@ async def test_receipt_rejects_nonprivate_store_or_changed_capture(
 
 
 @pytest.mark.parametrize("prepare_first", [False, True])
+@pytest.mark.parametrize("planner_format", [None, "json_schema"])
 def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
-    job, tmp_path, monkeypatch, prepare_first
+    job, tmp_path, monkeypatch, prepare_first, planner_format
 ):
     import os
     import subprocess
@@ -574,6 +575,10 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
                 )
                 return
             if body["model"] == "planner-alias":
+                response_format = body["response_format"]
+                assert response_format["type"] == (planner_format or "json_object")
+                if planner_format:
+                    assert response_format["json_schema"]["strict"] is True
                 output = {
                     "schema_version": "claim-challenge-proposals/1",
                     "proposals": [PROPOSAL],
@@ -650,6 +655,14 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
         }
         for name, value in config.items():
             monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", value)
+        if planner_format is None:
+            monkeypatch.delenv(
+                "GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT", raising=False
+            )
+        else:
+            monkeypatch.setenv(
+                "GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT", planner_format
+            )
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_KEY", "fixture")
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_PLANNER_KEY", "fixture")
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_VERIFIER_KEY", "fixture")

@@ -51,6 +51,7 @@ class ShadowAdapters:
     verifier_route: VerifierRoute
     search: Search
     fetch: Fetch
+    strict_planner_schema: bool = False
 
 
 @dataclass(frozen=True)
@@ -174,6 +175,7 @@ async def run_shadow_challenge(
                     query=job.objective,
                     first_pass_evidence=planner_context,
                     budget=remaining,
+                    strict_schema=adapters.strict_planner_schema,
                 )
             else:
                 if shared_plan.input_digest != claim_plan_input_digest(
