@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tarfile
@@ -24,6 +23,7 @@ from m13_capped_search_policy import (
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
+from m13_local_model_route import load_free_provider_config
 from m13_model_quote import estimate as estimate_model
 from m13_model_quote import validate_quotes
 from m13_reconcile_completed_stages import reconciled_counts
@@ -1014,36 +1014,6 @@ def execute_batch(root, launch, launch_sha, policy):
             return statuses, "calibration_incomplete"
         campaign_ledger("qualify", launch_sha=launch_sha, phase=phase)
     return statuses, None
-
-
-def load_free_provider_config(path):
-    if path is None:
-        raise ValueError("The free benchmark needs its Saru-local model route")
-    info = path.lstat()
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid != os.getuid()
-        or info.st_mode & 0o077
-    ):
-        raise PermissionError("The model route must be an owner-private regular file")
-    config = json.loads(path.read_bytes())
-    required = {
-        "M13_MODEL_BASE",
-        "M13_MODEL_KEY",
-        "M13_MODEL_ALIAS",
-        "M13_VERIFIER_ALIAS",
-        "M13_VERIFIER_RESOLVED",
-    }
-    if (
-        not isinstance(config, dict)
-        or set(config) != required
-        or any(
-            not isinstance(value, str) or not value.strip() or not value.isprintable()
-            for value in config.values()
-        )
-    ):
-        raise ValueError("The Saru-local model route is incomplete")
-    os.environ.update(config)
 
 
 def record_followup_terminal(root, terminal):
