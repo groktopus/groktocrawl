@@ -75,3 +75,7 @@ def test_bounded_split_seals_free_route_first_and_48_attempts():
         component = root / manifest["trials"][0]["component_proposal_path"]
         component.write_bytes(component.read_bytes() + b" ")
         must_reject(admitted)
+
+
+if __name__ == "__main__":
+    test_bounded_split_seals_free_route_first_and_48_attempts()
