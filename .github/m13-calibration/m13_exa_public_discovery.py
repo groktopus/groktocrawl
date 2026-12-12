@@ -297,7 +297,9 @@ async def serve(ledger: Path, max_calls: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)
-    parser.add_argument("--max-calls", type=int, choices=range(1, 4), required=True)
+    parser.add_argument(
+        "--max-calls", type=int, choices=range(1, len(_PUBLIC_QUERIES) + 1), required=True
+    )
     args = parser.parse_args()
     if not args.ledger.is_dir() or any(args.ledger.iterdir()):
         raise ValueError("Exa rehearsal requires an empty ledger")
