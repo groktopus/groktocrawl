@@ -888,7 +888,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: f0252c68bf58fd7b847d530e2cedec0d6a8ae4f4
+          ref: da1033a07c0e1584a6dbaf195f1d48eea0817348
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -900,17 +900,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = f0252c68bf58fd7b847d530e2cedec0d6a8ae4f4
-          test "$(git rev-parse 'HEAD^{tree}')" = 9c35f32f9c1f45db456df6bd4dac27a721c4a5fc
+          test "$(git rev-parse HEAD)" = da1033a07c0e1584a6dbaf195f1d48eea0817348
+          test "$(git rev-parse 'HEAD^{tree}')" = 97cd01f58a7111b568cd37550ab1360075a77eee
+          git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
           image="m13-bounded-split-offline:${GITHUB_RUN_ID}"
+          meter_image="m13-followup-transport-offline:${GITHUB_RUN_ID}"
           container=''
-          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$meter_image" "$image" >/dev/null 2>&1 || true' EXIT
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             docker build -t "$image" -f deploy/m13-benchmark/Dockerfile \
               --build-arg "BASE_IMAGE=$base" \
-              --build-arg M13_REVISION=f0252c68bf58fd7b847d530e2cedec0d6a8ae4f4 \
-              --build-arg M13_SOURCE_TREE=9c35f32f9c1f45db456df6bd4dac27a721c4a5fc -
+              --build-arg M13_REVISION=da1033a07c0e1584a6dbaf195f1d48eea0817348 \
+              --build-arg M13_SOURCE_TREE=97cd01f58a7111b568cd37550ab1360075a77eee -
           container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
           docker cp scripts/analyze_m13_claim_challenge.py "$container:/benchmark/scripts/"
           docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
@@ -947,8 +949,13 @@ jobs:
           print("Split-provider serving costs reconciled against sealed synthetic receipts")
           PYCODE
           docker start -ai "$container" < qualification/.github/m13-calibration/test-route-strata.py
+          bash qualification/.github/m13-independent/build_followup_meter_image.sh "$image" "$meter_image"
+          docker run --rm --network none --entrypoint python "$meter_image" -c '
+          import scripts.m13_brave_meter
+          import scripts.m13_exa_discovery
+          '
           PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
-            python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image"
+            python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image" "$meter_image"
       - name: Verify encrypted follow-up terminal evidence
         shell: bash
         env:

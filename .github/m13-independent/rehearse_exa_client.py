@@ -13,10 +13,10 @@ METER_IMPORTS = """
 import sys
 from pathlib import Path
 
-import m13_exa_public_discovery
+from scripts import m13_exa_discovery
+from scripts.m13_exa_discovery import ExaBudget, create_app
 
-sys.modules["scripts.m13_exa_public_discovery"] = m13_exa_public_discovery
-from m13_exa_discovery import ExaBudget, create_app
+sys.modules["m13_exa_discovery"] = m13_exa_discovery
 from test_exa_discovery import LAUNCH, WINDOW, windows
 
 campaign = Path("/budget/search.sqlite3")
@@ -119,14 +119,9 @@ for path in files:
 
 
 def main():
-    image = sys.argv[1]
+    image, meter_image = sys.argv[1:]
     owner = f"m13-exa-client-offline-{os.environ['GITHUB_RUN_ID']}"
-    source = Path(__file__).resolve().parent
-    files = (
-        source / "m13_exa_discovery.py",
-        source / "test_exa_discovery.py",
-        source.parent / "m13-calibration" / "m13_exa_public_discovery.py",
-    )
+    fixture = Path(__file__).with_name("test_exa_discovery.py")
     python_env = ("-e", "PYTHONPATH=/tmp:/benchmark/agent-svc:/benchmark")
     with (
         TemporaryDirectory(prefix=owner) as temporary,
@@ -158,12 +153,11 @@ def main():
                 *python_env,
                 "--entrypoint",
                 "python",
-                image,
+                meter_image,
                 "-c",
                 program,
             )
-            for path in files:
-                docker("cp", str(path), f"{name}:/tmp/{path.name}")
+            docker("cp", str(fixture), f"{name}:/tmp/{fixture.name}")
             return name
 
         initialize = create_fixture(
