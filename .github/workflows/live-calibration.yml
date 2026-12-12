@@ -912,6 +912,7 @@ jobs:
               --build-arg M13_REVISION=f0252c68bf58fd7b847d530e2cedec0d6a8ae4f4 \
               --build-arg M13_SOURCE_TREE=9c35f32f9c1f45db456df6bd4dac27a721c4a5fc -
           container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
+          docker cp scripts/analyze_m13_claim_challenge.py "$container:/benchmark/scripts/"
           docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
           docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
           docker start -ai "$container" < qualification/.github/m13-calibration/rehearse_bing_discovery.py
