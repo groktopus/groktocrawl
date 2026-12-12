@@ -154,29 +154,59 @@ async def run():
         )
     compare_schema_order = "__M13_PUBLIC_CASE__" == "verifier_evidence_order"
     if compare_schema_order:
-        adjacent = capture(
-            "nereid-token-overview",
-            "Nereid 6.2 permits renewal of organization tokens after a credential "
-            "rotation. The organization token retains its scheduled jobs during "
-            "the 30-day renewal window.",
-            origin="synthetic-nereid",
+        broad = capture(
+            "tern-schedule-overview",
+            "TernDB 5.4 limits deferred jobs to a 24-hour retention window. "
+            "Retained jobs can be replayed from the original queue.",
+            origin="synthetic-tern",
         )
-        decisive = capture(
-            "nereid-token-renewal-matrix",
-            "Nereid 6.2 credential reference. Interactive organization tokens "
-            "are renewable after rotation for up to 30 days. Service partner "
-            "tokens, including those created in an organization, expire at "
-            "credential rotation and cannot be renewed. Existing jobs must "
-            "be attached to a replacement service partner token.",
-            origin="synthetic-nereid",
+        exception = capture(
+            "tern-schedule-classes",
+            "TernDB 5.4 defines deferred jobs as jobs still attached to an active "
+            "schedule. Removing a schedule without draining it changes its queued "
+            "jobs to the orphaned class immediately. The original queue can only "
+            "replay jobs in the deferred class. Restoring a schedule creates a new queue.",
+            origin="synthetic-tern",
         )
-        claim = (
-            "Nereid 6.2 allows renewing a service partner token issued inside "
-            "an organization during the 30 days after credential rotation."
+        old_support = capture(
+            "mirrorgate-301-issue",
+            "MirrorGate 3.0.1 issue, closed. Feedback requested whether journal "
+            "ownership could persist across storage key rotation.",
+            origin="synthetic-mirrorgate",
+            source_kind="github_issue",
         )
-        cases = (
-            ("verdict_first", claim, (adjacent, decisive), "contradicted", decisive),
-            ("evidence_first", claim, (adjacent, decisive), "contradicted", decisive),
+        valid_support = capture(
+            "mirrorgate-32-manual",
+            "MirrorGate 3.2 rotates a stream's encryption key without changing "
+            "its stream identifier or journal owner. Pending journal records are "
+            "retained on an ordinary scheduled rotation.",
+            origin="synthetic-mirrorgate",
+        )
+        uncertain = capture(
+            "lumen-40-proposal",
+            "Lumen 4.0 tracking issue, closed. Proposal: allow disconnected "
+            "workspace clients to recover all drafts during a region move. "
+            "An assignee was recorded. The thread does not record an implementation, "
+            "a release disposition, or whether the proposal shipped.",
+            origin="synthetic-lumen",
+            source_kind="github_issue",
+        )
+        fixtures = (
+            ("scope_exception",
+             "In TernDB 5.4, a job orphaned when its schedule was removed without draining can be replayed from its original queue 12 hours later.",
+             (broad, exception), "contradicted", exception),
+            ("applicable_support",
+             "In MirrorGate 3.2, ordinary scheduled encryption key rotation preserves a stream's pending journal records and journal owner.",
+             (old_support, valid_support), "supported", valid_support),
+            ("missing_release_evidence",
+             "Lumen 4.0 lets disconnected workspace clients recover every draft during a region move.",
+             (uncertain,), "unresolved", None),
+        )
+        cases = tuple(
+            (f"{case}:{arm}", claim, sources, expected, decisive)
+            for index, (case, claim, sources, expected, decisive) in enumerate(fixtures)
+            for arm in (("verdict_first", "evidence_first") if index % 2 == 0
+                        else ("evidence_first", "verdict_first"))
         )
     budget = ChallengeBudget(
         search_queries=0, fetch_attempts=0, scrape_credits=0,
@@ -212,7 +242,7 @@ async def run():
             )
             context = (
                 patch.object(claim_verifier, "_passage_roles_schema", evidence_first_schema)
-                if compare_schema_order and label == "evidence_first"
+                if compare_schema_order and label.endswith(":evidence_first")
                 else nullcontext()
             )
             with context:
@@ -272,11 +302,16 @@ if __name__ == "__main__":
         artifact,
         public_verifier_alternate=route == "alternate"
         and mode == "verifier_scope_routes",
+        max_calls=6 if mode == "verifier_evidence_order" else 2,
     )
     if mode == "verifier_evidence_order":
-        configured, candidate = json.loads(artifact.read_text())["rows"]
-        if configured["packet_digest"] != candidate["packet_digest"]:
-            raise RuntimeError("Schema order comparison used different packets")
+        rows = json.loads(artifact.read_text())["rows"]
+        for first, second in zip(rows[::2], rows[1::2], strict=True):
+            case, first_arm = first["case"].split(":")
+            second_case, second_arm = second["case"].split(":")
+            if (case != second_case or {first_arm, second_arm} != {"verdict_first", "evidence_first"}
+                    or first["packet_digest"] != second["packet_digest"]):
+                raise RuntimeError("Schema order comparison failed exact packet parity")
     # Paired development comparisons retain negative verdicts for both arms.
     if mode not in {"verifier_scope_routes", "verifier_evidence_order"} and not all(
         row["passed"] for row in json.loads(artifact.read_text())["rows"]

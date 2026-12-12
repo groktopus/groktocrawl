@@ -67,7 +67,10 @@ def run_model_probe(
     artifact: Path,
     *,
     public_verifier_alternate: bool = False,
+    max_calls: int = 2,
 ):
+    if max_calls not in (2, 6) or (public_verifier_alternate and max_calls != 2):
+        raise ValueError("Unsupported public model comparison envelope")
     image = os.environ["M13_CANDIDATE_IMAGE"]
     prefix = f"m13-contract-{os.environ['GITHUB_RUN_ID']}"
     module = "scripts.m13_quoted_calibration_meter"
@@ -101,7 +104,7 @@ def run_model_probe(
                 "--model",
                 model,
                 "--max-calls",
-                "2",
+                str(max_calls),
                 *(
                     ("--public-verifier-alternate",)
                     if public_verifier_alternate
@@ -150,7 +153,7 @@ def run_model_probe(
                             "expected_model": expected_model,
                         }
                     ).encode(),
-                    timeout=100,
+                    timeout=max_calls * 45 + 10,
                 )
             )
         except (RuntimeError, TimeoutExpired, ValueError):
@@ -160,7 +163,7 @@ def run_model_probe(
         finally:
             docker("stop", "--time", "12", name)
             accounting = summarize(image, module, volume)
-    if accounting["attempted_calls"] > 2:
+    if accounting["attempted_calls"] > max_calls:
         raise ValueError("Model smoke exceeded its bound")
     result.update(
         {
@@ -175,9 +178,9 @@ def run_model_probe(
         raise RuntimeError(
             "The smoke process did not return a report; inspect the sealed meter summary"
         )
-    if accounting["attempted_calls"] != 2:
+    if accounting["attempted_calls"] != max_calls:
         raise RuntimeError("Model response probe did not meter both formats")
-    if len(result.get("rows", [])) != 2:
+    if len(result.get("rows", [])) != max_calls:
         raise RuntimeError("Model response probe returned an incomplete summary")
 
 
