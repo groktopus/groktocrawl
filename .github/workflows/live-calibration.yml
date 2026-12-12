@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live, free_web_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, verifier_passage_reliability, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live, free_web_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -401,7 +401,7 @@ jobs:
       github.run_attempt == 1 &&
       (inputs.mode == 'verifier_format_compatibility' || inputs.mode == 'verifier_retired_issue' ||
       inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate' ||
-      inputs.mode == 'verifier_evidence_order')
+      inputs.mode == 'verifier_evidence_order' || inputs.mode == 'verifier_passage_reliability')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -411,13 +411,14 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: dc81b56cd15f8f8238830baf454d362a045dd2a3
+      M13_CANDIDATE_REVISION: ${{ inputs.mode == 'verifier_passage_reliability' && 'cc210957670e193bc71ba2c6b642a0c1e45ec553' || 'dc81b56cd15f8f8238830baf454d362a045dd2a3' }}
+      M13_CANDIDATE_TREE: ${{ inputs.mode == 'verifier_passage_reliability' && '298943dafd574c343794f22fb5c2d3f98eb83d34' || '086e22314182eda326983dc83ef8d9f5e2ea912e' }}
       M13_CANDIDATE_IMAGE: m13-verifier-format-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: dc81b56cd15f8f8238830baf454d362a045dd2a3
+          ref: ${{ env.M13_CANDIDATE_REVISION }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -431,7 +432,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = 086e22314182eda326983dc83ef8d9f5e2ea912e
+          test "$tree" = "$M13_CANDIDATE_TREE"
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -475,7 +476,9 @@ jobs:
           if-no-files-found: error
       - name: Remove the task-owned diagnostics image
         if: always()
-        run: docker image rm "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+        run: |
+          rm -f -- m13-verifier-format-smoke.json m13-verifier-alternate-smoke.json
+          docker image rm "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
 
   brave-budget-fixture:
     if: >-

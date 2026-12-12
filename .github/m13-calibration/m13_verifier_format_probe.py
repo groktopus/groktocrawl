@@ -91,6 +91,30 @@ async def run():
         ("documented_support", "Standard tenants can configure hourly alerts in Vela 5.",
          (documented,), "supported", documented),
     )
+    if "__M13_PUBLIC_CASE__" == "verifier_passage_reliability":
+        proposal = capture(
+            "vela-issue",
+            "Closed tracking issue: propose on-demand backup for shared tenants. "
+            "The closure does not record an implementation or release decision.",
+            origin="synthetic-vela",
+            source_kind="github_issue",
+        )
+        older = capture("vela-older-guide", "Vela 4 offered on-demand backup to dedicated tenants.")
+        public_cases = (*cases, (
+            "unsupported_release_claim",
+            "Vela 5 shared tenants can initiate on-demand backup.",
+            (proposal, older), "unresolved", None,
+        ))
+        background = tuple(
+            capture(f"background-{i}", f"Network operations note {i}: weekly monitoring covers gateway health.",
+                    origin="synthetic-background")
+            for i in range(1, 11)
+        )
+        cases = tuple(
+            (f"{case}:{size}", claim, sources if size == "short" else (*sources, *background), expected, decisive)
+            for index, (case, claim, sources, expected, decisive) in enumerate(public_cases)
+            for size in (("short", "long") if index % 2 == 0 else ("long", "short"))
+        )
     if "__M13_PUBLIC_CASE__" == "verifier_retired_issue":
         # Independently recaptured public sources. Neither input is held-out data.
         issue = capture(
@@ -260,6 +284,8 @@ async def run():
                 "case": label,
                 "status": attempt.status,
                 "validation_stage": attempt.invalid_output_stage,
+                "passage_rejection": getattr(attempt, "passage_rejection", None),
+                "input_passages": sum(len(source.passages) for source in sources),
                 "disposition": finding.disposition,
                 "cites_decisive_passage": cites_decisive,
                 "model_identity_matches": matches_model,
@@ -294,6 +320,7 @@ if __name__ == "__main__":
         "verifier_retired_issue",
         "verifier_scope_routes",
         "verifier_evidence_order",
+        "verifier_passage_reliability",
     }:
         raise ValueError("Unknown public verifier case")
     run_model_probe(
@@ -302,18 +329,25 @@ if __name__ == "__main__":
         artifact,
         public_verifier_alternate=route == "alternate"
         and mode == "verifier_scope_routes",
-        max_calls=6 if mode == "verifier_evidence_order" else 2,
+        max_calls=6
+        if mode in {"verifier_evidence_order", "verifier_passage_reliability"}
+        else 2,
     )
     if mode == "verifier_evidence_order":
         rows = json.loads(artifact.read_text())["rows"]
         for first, second in zip(rows[::2], rows[1::2], strict=True):
             case, first_arm = first["case"].split(":")
             second_case, second_arm = second["case"].split(":")
-            if (case != second_case or {first_arm, second_arm} != {"verdict_first", "evidence_first"}
-                    or first["packet_digest"] != second["packet_digest"]):
+            if (
+                case != second_case
+                or {first_arm, second_arm} != {"verdict_first", "evidence_first"}
+                or first["packet_digest"] != second["packet_digest"]
+            ):
                 raise RuntimeError("Schema order comparison failed exact packet parity")
     # Paired development comparisons retain negative verdicts for both arms.
-    if mode not in {"verifier_scope_routes", "verifier_evidence_order"} and not all(
-        row["passed"] for row in json.loads(artifact.read_text())["rows"]
-    ):
+    if mode not in {
+        "verifier_scope_routes",
+        "verifier_evidence_order",
+        "verifier_passage_reliability",
+    } and not all(row["passed"] for row in json.loads(artifact.read_text())["rows"]):
         raise RuntimeError("The configured verifier failed an applicability case")
