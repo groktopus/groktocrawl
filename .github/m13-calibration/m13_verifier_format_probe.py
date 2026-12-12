@@ -105,13 +105,27 @@ async def run():
             "Vela 5 shared tenants can initiate on-demand backup.",
             (proposal, older), "unresolved", None,
         ))
-        background = tuple(
-            capture(f"background-{i}", f"Network operations note {i}: weekly monitoring covers gateway health.",
-                    origin="synthetic-background")
-            for i in range(1, 11)
-        )
+        topics = ("traffic", "journals", "core routing", "capacity", "queue depth", "health checks", "logs")
+
+        def match_length(sources, size):
+            filler_count = 8 - len(sources)
+            context_size = 10_800 // filler_count
+            background = []
+            for index, topic in enumerate(topics[:filler_count]):
+                text = f"Network operations notes for {topic}. Review the dashboard at the weekly handoff."
+                if size == "long":
+                    notes = " ".join(
+                        f"Section {section}. Check the {topic} panels against the incident timeline, "
+                        "then record the affected region, time of onset, and monitoring owner. "
+                        "Keep the existing escalation contact on the handoff until the next shift."
+                        for section in range(1, 13)
+                    )
+                    text = f"{text} {notes[:context_size].rsplit(' ', 1)[0]}"
+                background.append(capture(f"background-{index}", text, origin="synthetic-background"))
+            return (*sources, *background)
+
         cases = tuple(
-            (f"{case}:{size}", claim, sources if size == "short" else (*sources, *background), expected, decisive)
+            (f"{case}:{size}", claim, match_length(sources, size), expected, decisive)
             for index, (case, claim, sources, expected, decisive) in enumerate(public_cases)
             for size in (("short", "long") if index % 2 == 0 else ("long", "short"))
         )
@@ -286,6 +300,7 @@ async def run():
                 "validation_stage": attempt.invalid_output_stage,
                 "passage_rejection": getattr(attempt, "passage_rejection", None),
                 "input_passages": sum(len(source.passages) for source in sources),
+                "evidence_characters": sum(len(passage.quote) for source in sources for passage in source.passages),
                 "disposition": finding.disposition,
                 "cites_decisive_passage": cites_decisive,
                 "model_identity_matches": matches_model,
