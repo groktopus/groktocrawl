@@ -455,18 +455,23 @@ async def test_verifier_normalizes_only_known_passages(
 @pytest.mark.parametrize(
     ("verdict", "roles", "expected", "invalid_stage"),
     [
-        ("supported", '{"p1":"supporting","p2":"unused"}', "supported", None),
-        ("supported", '{"p1":"supporting","p2":"context"}', "supported", None),
+        ("supported", '{"p1":"confirms_claim","p2":"unused"}', "supported", None),
+        ("supported", '{"p1":"confirms_claim","p2":"context"}', "supported", None),
         ("supported", '{"p1":"context","p2":"unused"}', "insufficient", None),
-        ("contradicted", '{"p1":"contrary","p2":"unused"}', "contradicted", None),
-        ("supported", '{"p1":"supporting","p2":"contrary"}', "indeterminate", None),
-        ("supported", '{"p1":"contrary","p2":"unused"}', None, "passages"),
-        ("contradicted", '{"p1":"supporting","p2":"unused"}', None, "passages"),
-        ("supported", '{"p1":"supporting","p3":"unused"}', None, "passages"),
-        ("supported", '{"p1":"supporting"}', None, "passages"),
+        ("contradicted", '{"p1":"refutes_claim","p2":"unused"}', "contradicted", None),
         (
             "supported",
-            '{"p1":"supporting","p1":"contrary","p2":"unused"}',
+            '{"p1":"confirms_claim","p2":"refutes_claim"}',
+            "indeterminate",
+            None,
+        ),
+        ("supported", '{"p1":"refutes_claim","p2":"unused"}', None, "passages"),
+        ("contradicted", '{"p1":"confirms_claim","p2":"unused"}', None, "passages"),
+        ("supported", '{"p1":"confirms_claim","p3":"unused"}', None, "passages"),
+        ("supported", '{"p1":"confirms_claim"}', None, "passages"),
+        (
+            "supported",
+            '{"p1":"confirms_claim","p1":"refutes_claim","p2":"unused"}',
             None,
             "document",
         ),
@@ -482,7 +487,7 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
     reply = (
         json.dumps(
             {
-                "schema_version": "claim-challenge-passage-verdict/2",
+                "schema_version": "claim-challenge-passage-verdict/3",
                 "verdict": verdict,
                 "confidence": 93,
                 "reason": "Assess the wording on the provided evidence.",
@@ -506,14 +511,21 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
 
     llm.generate_with_provenance.assert_awaited_once()
     outgoing = llm.generate_with_provenance.call_args.kwargs
-    assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles_v2"
+    assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles_v3"
     schema = outgoing["schema"]["properties"]
     assert set(schema["passage_roles"]["properties"]) == {"p1", "p2"}
     assert schema["passage_roles"]["required"] == ["p1", "p2"]
     assert schema["passage_roles"]["additionalProperties"] is False
+    assert schema["passage_roles"]["properties"]["p1"]["enum"] == [
+        "confirms_claim",
+        "context",
+        "refutes_claim",
+        "unused",
+    ]
+    assert "refutes the claim" in outgoing["system_prompt"]
     assert "evidence_span_ids" not in schema
     assert "contradiction_span_ids" not in schema
-    assert result.prompt_version == "claim-challenge-verifier/7"
+    assert result.prompt_version == "claim-challenge-verifier/9"
     assert result.response_format == route.response_format
     assert result.input_digest == packet.input_digest()
     assert result.invalid_output_stage == invalid_stage
@@ -905,8 +917,8 @@ def test_versioned_claim_requires_version_in_cited_mixed_evidence(
 @pytest.mark.parametrize(
     ("roles", "expected"),
     [
-        ({"p1": "supporting", "p2": "context"}, "unresolved"),
-        ({"p1": "context", "p2": "supporting"}, "supported"),
+        ({"p1": "confirms_claim", "p2": "context"}, "unresolved"),
+        ({"p1": "context", "p2": "confirms_claim"}, "supported"),
     ],
 )
 async def test_context_cannot_supply_the_version_for_an_issue_claim(
@@ -928,7 +940,7 @@ async def test_context_cannot_supply_the_version_for_an_issue_claim(
     llm.generate_with_provenance.return_value = LLMCompletion(
         json.dumps(
             {
-                "schema_version": "claim-challenge-passage-verdict/2",
+                "schema_version": "claim-challenge-passage-verdict/3",
                 "verdict": "supported",
                 "passage_roles": roles,
                 "confidence": 100,
