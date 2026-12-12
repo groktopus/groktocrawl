@@ -12,6 +12,7 @@ def reconciled_counts(trace, research_id, ledger):
     if trace.get("research_id") != research_id or trace.get("outcome") not in (
         "complete",
         "failed",
+        "unverified_no_claim",
     ):
         return None
     calls = trace.get("calls")
