@@ -453,6 +453,93 @@ async def test_verifier_normalizes_only_known_passages(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("verdict", "roles", "expected", "invalid_stage"),
+    [
+        ("supported", '{"p1":"evidence","p2":"unused"}', "supported", None),
+        ("contradicted", '{"p1":"contrary","p2":"unused"}', "contradicted", None),
+        ("supported", '{"p1":"evidence","p2":"contrary"}', "indeterminate", None),
+        ("supported", '{"p1":"contrary","p2":"unused"}', None, "passages"),
+        ("contradicted", '{"p1":"evidence","p2":"unused"}', None, "passages"),
+        ("supported", '{"p1":"evidence","p3":"unused"}', None, "passages"),
+        ("supported", '{"p1":"evidence"}', None, "passages"),
+        (
+            "supported",
+            '{"p1":"evidence","p1":"contrary","p2":"unused"}',
+            None,
+            "document",
+        ),
+        ("supported", '{"p1":"inferred","p2":"unused"}', None, "record"),
+    ],
+)
+async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
+    packet, verdict, roles, expected, invalid_stage
+):
+    second = _capture("other-snapshot", "Feature graduates.", "Feature graduates.")
+    packet = packet.model_copy(update={"evidence": (*packet.evidence, second)})
+    llm = _verifier()
+    reply = (
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-passage-verdict/1",
+                "verdict": verdict,
+                "confidence": 93,
+                "reason": "Assess the wording on the provided evidence.",
+            }
+        ).removesuffix("}")
+        + f', "passage_roles": {roles}'
+        + "}"
+    )
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        reply, resolved_model="actual-verifier"
+    )
+    route = VerifierRoute(
+        name="independent-route",
+        expected_model="actual-verifier",
+        response_format="json_schema_passage_roles",
+    )
+
+    result = await verify_challenge(
+        llm, packet, route=route, generator_models=frozenset({"generator-model"})
+    )
+
+    llm.generate_with_provenance.assert_awaited_once()
+    outgoing = llm.generate_with_provenance.call_args.kwargs
+    assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles"
+    schema = outgoing["schema"]["properties"]
+    assert set(schema["passage_roles"]["properties"]) == {"p1", "p2"}
+    assert schema["passage_roles"]["required"] == ["p1", "p2"]
+    assert schema["passage_roles"]["additionalProperties"] is False
+    assert "evidence_span_ids" not in schema
+    assert "contradiction_span_ids" not in schema
+    assert result.prompt_version == "claim-challenge-verifier/6"
+    assert result.response_format == route.response_format
+    assert result.input_digest == packet.input_digest()
+    assert result.invalid_output_stage == invalid_stage
+    if expected is None:
+        assert result.status == "invalid_output"
+        assert result.assessment is None
+    else:
+        assert result.status == "assessed"
+        assert result.assessment is not None
+        assert result.assessment.verdict == expected
+        assert result.assessment.schema_version == "claim-challenge-verdict/1"
+        first_id = packet.evidence[0].passages[0].passage_id
+        second_id = packet.evidence[1].passages[0].passage_id
+        assert result.assessment.evidence_span_ids == (
+            (first_id, second_id) if expected == "indeterminate" else (first_id,)
+        )
+        assert (
+            result.assessment.contradiction_span_ids
+            == {
+                "supported": (),
+                "contradicted": (first_id,),
+                "indeterminate": (second_id,),
+            }[expected]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     ("body", "stage"),
     [
         ({"verdict": "supported"}, "document"),
