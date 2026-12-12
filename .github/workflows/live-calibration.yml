@@ -937,6 +937,8 @@ jobs:
           test_http_receipts_and_no_retry_after_throttle()
           print("Alternate-search fixture verified durable ceilings and stopped after a mock throttle")
           PYCODE
+          PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
+            python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image"
       - name: Verify actual isolated worker volumes
         shell: bash
         env:
