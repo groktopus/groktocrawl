@@ -1631,8 +1631,8 @@ jobs:
       contents: read
     env:
       M13_ADMITTED_PHASE: free-web46
-      M13_CANDIDATE_REVISION: da1033a07c0e1584a6dbaf195f1d48eea0817348
-      M13_CANDIDATE_TREE: 97cd01f58a7111b568cd37550ab1360075a77eee
+      M13_CANDIDATE_REVISION: cac26c124928053e226a4eb829906d6fe54fe5e2
+      M13_CANDIDATE_TREE: 8f58852f39c61346617746144b0810bdf443e7b2
       M13_CANDIDATE_IMAGE: m13-free-candidate:${{ github.run_id }}
       M13_METER_IMAGE: m13-yahoo-meter:${{ github.run_id }}
       M13_YAHOO_BACKEND: docker.io/searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
@@ -1643,7 +1643,7 @@ jobs:
         run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: da1033a07c0e1584a6dbaf195f1d48eea0817348
+          ref: cac26c124928053e226a4eb829906d6fe54fe5e2
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
