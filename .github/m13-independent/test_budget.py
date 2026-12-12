@@ -326,6 +326,13 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
     try: ledger.admit_successor46(successor, independent, 148)
     except ValueError: pass
     else: raise AssertionError("Successor admitted twice")
+    ledger.resume_successor46(successor, "a" * 64, 148)
+    try:
+        ledger.resume_successor46(successor, "a" * 64, 148)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("Continuation admitted twice")
     fresh_launch = successor
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(

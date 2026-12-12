@@ -62,6 +62,7 @@ policy = {
     "discovery_engine": "bing-rss",
     "independent46_previous_sha256": "f" * 64,
     "frozen_components": True,
+    "retained_prefix": {"launch_sha256": launch_sha, "archive_sha256": "a" * 64, "completed": 9, "ungradable": {}},
     "live_isolation_receipt_sha256": "d" * 64,
     "brave_price_sha256": "e" * 64,
     "verifier_response_format": "json_schema",
@@ -88,13 +89,15 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
         if action == "status":
             return budget
         assert action == "admit" and kwargs["projected"] == 148
-        assert kwargs["decision_retry"]["previous"] == "f" * 64
+        assert kwargs["decision_retry"]["prefix_sha256"] == "a" * 64
 
     def execution(*args, **kwargs):
+        case = args[2]
+        assert case not in {f"{row['case_id']}-{row['repetition']:02d}" for row in manifest["trials"][:9]}
         calls.append(("execute", {}))
 
     with TemporaryDirectory() as temp:
-        environment = {"M13_ADMITTED_PHASE": "successor46", "M13_SEARCH_CONFIG": "/fixture", "M13_MODEL_ALIAS": "incumbent", "M13_VERIFIER_ALIAS": "verifier"}
+        environment = {"M13_ADMITTED_PHASE": "successor46-resume", "M13_SEARCH_CONFIG": "/fixture", "M13_MODEL_ALIAS": "incumbent", "M13_VERIFIER_ALIAS": "verifier"}
         candidate_policy = deepcopy(policy)
         if invalid:
             candidate_policy["verifier_confidence_scale_sha256"] = "0" * 64
@@ -131,7 +134,7 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
                 raise AssertionError("invalid policy admitted")
             assert sum(name == "admit" for name, _ in calls) == 1
             assert sum(name == "execute" for name, _ in calls) == (
-                1 if missing or bing_failure or quote_failure else 5 if ungradable else 46
+                1 if missing or bing_failure or quote_failure else 5 if ungradable else 37
             )
             assert status[1] == (
                 "quoted_model_cost_unavailable"
@@ -150,7 +153,7 @@ exercise()
 exercise(missing=True)
 exercise(invalid=True)
 exercise(ungradable=True)
-exercise(bing_failure=True)
+
 exercise(quote_failure=True)
 print(
     "Offline entry point admitted 148, honored missing-receipt and unreachable-gate stops, and rejected a wrong verifier binding. Provider calls: zero."

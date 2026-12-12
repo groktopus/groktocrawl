@@ -309,6 +309,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "successor46-resume":
+        budget.resume_successor46(config["digest"], config["decision_retry"]["prefix_sha256"], config["projected"])
     elif config["phase"] == "successor46":
         budget.admit_successor46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "independent46":
@@ -416,8 +418,9 @@ def execute_batch(root, launch, launch_sha, policy):
     manifest = json.loads(manifest_bytes)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     route46_resume = workflow_phase == "route46-resume"
-    independent46 = workflow_phase in {"independent46", "successor46"}
-    route46 = workflow_phase in {"fresh46", "independent46", "successor46"}
+    successor_resume = workflow_phase == "successor46-resume"
+    independent46 = workflow_phase in {"independent46", "successor46", "successor46-resume"}
+    route46 = workflow_phase == "fresh46" or independent46
     if manifest["purpose"] == "decision":
         if (
             len(entries) != (46 if route46 else 45)
@@ -499,6 +502,7 @@ def execute_batch(root, launch, launch_sha, policy):
         "fresh46",
         "independent46",
         "successor46",
+        "successor46-resume",
     }
     policy["paired_route"] = route46
     if policy.get("frozen_components", False) is not independent46:
@@ -545,6 +549,17 @@ def execute_batch(root, launch, launch_sha, policy):
             retry = {"archive_sha256": ARCHIVE}
         elif route46_resume:
             retry = {"archive_sha256": ROUTE46_ARCHIVE}
+        elif successor_resume:
+            prefix = policy["retained_prefix"]
+            if (set(prefix) != {"launch_sha256", "archive_sha256", "completed", "ungradable"}
+                or prefix["launch_sha256"] != launch_sha
+                or not re.fullmatch(r"[a-f0-9]{64}", prefix["archive_sha256"])
+                or prefix["completed"] != 9 or prefix["ungradable"] != {}
+                or {row["allocation_path"] for row in manifest["trials"][:9]}
+                    != set(manifest["qualification_route_overlay"]["alternate_allocation_paths"])):
+                raise ValueError("Continuation requires the exact completed Bing prefix")
+            pending = manifest["trials"][9:]
+            retry = {"prefix_sha256": prefix["archive_sha256"]}
         elif route46:
             previous = policy.get("independent46_previous_sha256" if independent46 else "fresh46_previous_sha256")
             if not isinstance(previous, str) or not re.fullmatch(
@@ -705,7 +720,7 @@ def execute_batch(root, launch, launch_sha, policy):
             if not combined_accounting_available(trials / case, case):
                 return statuses, "combined_accounting_unavailable"
             if route46 and any(
-                estimate_model(trials / case / "meter" / arm / "model", policy["model_gateway_quotes"]) is None
+                estimate_model(trials / case / "meter" / arm / "model", policy["model_gateway_quotes"], route_estimate=successor_resume) is None
                 for arm in ("control", "treatment")
             ):
                 return statuses, "quoted_model_cost_unavailable"
@@ -740,7 +755,7 @@ def main():
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
         capsule = os.environ.pop("M13_TRIAL_CAPSULE")
-        if os.environ.get("M13_ADMITTED_PHASE") in {"independent46", "successor46"}:
+        if os.environ.get("M13_ADMITTED_PHASE") in {"independent46", "successor46", "successor46-resume"}:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
             unpack_capsule(capsule.encode(), launch, args.launch_sha256)
@@ -758,6 +773,7 @@ def main():
             "fresh46": "decision",
             "independent46": "decision",
             "successor46": "decision",
+            "successor46-resume": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

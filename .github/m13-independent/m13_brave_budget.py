@@ -997,6 +997,22 @@ class BraveBudget:
             connection.execute("DROP TRIGGER require_split_launch")
             connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM successor46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM successor46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the successor decision allowance'); END")
 
+    def resume_successor46(self, launch, prefix_digest, projected):
+        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
+                    for x in (launch, prefix_digest)) or projected != 148):
+            raise ValueError("Invalid continuation binding")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (self.successor46_admission(connection) != (launch, 345, 148)
+                or connection.execute("SELECT COUNT(*) FROM dispatches").fetchone() != (345,)):
+                raise ValueError("The successor allowance has already been used or changed")
+            connection.execute("CREATE TABLE IF NOT EXISTS successor46_resume "
+                               "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                               "launch_sha256 TEXT NOT NULL, prefix_sha256 TEXT NOT NULL)")
+            if connection.execute("SELECT 1 FROM successor46_resume").fetchone() is not None:
+                raise ValueError("Continuation already admitted")
+            connection.execute("INSERT INTO successor46_resume VALUES (1,?,?)", (launch, prefix_digest))
+
     def admit_route46_resume(self, launch, archive, projected):
         expected = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
         if (not isinstance(launch, str) or not re.fullmatch(r"[a-f0-9]{64}", launch)

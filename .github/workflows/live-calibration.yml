@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor46]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -738,7 +738,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'budgeted_successor46'
+      github.run_attempt == 1 && inputs.mode == 'budgeted_successor_resume'
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -748,7 +748,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: successor46
+      M13_ADMITTED_PHASE: successor46-resume
       M13_CANDIDATE_REVISION: 302ee12f040a2981ca39e9add814284bbaf856bf
       M13_CANDIDATE_TREE: d162d20c385bb40477ac0f543230dd8cdc36d760
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
@@ -798,11 +798,11 @@ jobs:
           with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
               count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
               assert count == (345, 345), "Campaign ledger has changed"
-              prior = ledger.execute("SELECT prior_attempts, allowance FROM independent46_decision WHERE singleton=1").fetchone()
-              assert prior == (345, 148), "Stopped fresh admission changed"
-              attempts = ledger.execute("SELECT COUNT(*) FROM dispatches WHERE split_launch=(SELECT launch_sha256 FROM independent46_decision WHERE singleton=1)").fetchone()[0]
-              assert attempts == 0, "Stopped fresh run used Brave attempts"
-              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("successor46_decision",)).fetchone()
+              prior = ledger.execute("SELECT prior_attempts, allowance FROM successor46_decision WHERE singleton=1").fetchone()
+              assert prior == (345, 148), "Stopped successor admission changed"
+              attempts = ledger.execute("SELECT COUNT(*) FROM dispatches WHERE split_launch=(SELECT launch_sha256 FROM successor46_decision WHERE singleton=1)").fetchone()[0]
+              assert attempts == 0, "Stopped successor run used Brave attempts"
+              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("successor46_resume",)).fetchone()
               assert exists is None, "Successor decision already admitted"
           '
       - name: Execute the sealed held-out pairs
