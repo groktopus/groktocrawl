@@ -82,6 +82,11 @@ def _read_case(path: Path) -> bytes:
 
 @asynccontextmanager
 async def open_shadow_adapters():
+    planner_format = os.environ.get(
+        "GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT", "json_object"
+    )
+    if planner_format not in {"json_object", "json_schema"}:
+        raise ValueError("unsupported shadow planner response format")
     route = VerifierRoute.model_validate(
         {
             "name": _required("VERIFIER_ROUTE"),
@@ -111,7 +116,14 @@ async def open_shadow_adapters():
                 url, lightweight_only=True, include_error_details=False
             )
 
-        yield ShadowAdapters(planner, verifier, route, search, fetch)
+        yield ShadowAdapters(
+            planner,
+            verifier,
+            route,
+            search,
+            fetch,
+            strict_planner_schema=planner_format == "json_schema",
+        )
 
 
 async def _run(args: argparse.Namespace) -> str:

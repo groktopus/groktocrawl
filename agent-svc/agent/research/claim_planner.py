@@ -74,6 +74,7 @@ async def propose_challenges(
     query: str,
     first_pass_evidence: str,
     budget: ChallengeBudget,
+    strict_schema: bool = False,
 ) -> ClaimPlanResult:
     """Use at most one attempt within the caller's remaining model/time budget.
 
@@ -98,13 +99,22 @@ async def propose_challenges(
         },
         ensure_ascii=False,
     )
+    schema = _PlannerReply.model_json_schema()
+    if strict_schema:
+        # Use a single-value enum, as in the strict verifier request.
+        schema["properties"]["schema_version"] = {
+            "type": "string",
+            "enum": [_PLAN_SCHEMA],
+        }
+
     try:
         async with asyncio.timeout(budget.elapsed_ms / 1_000):
             completion = await llm.generate_with_provenance(
                 system_prompt=_SYSTEM_PROMPT,
                 user_prompt=user_prompt,
-                schema=_PlannerReply.model_json_schema(),
+                schema=schema,
                 stage="claim_challenge_planner",
+                strict_schema_name="claim_planner" if strict_schema else None,
             )
     except TimeoutError:
         return ClaimPlanResult(status="deadline")
