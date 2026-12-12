@@ -31,7 +31,14 @@ class SearchBudget:
                 raise ValueError("The search ledger belongs to a different launch")
 
     @classmethod
-    def initialize(cls, path: Path, launch: str, windows: dict[str, int]):
+    def initialize(
+        cls,
+        path: Path,
+        launch: str,
+        windows: dict[str, int],
+        *,
+        closed_windows: tuple[str, ...] = (),
+    ):
         if not isinstance(launch, str) or re.fullmatch(r"[0-9a-f]{64}", launch) is None:
             raise ValueError("A sealed launch digest is required")
         by_pair = defaultdict(set)
@@ -57,6 +64,9 @@ class SearchBudget:
             cls.total_limit,
         ):
             raise ValueError("The launch does not match its sealed search profile")
+        closed = set(closed_windows)
+        if not closed <= windows.keys() or len(closed) != len(closed_windows):
+            raise ValueError("Unknown or repeated closed search window")
         parent = path.parent.lstat()
         if (
             not stat.S_ISDIR(parent.st_mode)
@@ -74,7 +84,8 @@ class SearchBudget:
                 );
                 CREATE TABLE windows (
                     name TEXT PRIMARY KEY,
-                    allowance INTEGER NOT NULL CHECK(allowance IN (2, 3))
+                    allowance INTEGER NOT NULL CHECK(allowance IN (2, 3)),
+                    closed INTEGER NOT NULL CHECK(closed IN (0, 1))
                 );
                 CREATE TABLE dispatches (
                     receipt TEXT PRIMARY KEY,
@@ -84,7 +95,10 @@ class SearchBudget:
                 """
             )
             db.execute("INSERT INTO campaign VALUES (1,?)", (launch,))
-            db.executemany("INSERT INTO windows VALUES (?,?)", windows.items())
+            db.executemany(
+                "INSERT INTO windows VALUES (?,?,?)",
+                ((name, limit, name in closed) for name, limit in windows.items()),
+            )
         return cls(path, launch)
 
     def connect(self):
@@ -96,7 +110,7 @@ class SearchBudget:
     def check_window(self, window: str) -> None:
         with closing(self.connect()) as db:
             if not db.execute(
-                "SELECT 1 FROM windows WHERE name=?", (window,)
+                "SELECT 1 FROM windows WHERE name=? AND closed=0", (window,)
             ).fetchone():
                 raise ValueError("Unallocated search window")
 
@@ -109,7 +123,7 @@ class SearchBudget:
                        (SELECT COUNT(*) FROM dispatches WHERE window=w.name),
                        (SELECT COUNT(*) FROM dispatches),
                        EXISTS(SELECT 1 FROM dispatches WHERE delivered IS NOT 1)
-                FROM windows w WHERE w.name=?
+                FROM windows w WHERE w.name=? AND w.closed=0
                 """,
                 (window,),
             ).fetchone()

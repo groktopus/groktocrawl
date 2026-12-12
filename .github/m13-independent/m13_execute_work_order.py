@@ -22,6 +22,7 @@ from m13_capped_search_policy import (
 )
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
+from m13_free_web_resume import restore as restore_free_prefix
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
 from m13_local_model_route import load_free_provider_config
 from m13_model_quote import estimate as estimate_model
@@ -460,12 +461,13 @@ Budget.initialize(
     directory / "search.sqlite3",
     configuration["launch"],
     configuration["windows"],
+    **({"closed_windows": configuration["closed_windows"]} if "closed_windows" in configuration else {}),
 )
 """
 
 
 @contextmanager
-def alternate_campaign(manifest, launch_sha, *, free_web=False):
+def alternate_campaign(manifest, launch_sha, *, free_web=False, closed_windows=()):
     run_id = os.environ["GITHUB_RUN_ID"]
     if re.fullmatch(r"[0-9]+", run_id) is None:
         raise ValueError("Invalid alternate search run identity")
@@ -514,7 +516,11 @@ def alternate_campaign(manifest, launch_sha, *, free_web=False):
                 {
                     "launch": launch_sha,
                     "windows": windows,
-                    **({"free_web": True} if free_web else {}),
+                    **(
+                        {"free_web": True, "closed_windows": closed_windows}
+                        if free_web
+                        else {}
+                    ),
                 }
             ).encode(),
         )
@@ -523,7 +529,7 @@ def alternate_campaign(manifest, launch_sha, *, free_web=False):
         docker("volume", "rm", volume)
 
 
-def execute_batch(root, launch, launch_sha, policy):
+def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
     manifest = json.loads(manifest_bytes)
@@ -534,6 +540,13 @@ def execute_batch(root, launch, launch_sha, policy):
     bounded_split = workflow_phase == "bounded-split46"
     followup_split = workflow_phase == "followup-split46"
     free_web = workflow_phase == "free-web46"
+    retained_policy = policy.get("free_prefix")
+    if (free_prefix is not None) != (retained_policy is not None) or (
+        retained_policy is not None and not free_web
+    ):
+        raise ValueError(
+            "Free-search continuation requires its sealed prefix and policy"
+        )
     separate_components = (
         free_web
         or bounded_split
@@ -576,7 +589,12 @@ def execute_batch(root, launch, launch_sha, policy):
     observed = root / "trial-status"
     trials = root / "trials"
     retained_preparation = None
-    if route46_resume:
+    retained_free = []
+    if free_prefix is not None:
+        retained_free = restore_free_prefix(
+            root, manifest, launch_sha, free_prefix, retained_policy
+        )
+    elif route46_resume:
         if policy.get("route46_resume_archive_sha256") != ROUTE46_ARCHIVE:
             raise ValueError("Continuation requires the bound terminal prefix")
         retained_case, retained_trial = restore_route46(
@@ -638,7 +656,11 @@ def execute_batch(root, launch, launch_sha, policy):
     )
     retry = policy.get("decision_retry")
     continuation = policy.get("continuation")
-    pending = manifest["trials"][1:] if route46_resume else manifest["trials"]
+    pending = (
+        manifest["trials"][1:]
+        if route46_resume
+        else manifest["trials"][len(retained_free) :]
+    )
     known_failures: Counter[str] = Counter()
     policy["split_discovery"] = workflow_phase in {
         "split-decision",
@@ -909,13 +931,32 @@ def execute_batch(root, launch, launch_sha, policy):
             ungradable_comparisons(retained_trial / "receipts", retained_case)
         )
         statuses["receipt_collected"] = 1
+    closed_windows = []
+    for row in retained_free:
+        case = f"{row['case_id']}-{row['repetition']:02d}"
+        trial = trials / case
+        if not combined_accounting_available(trial, case) or not has_component_receipts(
+            trial / "receipts", case, row["research_id"]
+        ):
+            raise ValueError("Retained free-search pair lacks decision receipts")
+        known_failures.update(ungradable_comparisons(trial / "receipts", case))
+        closed_windows.extend(
+            f"{case}:{arm}" for arm in ("control", "treatment", "components")
+        )
+    if retained_free:
+        statuses["receipt_collected"] = len(retained_free)
     receipt_engine = (
         {"engine": expected_discovery} if followup_split or free_web else {}
     )
     with ExitStack() as stack:
         if free_web:
             policy["alternate_budget_volume"] = stack.enter_context(
-                alternate_campaign(manifest, launch_sha, free_web=True)
+                alternate_campaign(
+                    manifest,
+                    launch_sha,
+                    free_web=True,
+                    **({"closed_windows": closed_windows} if closed_windows else {}),
+                )
             )
         elif followup_split:
             policy["alternate_budget_volume"] = stack.enter_context(
@@ -1038,6 +1079,7 @@ def main():
     parser.add_argument("--launch-sha256", required=True)
     parser.add_argument("--certificate", type=Path, required=True)
     parser.add_argument("--free-provider-config", type=Path)
+    parser.add_argument("--free-prefix", type=Path)
     parser.add_argument("--encrypted-output", type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -1098,7 +1140,7 @@ def main():
         if manifest["candidate_revision"] != os.environ.get("M13_CANDIDATE_REVISION"):
             raise ValueError("The launch candidate does not match the pinned workflow")
         statuses, stop_reason = execute_batch(
-            args.root, launch, args.launch_sha256, policy
+            args.root, launch, args.launch_sha256, policy, free_prefix=args.free_prefix
         )
         terminal = {
             "launch_sha256": args.launch_sha256,

@@ -1687,7 +1687,12 @@ jobs:
           trap 'exit 143' TERM
           source qualification/.github/m13-independent/stage_followup_local.sh
           stage_followup_local /runner/m13-custody "$inputs" "$M13_LAUNCH_SHA" "$GITHUB_RUN_ID"
+          prefix_args=()
+          if [[ -f "$inputs/request/free-prefix.tar" ]]; then
+            prefix_args=(--free-prefix "$inputs/request/free-prefix.tar")
+          fi
           python3 qualification/.github/m13-independent/m13_execute_work_order.py \
+            "${prefix_args[@]}" \
             --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" --policy "$policy_file" \
             --policy-sha256 "$M13_POLICY_SHA" --launch-sha256 "$M13_LAUNCH_SHA" \
             --free-provider-config "$inputs/request/provider-env.json" \
