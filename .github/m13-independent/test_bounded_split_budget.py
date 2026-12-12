@@ -44,6 +44,7 @@ def test_bounded_split_requires_exact_previous_spend_and_caps_all_dispatches():
             budget.admit_bounded_split("d" * 64, stopped, 48)
         assert not budget.reserve("stale", decision_retry=stopped)
         assert not budget.reserve("unbound")
+        assert budget.reserve("refundable", decision_retry=fresh)
         with ThreadPoolExecutor(max_workers=8) as threads:
             accepted = sum(
                 threads.map(
@@ -51,8 +52,8 @@ def test_bounded_split_requires_exact_previous_spend_and_caps_all_dispatches():
                     range(120),
                 )
             )
-        assert accepted == 48
-        budget.release_nonbillable("new-0")
+        assert accepted == 47
+        budget.release_nonbillable("refundable")
         assert not budget.reserve("refunded-is-still-an-attempt", decision_retry=fresh)
         with closing(budget.connect()) as db:
             assert db.execute("SELECT COUNT(*) FROM dispatches").fetchone() == (486,)
