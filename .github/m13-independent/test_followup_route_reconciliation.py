@@ -125,6 +125,44 @@ def test_followup_serving_costs():
             0,
             5000,
         ]
+        # Both serving routes use the same admitted model tariff even when the
+        # gateway successfully falls back to another reported model.
+        config["model_gateway_quotes"] = {
+            "fixture": {
+                "resolved_model": "primary-model",
+                "input_usd_per_token": "0.0000001",
+                "output_usd_per_token": "0.0000005",
+                "basis": "synthetic route tariff",
+            }
+        }
+        window = config["windows"][0]
+        model = meters / window["trial_id"] / window["arm"] / "model"
+        intent = "b" * 32 + ".intent.json"
+        result = "b" * 32 + ".json"
+        completion = {
+            "requested_model": "fixture",
+            "reported_model": "fallback-model",
+            "upstream_status": 200,
+            "delivered": True,
+            "input_tokens": 1000,
+            "output_tokens": 500,
+            "provider_call_id": "fixture-charged-call",
+            "provider_reported_cost_usd": "0.01",
+        }
+        window["model_seal"] = {
+            intent: write(model / intent, {"model": "fixture"}),
+            result: write(model / result, completion),
+        }
+        billed = rows()[0]
+        assert billed["model_cost_basis"] == "gateway_route_quote_estimate"
+        assert billed["cost_microusd_by_service"]["model"] == 350
+        assert billed["model_provider_cost_microusd"] == 10000
+        completion["output_tokens"] = None
+        window["model_seal"][result] = write(model / result, completion)
+        missing_usage = rows()[0]
+        assert missing_usage["cost_microusd_by_service"]["model"] is None
+        assert missing_usage["model_provider_cost_microusd"] == 10000
+
         config.pop("alternate_search_unit_microusd")
         assert rows()[0]["cost_microusd_by_service"]["search"] is None
         config["alternate_search_unit_microusd"] = 0

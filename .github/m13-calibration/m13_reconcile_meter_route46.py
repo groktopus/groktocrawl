@@ -173,11 +173,22 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         model_sha = seal(model_path, window["model_seal"])
         search_sha = seal(search_path, window["search_seal"])
         model = summarize_model(model_path)
-        estimate = estimate_model(model_path, config.get("model_gateway_quotes"))
-        # A consistent frozen quote supports paired comparison; keep actual
-        # provider charges separate when they are also available.
+        route_estimate = alternate_engine == "exa-mcp-lite"
+        estimate = estimate_model(
+            model_path,
+            config.get("model_gateway_quotes"),
+            route_estimate=route_estimate,
+        )
+        # Admission and scoring must use the same frozen tariff. Realized
+        # provider charges remain separate from either estimate.
         model_cost = estimate
-        model_cost_basis = "gateway_quote_estimate" if estimate is not None else None
+        model_cost_basis = None
+        if estimate is not None:
+            model_cost_basis = (
+                "gateway_route_quote_estimate"
+                if route_estimate
+                else "gateway_quote_estimate"
+            )
         if (
             model_cost is None
             and not config.get("model_gateway_quotes")
