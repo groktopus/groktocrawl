@@ -463,7 +463,12 @@ def alternate_campaign(manifest, launch_sha):
     if re.fullmatch(r"[0-9]+", run_id) is None:
         raise ValueError("Invalid alternate search run identity")
     volume = f"m13-exa-budget-{run_id}"
-    if docker("volume", "ls", "-q", "--filter", f"name=^{volume}$").strip():
+    if (
+        volume
+        in docker("volume", "ls", "-q", "--filter", f"name={volume}")
+        .decode()
+        .splitlines()
+    ):
         raise ValueError("Alternate search budget volume already exists")
     alternate = set(
         manifest["qualification_route_overlay"]["alternate_allocation_paths"]

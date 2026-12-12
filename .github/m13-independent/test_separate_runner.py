@@ -221,9 +221,102 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
         assert events.count(("components", engine)) == len(serving_engines)
         assert events.count(("admitted", "admit")) == 1
     sys.stdout.write(
-        "Offline runner admitted once per fixture and kept all separate preparations on Bing RSS. The resume did not dispatch the retained ten."
+        f"Offline runner admitted once and kept the separate preparations on the selected route ({engine})."
         + "\n"
     )
+
+
+def check_alternate_campaign_custody():
+    rows = [
+        {
+            "case_id": f"m13-{i:012x}",
+            "repetition": 1,
+            "allocation_path": f"cases/m13-{i:012x}-01.json",
+        }
+        for i in range(46)
+    ]
+    manifest = {
+        "trials": rows,
+        "qualification_route_overlay": {
+            "alternate_allocation_paths": [row["allocation_path"] for row in rows[:44]]
+        },
+    }
+    launch = "f" * 64
+    name = "m13-exa-budget-123"
+    for failure in (None, "initializer", "existing", "dispatch"):
+
+        def docker(*args, stdin=None):
+            events.append(args[:2])
+            if args[:2] == ("volume", "ls"):
+                return f"{name}\n".encode() if failure == "existing" else b""
+            if args[0] == "run":
+                assert args[args.index("--network") + 1] == "none"
+                assert (
+                    args[args.index("--mount") + 1]
+                    == f"type=volume,source={name},target=/alternate-budget"
+                )
+                payload = json.loads(stdin)
+                assert (
+                    set(payload) == {"launch", "windows"}
+                    and payload["launch"] == launch
+                )
+                windows = payload["windows"]
+                assert len(windows) == 134 and sum(windows.values()) == 314
+                assert sum(window.endswith(":components") for window in windows) == 46
+                assert windows[f"{rows[-1]['case_id']}-01:components"] == 3
+                assert f"{rows[-1]['case_id']}-01:control" not in windows
+                if failure == "initializer":
+                    raise RuntimeError("Synthetic initializer failure")
+            return b""
+
+        events = []
+        with (
+            patch.dict(
+                work.os.environ, {"GITHUB_RUN_ID": "123", "M13_METER_IMAGE": "fixture"}
+            ),
+            patch.object(work, "docker", side_effect=docker),
+        ):
+            try:
+                with work.alternate_campaign(manifest, launch) as volume:
+                    assert volume == name
+                    if failure == "dispatch":
+                        raise RuntimeError("Synthetic dispatch failure")
+            except (RuntimeError, ValueError):
+                assert failure is not None
+            else:
+                assert failure is None
+        if failure == "existing":
+            assert events == [("volume", "ls")]
+        else:
+            assert events[:2] == [("volume", "ls"), ("volume", "create")]
+            assert events[2][0] == "run" and events[-1] == ("volume", "rm")
+
+
+def check_exa_receipt_stops():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        search = root / "component-meter" / "search"
+        search.mkdir(parents=True)
+        intent = search / "test.intent.json"
+        receipt = search / "test.json"
+        intent.write_text('{"endpoint":"exa-mcp-lite"}')
+        assert work.alternate_route_unavailable(root, engine="exa-mcp-lite")
+        receipt.write_text(
+            '{"delivered":false,"upstream_status":429,"results":0,"failure_kind":"provider_unavailable"}'
+        )
+        assert work.alternate_route_unavailable(root, engine="exa-mcp-lite")
+        receipt.write_text(
+            '{"delivered":true,"upstream_status":200,"results":1,"failure_kind":null}'
+        )
+        assert not work.alternate_route_unavailable(root, engine="exa-mcp-lite")
+        try:
+            work.alternate_route_unavailable(root)
+        except work.IsolationFailure:
+            pass
+        else:
+            raise AssertionError(
+                "Alternate receipts were accepted under the wrong route"
+            )
 
 
 if __name__ == "__main__":
@@ -233,6 +326,8 @@ if __name__ == "__main__":
     check(bounded_split=True, fail_early=True)
     check(followup_split=True)
     check(followup_split=True, fail_early=True)
+    check_alternate_campaign_custody()
+    check_exa_receipt_stops()
     sys.stdout.write(
         "Bounded split reserved 48 Brave attempts and the follow-up reserved eight; both stop before paid pairs on early failure.\n"
     )
