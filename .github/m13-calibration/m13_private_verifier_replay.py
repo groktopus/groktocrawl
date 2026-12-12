@@ -44,6 +44,7 @@ async def run():
                 model, packet, route=route, generator_models=frozenset(),
                 non_model_generator=True,
             )
+            assessment = attempt.assessment
             rows.append({
                 "slot": slot,
                 "input_digest": attempt.input_digest,
@@ -54,6 +55,13 @@ async def run():
                 "input_tokens": attempt.input_tokens,
                 "output_tokens": attempt.output_tokens,
                 "elapsed_ms": attempt.elapsed_ms,
+                "prompt_version": attempt.prompt_version,
+                "assessment": None if assessment is None else {
+                    "verdict": assessment.verdict,
+                    "supporting_or_context_span_ids": assessment.evidence_span_ids,
+                    "contradiction_span_ids": assessment.contradiction_span_ids,
+                    "confidence": assessment.confidence,
+                },
             })
     finally:
         await model.close()
