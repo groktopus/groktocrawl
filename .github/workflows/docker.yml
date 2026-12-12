@@ -433,7 +433,36 @@ jobs:
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'pull_request'
+        shell: bash
         run: |
+          previous_images=$(
+            while IFS= read -r image; do
+              [[ "$image" == ghcr.io/groktopus/groktocrawl-* ]] || continue
+              if old_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+                printf '%s %s\n' "$image" "$old_id"
+              fi
+            done < <(docker compose --profile indexing --profile durable-research config --images)
+          )
+
+          # A pull can leave the image previously held by a service tag dangling.
+          # Reclaim only GroktoCrawl IDs displaced by this pull. Docker rejects
+          # removal while a container still refers to the image.
+          remove_displaced_images() {
+            local image old_id new_id metadata
+            local inspect_format='{{index .Config.Labels "org.opencontainers.image.source"}} {{len .RepoTags}}'
+            while read -r image old_id; do
+              [[ -n "$old_id" ]] || continue
+              new_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null) || continue
+              [[ "$old_id" != "$new_id" ]] || continue
+              metadata=$(docker image inspect --format "$inspect_format" "$old_id" 2>/dev/null) || continue
+              [[ "$metadata" == 'https://github.com/groktopus/groktocrawl 0' ]] || continue
+              if docker image rm --no-prune "$old_id" >/dev/null 2>&1; then
+                printf 'Removed superseded CI image for %s\n' "$image"
+              fi
+            done <<< "$previous_images"
+          }
+          trap remove_displaced_images EXIT
+
           # Best-effort refresh of the published image set. A service may not
           # have a published tag yet (e.g. a newly added service), which fails
           # its manifest lookup; tolerate that and let the build/up steps build
