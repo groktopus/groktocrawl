@@ -133,9 +133,13 @@ uv run --no-sync python scripts/run_m13_claim_shadow.py \
 
 To rehearse a strict verifier format that assigns one role to each admitted
 passage, set `GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT=json_schema_passage_roles`.
-Use a disposable route that supports this schema. The verifier checks the full
-label set and converts valid responses to the existing evidence and contradiction
-references. Missing, unknown, or repeated labels fail validation.
+Use a disposable route that supports this schema. Version 2 separates supporting,
+contextual, contradicting, and unused passages, and supplies known issue provenance
+with the excerpt. Supporting verdicts keep supporting citations. A verdict that
+cites only context for support is recorded as insufficient. An issue’s proposed
+version or milestone cannot establish the release scope of a supported claim.
+An applicable direct observation can still supply version evidence. Missing, unknown, or
+repeated labels fail validation. Earlier normalized receipts remain readable.
 
 Use `--reuse-plan-from fixed_packet` to reuse that arm's completed plan for the
 same allocated case and first-pass input. The arm records retained bytes,

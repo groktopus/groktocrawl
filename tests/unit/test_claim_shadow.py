@@ -610,7 +610,7 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
                     output.pop("evidence_span_ids")
                     output.pop("contradiction_span_ids")
                     output.update(
-                        schema_version="claim-challenge-passage-verdict/1",
+                        schema_version="claim-challenge-passage-verdict/2",
                         passage_roles=roles,
                     )
                 resolved = "verifier-actual"

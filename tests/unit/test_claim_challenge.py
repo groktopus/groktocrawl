@@ -455,16 +455,18 @@ async def test_verifier_normalizes_only_known_passages(
 @pytest.mark.parametrize(
     ("verdict", "roles", "expected", "invalid_stage"),
     [
-        ("supported", '{"p1":"evidence","p2":"unused"}', "supported", None),
+        ("supported", '{"p1":"supporting","p2":"unused"}', "supported", None),
+        ("supported", '{"p1":"supporting","p2":"context"}', "supported", None),
+        ("supported", '{"p1":"context","p2":"unused"}', "insufficient", None),
         ("contradicted", '{"p1":"contrary","p2":"unused"}', "contradicted", None),
-        ("supported", '{"p1":"evidence","p2":"contrary"}', "indeterminate", None),
+        ("supported", '{"p1":"supporting","p2":"contrary"}', "indeterminate", None),
         ("supported", '{"p1":"contrary","p2":"unused"}', None, "passages"),
-        ("contradicted", '{"p1":"evidence","p2":"unused"}', None, "passages"),
-        ("supported", '{"p1":"evidence","p3":"unused"}', None, "passages"),
-        ("supported", '{"p1":"evidence"}', None, "passages"),
+        ("contradicted", '{"p1":"supporting","p2":"unused"}', None, "passages"),
+        ("supported", '{"p1":"supporting","p3":"unused"}', None, "passages"),
+        ("supported", '{"p1":"supporting"}', None, "passages"),
         (
             "supported",
-            '{"p1":"evidence","p1":"contrary","p2":"unused"}',
+            '{"p1":"supporting","p1":"contrary","p2":"unused"}',
             None,
             "document",
         ),
@@ -480,7 +482,7 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
     reply = (
         json.dumps(
             {
-                "schema_version": "claim-challenge-passage-verdict/1",
+                "schema_version": "claim-challenge-passage-verdict/2",
                 "verdict": verdict,
                 "confidence": 93,
                 "reason": "Assess the wording on the provided evidence.",
@@ -504,14 +506,14 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
 
     llm.generate_with_provenance.assert_awaited_once()
     outgoing = llm.generate_with_provenance.call_args.kwargs
-    assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles"
+    assert outgoing["strict_schema_name"] == "claim_verifier_passage_roles_v2"
     schema = outgoing["schema"]["properties"]
     assert set(schema["passage_roles"]["properties"]) == {"p1", "p2"}
     assert schema["passage_roles"]["required"] == ["p1", "p2"]
     assert schema["passage_roles"]["additionalProperties"] is False
     assert "evidence_span_ids" not in schema
     assert "contradiction_span_ids" not in schema
-    assert result.prompt_version == "claim-challenge-verifier/6"
+    assert result.prompt_version == "claim-challenge-verifier/7"
     assert result.response_format == route.response_format
     assert result.input_digest == packet.input_digest()
     assert result.invalid_output_stage == invalid_stage
@@ -532,6 +534,7 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
             result.assessment.contradiction_span_ids
             == {
                 "supported": (),
+                "insufficient": (),
                 "contradicted": (first_id,),
                 "indeterminate": (second_id,),
             }[expected]
@@ -803,6 +806,13 @@ def test_report_rendering_preserves_resolvable_passage_and_escapes_model_markup(
             "unresolved",
         ),
         (
+            "In Python 3.12 the filter is available.",
+            "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\n"
+            "Proposal for Python 3.12: add the filter.",
+            "supported",
+            "unresolved",
+        ),
+        (
             "The filter was unavailable when the issue was filed.",
             "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\nThe filter is unavailable.",
             "supported",
@@ -874,6 +884,60 @@ def test_versioned_claim_requires_version_in_cited_mixed_evidence(
         }
     )
     assert assess_claim(changed, attempt).disposition == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("roles", "expected"),
+    [
+        ({"p1": "supporting", "p2": "context"}, "unresolved"),
+        ({"p1": "context", "p2": "supporting"}, "supported"),
+    ],
+)
+async def test_context_cannot_supply_the_version_for_an_issue_claim(
+    packet, roles, expected
+):
+    issue_text = "The old release lacks grouped error filtering."
+    issue = _capture("issue-snapshot", issue_text, issue_text).model_copy(
+        update={"source_kind": "github_issue"}
+    )
+    release_text = "Version 4.2 has grouped error filtering."
+    release = _capture("release-snapshot", release_text, release_text)
+    packet = packet.model_copy(
+        update={
+            "proposal": packet.proposal.model_copy(update={"claim": release_text}),
+            "evidence": (issue, release),
+        }
+    )
+    llm = _verifier()
+    llm.generate_with_provenance.return_value = LLMCompletion(
+        json.dumps(
+            {
+                "schema_version": "claim-challenge-passage-verdict/2",
+                "verdict": "supported",
+                "passage_roles": roles,
+                "confidence": 100,
+                "reason": "Review the version and the feature together.",
+            }
+        ),
+        resolved_model="actual-verifier",
+    )
+    route = VerifierRoute(
+        name="independent-route",
+        expected_model="actual-verifier",
+        response_format="json_schema_passage_roles",
+    )
+
+    attempt = await verify_challenge(
+        llm, packet, route=route, generator_models=frozenset({"generator-model"})
+    )
+
+    evidence = json.loads(llm.generate_with_provenance.call_args.kwargs["user_prompt"])[
+        "evidence"
+    ]
+    assert evidence[0]["source_kind"] == "github_issue"
+    assert "source_kind" not in evidence[1]
+    assert assess_claim(packet, attempt).disposition == expected
 
 
 def test_issue_guard_uses_source_identity_when_excerpt_omits_adapter_header(packet):

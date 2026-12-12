@@ -87,6 +87,15 @@ _GITHUB_ISSUE_HEADER = re.compile(
 )
 
 
+_ISSUE_PLAN = re.compile(
+    r"(?:^|(?<=[.!?])\s+)[ \t]*(?:[#>*-]+[ \t]*)?"
+    r"(?:proposal(?:[ \t]+for\b|[ \t]*:)|proposed (?:change|feature)\b|"
+    r"feature request\b|planned for\b|target (?:release|milestone)\b|"
+    r"milestone[ \t]*:)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def _missing_issue_version(
     packet: ChallengePacket, cited: tuple[str, ...], contrary: tuple[str, ...]
 ) -> bool:
@@ -95,19 +104,24 @@ def _missing_issue_version(
         return False
     supporting = set(cited) - set(contrary)
     passages = [
-        (source.source_kind, p.quote)
+        (
+            source.source_kind == "github_issue"
+            or bool(_GITHUB_ISSUE_HEADER.search(p.quote)),
+            p.quote,
+        )
         for source in packet.evidence
         for p in source.passages
         if p.passage_id in supporting
     ]
-    if not passages or not any(
-        kind == "github_issue" or _GITHUB_ISSUE_HEADER.search(text)
-        for kind, text in passages
-    ):
+    if not any(issue for issue, _ in passages):
         return False
-    return not versions <= set(
-        _VERSION.findall("\n".join(text for _, text in passages))
-    )
+    scoped_versions = {
+        version
+        for issue, text in passages
+        if not (issue and _ISSUE_PLAN.search(text))
+        for version in _VERSION.findall(text)
+    }
+    return not versions <= scoped_versions
 
 
 def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimFinding:
@@ -149,7 +163,7 @@ def _finding(packet: ChallengePacket, attempt: VerifierAttempt | None) -> ClaimF
     ):
         return finding(
             "unresolved",
-            "The cited passages do not identify the version in the claim.",
+            "The cited passages do not establish the version required by the claim.",
             verdict.evidence_span_ids,
         )
     if state == "supported" or state == "contradicted":
