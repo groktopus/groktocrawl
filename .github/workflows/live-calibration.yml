@@ -926,6 +926,9 @@ jobs:
           test_bounded_split_seals_free_route_first_and_48_attempts()
           test_followup_limit_preserves_prior_attempts_and_refuses_replay()
           print("Follow-up fixture admitted exactly eight synthetic reservations")
+          from test_followup_split_search_policy import test_followup_split_binds_44_alternate_pairs_and_eight_brave_attempts
+          test_followup_split_binds_44_alternate_pairs_and_eight_brave_attempts()
+          print("Follow-up envelope admits 44 alternate serving pairs and two paid pairs before spending")
           PYCODE
       - name: Verify actual isolated worker volumes
         shell: bash
