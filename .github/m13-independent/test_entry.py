@@ -94,7 +94,7 @@ def exercise(*, missing=False, invalid=False, ungradable=False, bing_failure=Fal
         calls.append(("execute", {}))
 
     with TemporaryDirectory() as temp:
-        environment = {"M13_ADMITTED_PHASE": "independent46", "M13_SEARCH_CONFIG": "/fixture", "M13_MODEL_ALIAS": "incumbent", "M13_VERIFIER_ALIAS": "verifier"}
+        environment = {"M13_ADMITTED_PHASE": "successor46", "M13_SEARCH_CONFIG": "/fixture", "M13_MODEL_ALIAS": "incumbent", "M13_VERIFIER_ALIAS": "verifier"}
         candidate_policy = deepcopy(policy)
         if invalid:
             candidate_policy["verifier_confidence_scale_sha256"] = "0" * 64

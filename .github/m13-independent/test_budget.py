@@ -316,7 +316,17 @@ with TemporaryDirectory(dir=sys.argv[1]) as temp:
     try: ledger.admit_independent46(independent, fresh_launch, 148)
     except ValueError: pass
     else: raise AssertionError("Independent admission accepted twice")
-    fresh_launch = independent
+    successor = "c3" * 32
+    for prior, amount in (("0" * 64, 148), (independent, 149)):
+        try: ledger.admit_successor46(successor, prior, amount)
+        except ValueError: continue
+        raise AssertionError("Invalid successor admission accepted")
+    ledger.admit_successor46(successor, independent, 148)
+    assert not ledger.reserve("stale-independent", decision_retry=independent)
+    try: ledger.admit_successor46(successor, independent, 148)
+    except ValueError: pass
+    else: raise AssertionError("Successor admitted twice")
+    fresh_launch = successor
     with ThreadPoolExecutor(max_workers=8) as pool:
         admitted = list(
             pool.map(

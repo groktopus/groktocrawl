@@ -309,6 +309,8 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "successor46":
+        budget.admit_successor46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "independent46":
         budget.admit_independent46(config["digest"], config["decision_retry"]["previous"], config["projected"])
     elif config["phase"] == "fresh46":
@@ -414,8 +416,8 @@ def execute_batch(root, launch, launch_sha, policy):
     manifest = json.loads(manifest_bytes)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     route46_resume = workflow_phase == "route46-resume"
-    independent46 = workflow_phase == "independent46"
-    route46 = workflow_phase in {"fresh46", "independent46"}
+    independent46 = workflow_phase in {"independent46", "successor46"}
+    route46 = workflow_phase in {"fresh46", "independent46", "successor46"}
     if manifest["purpose"] == "decision":
         if (
             len(entries) != (46 if route46 else 45)
@@ -496,6 +498,7 @@ def execute_batch(root, launch, launch_sha, policy):
         "route46-resume",
         "fresh46",
         "independent46",
+        "successor46",
     }
     policy["paired_route"] = route46
     if policy.get("frozen_components", False) is not independent46:
@@ -737,7 +740,7 @@ def main():
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
         capsule = os.environ.pop("M13_TRIAL_CAPSULE")
-        if os.environ.get("M13_ADMITTED_PHASE") == "independent46":
+        if os.environ.get("M13_ADMITTED_PHASE") in {"independent46", "successor46"}:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
             unpack_capsule(capsule.encode(), launch, args.launch_sha256)
@@ -754,6 +757,7 @@ def main():
             "route46-resume": "decision",
             "fresh46": "decision",
             "independent46": "decision",
+            "successor46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

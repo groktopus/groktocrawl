@@ -243,7 +243,7 @@ class BraveBudget:
             recovery = self.recovery(connection)
             retry = self.retry_admission(connection)
             extension = self.extension_admission(connection)
-            authorized_split = self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
+            authorized_split = self.successor46_admission(connection) or self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                 connection
             ) or self.split_confidence_admission(connection)
         phases = {
@@ -976,6 +976,27 @@ class BraveBudget:
             connection.execute("DROP TRIGGER require_split_launch")
             connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM independent46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM independent46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the independent decision allowance'); END")
 
+    @staticmethod
+    def successor46_admission(connection):
+        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='successor46_decision'").fetchone() is None:
+            return None
+        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM successor46_decision WHERE singleton=1").fetchone()
+
+    def admit_successor46(self, launch, previous, projected):
+        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x) for x in (launch, previous))
+            or launch == previous or type(projected) is not int or projected != 148):
+            raise ValueError("Invalid successor decision allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (self.independent46_admission(connection) != (previous,345,148)
+                or self.successor46_admission(connection) is not None
+                or connection.execute("SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",(previous,)).fetchone() != (345,345,0)):
+                raise ValueError("The stopped independent decision ledger does not match")
+            connection.execute("CREATE TABLE successor46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))")
+            connection.execute("INSERT INTO successor46_decision VALUES (1,?,345,148)",(launch,))
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM successor46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM successor46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the successor decision allowance'); END")
+
     def admit_route46_resume(self, launch, archive, projected):
         expected = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
         if (not isinstance(launch, str) or not re.fullmatch(r"[a-f0-9]{64}", launch)
@@ -1015,7 +1036,7 @@ class BraveBudget:
                     "SELECT count(*) FROM dispatches"
                 ).fetchone()[0]
                 continuation = self.continuation_admission(connection)
-                authorized_split = self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
+                authorized_split = self.successor46_admission(connection) or self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
                     connection
                 ) or self.split_confidence_admission(connection)
                 if authorized_split is None and attempted - prior_attempts >= allowance:
