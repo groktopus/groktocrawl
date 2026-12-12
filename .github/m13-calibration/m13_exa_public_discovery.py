@@ -48,7 +48,29 @@ PUBLIC_LOOKUPS = (
         ("git-scm.com", "/docs/git-clone"),
     ),
 )
-_PUBLIC_QUERIES = frozenset(lookup[2] for lookup in PUBLIC_LOOKUPS)
+CADENCE_QUERIES = (
+    "USGS historical earthquake magnitude catalog documentation",
+    "National Weather Service cloud types educational guide",
+    "ESA Gaia mission star catalogue public overview",
+    "Library of Congress National Jukebox collection overview",
+    "NOAA tide predictions reference datum explanation",
+    "CERN Large Hadron Collider public overview dimensions",
+    "Wikimedia Commons public astronomical image licensing help",
+    "British Library public maps collection overview",
+    "National Park Service Olympic National Park visitor center directory",
+    "US National Archives founding documents education collection",
+    "NASA Voyager mission gold record public overview",
+    "NOAA coral bleaching public science explanation",
+    "United States Antarctic Program station overview",
+    "USDA public plant hardiness map zone description",
+)
+PUBLIC_SUITES = {
+    "ranking": PUBLIC_LOOKUPS,
+    "cadence": tuple(
+        (f"public-{index:02d}", "cadence", query, None)
+        for index, query in enumerate(CADENCE_QUERIES, start=1)
+    ),
+}
 
 
 class ResponseLimitError(ValueError):
@@ -212,8 +234,11 @@ class ExaDiscovery:
                 )
 
 
-def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> FastAPI:
-    if type(max_calls) is not int or not 1 <= max_calls <= len(_PUBLIC_QUERIES):
+def create_app(
+    upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int, suite: str = "ranking"
+) -> FastAPI:
+    allowed = frozenset(lookup[2] for lookup in PUBLIC_SUITES[suite])
+    if type(max_calls) is not int or not 1 <= max_calls <= len(allowed):
         raise ValueError("Exa rehearsal allowance exceeds its public query set")
     route = ExaDiscovery(upstream)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -225,7 +250,7 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> 
         if (
             len(request.scope["query_string"]) > 4096
             or len(queries) != 1
-            or queries[0] not in _PUBLIC_QUERIES
+            or queries[0] not in allowed
             or request.query_params.get("format") != "json"
             or request.query_params.get("engines") not in (None, "exa")
         ):
@@ -278,11 +303,11 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> 
     return app
 
 
-async def serve(ledger: Path, max_calls: int) -> None:
+async def serve(ledger: Path, max_calls: int, suite: str) -> None:
     async with httpx.AsyncClient(
         timeout=10, trust_env=False, follow_redirects=False
     ) as upstream:
-        app = create_app(upstream, ledger, max_calls=max_calls)
+        app = create_app(upstream, ledger, max_calls=max_calls, suite=suite)
         server = uvicorn.Server(
             uvicorn.Config(
                 app, host="0.0.0.0", port=8080, access_log=False, log_level="warning"
@@ -297,13 +322,14 @@ async def serve(ledger: Path, max_calls: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", type=Path, required=True)
-    parser.add_argument(
-        "--max-calls", type=int, choices=range(1, len(_PUBLIC_QUERIES) + 1), required=True
-    )
+    parser.add_argument("--suite", choices=PUBLIC_SUITES, default="ranking")
+    parser.add_argument("--max-calls", type=int, required=True)
     args = parser.parse_args()
     if not args.ledger.is_dir() or any(args.ledger.iterdir()):
         raise ValueError("Exa rehearsal requires an empty ledger")
-    asyncio.run(serve(args.ledger, args.max_calls))
+    if not 1 <= args.max_calls <= len(PUBLIC_SUITES[args.suite]):
+        parser.error("Call allowance exceeds the selected public suite")
+    asyncio.run(serve(args.ledger, args.max_calls, args.suite))
 
 
 if __name__ == "__main__":

@@ -18,12 +18,14 @@ from urllib.parse import urlsplit
 import httpx
 
 from agent.searxng_client import SearXNGClient
-from scripts.m13_exa_public_discovery import PUBLIC_LOOKUPS
+from scripts.m13_exa_public_discovery import PUBLIC_SUITES
 
 
 async def main():
     address = sys.argv[1]
-    assert len(PUBLIC_LOOKUPS) == int(sys.argv[2])
+    suite = sys.argv[3]
+    lookups = PUBLIC_SUITES[suite]
+    assert len(lookups) == int(sys.argv[2])
     client = SearXNGClient(address)
     outcomes = []
     try:
@@ -32,7 +34,9 @@ async def main():
                 "/search", params={"q": "unallocated rehearsal input", "format": "json"}
             )
             assert denied.status_code == 400
-        for case, arm, query, reference in PUBLIC_LOOKUPS:
+        for index, (case, arm, query, reference) in enumerate(lookups):
+            if suite == "cadence" and index:
+                await asyncio.sleep(30 if index == 7 else 2)
             records, health = await client.search(query)
             exact_rank = None
             for rank, row in enumerate(records, start=1):
@@ -49,11 +53,14 @@ async def main():
                 "exact_page_rank": exact_rank,
                 "within_fetch_ceiling": exact_rank is not None and exact_rank <= 3,
             })
-        async with httpx.AsyncClient(base_url=address, trust_env=False) as transport:
-            exhausted = await transport.get(
-                "/search", params={"q": PUBLIC_LOOKUPS[0][2], "format": "json"}
-            )
-            assert exhausted.status_code == 429
+            if not outcomes[-1]["engine_responded"]:
+                break
+        if len(outcomes) == len(lookups):
+            async with httpx.AsyncClient(base_url=address, trust_env=False) as transport:
+                exhausted = await transport.get(
+                    "/search", params={"q": lookups[0][2], "format": "json"}
+                )
+                assert exhausted.status_code == 429
     finally:
         await client.close()
     print(json.dumps(outcomes, sort_keys=True))
@@ -68,7 +75,8 @@ def main() -> None:
         raise ValueError("Unexpected public Exa rehearsal runner")
     if {"M13_BRAVE_KEY", "M13_MODEL_KEY", "M13_TRIAL_CAPSULE"} & set(os.environ):
         raise ValueError("Public Exa rehearsal received live benchmark inputs")
-    max_calls = 4
+    suite = os.environ.get("M13_EXA_PUBLIC_SUITE", "ranking")
+    max_calls = {"ranking": 4, "cadence": 14}[suite]
     runner_image = os.environ["M13_METER_IMAGE"]
     owner = f"m13-exa-public-{os.environ['GITHUB_RUN_ID']}"
     with (
@@ -82,7 +90,7 @@ def main() -> None:
             runner_image,
             "scripts.m13_exa_public_discovery",
             {},
-            ("--ledger", "/proof", "--max-calls", str(max_calls)),
+            ("--ledger", "/proof", "--max-calls", str(max_calls), "--suite", suite),
             volume,
         )
         verify_discovery_isolation(window, leaf)
@@ -102,13 +110,15 @@ def main() -> None:
                 PROBE,
                 f"http://{broker}:8080",
                 str(max_calls),
+                suite,
+                timeout=180,
             )
         )
         docker("stop", "--time", "15", broker)
         process.wait(timeout=20)
         entries = docker("exec", keeper, "ls", "-A", "/proof").decode().splitlines()
         intents = [name for name in entries if name.endswith(".intent.json")]
-        assert len(entries) == 2 * max_calls and len(intents) == max_calls
+        assert len(entries) == 2 * len(intents) and 0 < len(intents) <= len(rows)
         for name in intents:
             data = json.loads(docker("exec", keeper, "cat", f"/proof/{name}"))
             assert data == {"endpoint": "exa-mcp-lite"}
@@ -124,6 +134,7 @@ def main() -> None:
     result = {
         "image_source_revision": os.environ["M13_CANDIDATE_REVISION"],
         "engine": "exa-mcp-lite",
+        "suite": suite,
         "public_cases": rows,
         "component_receipts": receipts,
         "search_attempt_ceiling": max_calls,
@@ -133,7 +144,7 @@ def main() -> None:
     }
     target = Path(os.environ["RUNNER_TEMP"]) / f"{owner}.json"
     target.write_text(json.dumps(result, sort_keys=True) + "\n")
-    if not all(row["engine_responded"] for row in rows):
+    if len(rows) != max_calls or not all(row["engine_responded"] for row in rows):
         raise RuntimeError("One or more public Exa searches failed")
 
 

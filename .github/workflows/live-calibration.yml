@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, exa_public_topology, bounded_split_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, exa_public_topology, exa_public_cadence, bounded_split_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -1327,7 +1327,8 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' && github.run_attempt == 1 &&
-      (inputs.mode == 'bounded_split_topology' || inputs.mode == 'exa_public_topology')
+      (inputs.mode == 'bounded_split_topology' || inputs.mode == 'exa_public_topology' ||
+      inputs.mode == 'exa_public_cadence')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -1377,12 +1378,13 @@ jobs:
           python3 qualification/.github/m13-independent/test-route-arm-live.py
           python3 qualification/.github/m13-independent/rehearse_split_topology.py
       - name: Verify public Exa route in the benchmark network
-        if: inputs.mode == 'exa_public_topology'
+        if: inputs.mode == 'exa_public_topology' || inputs.mode == 'exa_public_cadence'
         env:
+          M13_EXA_PUBLIC_SUITE: ${{ inputs.mode == 'exa_public_cadence' && 'cadence' || 'ranking' }}
           PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
         run: python3 qualification/.github/m13-independent/rehearse_exa_public_topology.py
       - name: Retain public Exa route evidence
-        if: always() && inputs.mode == 'exa_public_topology'
+        if: always() && (inputs.mode == 'exa_public_topology' || inputs.mode == 'exa_public_cadence')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: m13-exa-public-topology
