@@ -15,8 +15,8 @@ from ..llm import LLMClient, LLMCompletion, ProviderOutputError
 from .claim_challenge import ChallengePacket
 
 _SCHEMA: Final = "claim-challenge-verdict/1"
-_PASSAGE_ROLE_SCHEMA = "claim-challenge-passage-verdict/1"
-_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/6"
+_PASSAGE_ROLE_SCHEMA = "claim-challenge-passage-verdict/2"
+_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/7"
 _PROMPT_VERSION: Final = "claim-challenge-verifier/4"
 _STRICT_PROMPT_VERSION: Final = "claim-challenge-verifier/5"
 _ASSESSMENT_PROMPT = (
@@ -51,17 +51,21 @@ _STRICT_SYSTEM_PROMPT: Final = (
 
 _PASSAGE_ROLE_PROMPT: Final = (
     _ASSESSMENT_PROMPT
-    + "Give each provided span_id one passage role. Use evidence for supporting "
-    "or contextual passages, contrary for direct counterevidence, and unused "
-    "for passages you do not cite. A supported verdict requires evidence and "
-    "no direct counterevidence. A contradicted verdict requires a contrary "
-    "passage. Use insufficient if the passages cannot justify either verdict. "
+    + "Give each provided span_id one passage role. Use supporting only for text "
+    "that establishes part of the claim in the required scope. Use context for "
+    "background, nearby versions, proposals, or statements about different "
+    "conditions. An issue's closed status or a mention of a version does not "
+    "establish resolution or release inclusion. Use contrary for direct "
+    "counterevidence and unused for other passages. Supported requires positive "
+    "support for every material qualifier and no direct counterevidence. "
+    "Contradicted requires a contrary passage. Use insufficient when the "
+    "passages do not justify either verdict. "
     "Give an advisory assessment and confidence as an integer from 0 to 100. "
     "Use higher values only when the evidence clearly establishes your assessment."
 )
 
 Verdict = Literal["supported", "contradicted", "insufficient", "indeterminate"]
-PassageRole = Literal["evidence", "contrary", "unused"]
+PassageRole = Literal["supporting", "context", "contrary", "unused"]
 
 
 class BlindedVerdict(StrictRecord):
@@ -96,7 +100,7 @@ class BlindedVerdict(StrictRecord):
 
 
 class _PassageRoleVerdict(StrictRecord):
-    schema_version: Literal["claim-challenge-passage-verdict/1"]
+    schema_version: Literal["claim-challenge-passage-verdict/2"]
     verdict: Verdict
     passage_roles: dict[Identity, PassageRole]
     confidence: int = Field(ge=0, le=100)
@@ -140,6 +144,7 @@ class VerifierAttempt(StrictRecord):
         "claim-challenge-verifier/4",
         "claim-challenge-verifier/5",
         "claim-challenge-verifier/6",
+        "claim-challenge-verifier/7",
     ] = "claim-challenge-verifier/1"
     route: Identity
     response_format: VerifierResponseFormat = "json_object"
@@ -161,16 +166,23 @@ class VerifierAttempt(StrictRecord):
         return self
 
 
-def assessment_payload(packet: ChallengePacket) -> tuple[str, dict[str, str]]:
+def assessment_payload(
+    packet: ChallengePacket, *, include_source_kind: bool = False
+) -> tuple[str, dict[str, str]]:
     """Serialize the blinded packet and return its local-to-stable passage mapping."""
     evidence: list[dict[str, str | None]] = []
     passage_ids: dict[str, str] = {}
     for source in packet.evidence:
         for passage in source.passages:
             label = f"p{len(evidence) + 1}"
-            evidence.append(
-                {"span_id": label, "origin_id": source.origin_id, "text": passage.quote}
-            )
+            entry = {
+                "span_id": label,
+                "origin_id": source.origin_id,
+                "text": passage.quote,
+            }
+            if include_source_kind and source.source_kind:
+                entry["source_kind"] = source.source_kind
+            evidence.append(entry)
             passage_ids[label] = passage.passage_id
     payload = json.dumps(
         {
@@ -232,7 +244,10 @@ def _passage_roles_schema(labels: list[str]) -> dict:
     properties["passage_roles"] = {
         "type": "object",
         "properties": {
-            label: {"type": "string", "enum": ["evidence", "contrary", "unused"]}
+            label: {
+                "type": "string",
+                "enum": ["supporting", "context", "contrary", "unused"],
+            }
             for label in labels
         },
         "required": labels,
@@ -295,7 +310,7 @@ async def verify_challenge(
     ) or route.expected_model in generator_models:
         return receipt("not_independent")
 
-    payload, passage_ids = assessment_payload(packet)
+    payload, passage_ids = assessment_payload(packet, include_source_kind=passage_roles)
     if not passage_ids:
         return receipt("empty_packet")
 
@@ -306,7 +321,7 @@ async def verify_challenge(
     if passage_roles:
         schema = _passage_roles_schema(labels)
         system_prompt = _PASSAGE_ROLE_PROMPT
-        strict_schema_name = "claim_verifier_passage_roles"
+        strict_schema_name = "claim_verifier_passage_roles_v2"
     elif strict:
         schema = _strict_verifier_schema(labels)
         system_prompt = _STRICT_SYSTEM_PROMPT
@@ -347,17 +362,28 @@ async def verify_challenge(
                 return receipt(
                     "invalid_output", completion, invalid_output_stage="passages"
                 )
+            supporting = tuple(
+                label for label in labels if roles[label] == "supporting"
+            )
+            context = tuple(label for label in labels if roles[label] == "context")
+            outcome = reply.verdict
+            reason = reply.reason
+            if outcome == "supported" and not supporting and context:
+                outcome = "insufficient"
+                reason = (
+                    "The assessment cited context without direct support for the claim."
+                )
             verdict = BlindedVerdict(
                 schema_version=_SCHEMA,
-                verdict=reply.verdict,
-                evidence_span_ids=tuple(
-                    label for label in labels if roles[label] == "evidence"
-                ),
+                verdict=outcome,
+                evidence_span_ids=supporting
+                if outcome == "supported"
+                else (*supporting, *context),
                 contradiction_span_ids=tuple(
                     label for label in labels if roles[label] == "contrary"
                 ),
                 confidence=reply.confidence,
-                reason=reply.reason,
+                reason=reason,
             )
         else:
             verdict = BlindedVerdict.model_validate_json(document.data)

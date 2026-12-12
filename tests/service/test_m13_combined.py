@@ -91,6 +91,10 @@ async def _exercise_combined_job(
             PROPOSAL, "claim", "Version 3.12 does not support grouped errors."
         )
         issue_excerpt = "Grouped errors are not supported in this historical report."
+        if issue_version_guard == "proposal":
+            issue_excerpt = (
+                "Proposal for version 3.12: keep grouped errors unavailable."
+            )
         if issue_version_guard == "header":
             issue_excerpt = (
                 "---\nsource: github-social-adapter\nresource: issue\nstate: closed\n---\n"
@@ -454,7 +458,7 @@ async def _exercise_combined_job(
             if issue_version_guard:
                 assert "**Supported**" not in report
                 assert "**Unresolved**" in report
-                assert "do not identify the version" in report
+                assert "do not establish the version" in report
                 assert bundle.result.assessments[0].finding.disposition == "unresolved"
             else:
                 assert "**Supported**" in report
@@ -580,8 +584,10 @@ async def test_missing_gap_plan_without_budget_exhaustion_stays_unavailable(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("issue_version_guard", ["header", "url_only", "mixed_context"])
-async def test_public_job_does_not_promote_an_unversioned_issue_excerpt(
+@pytest.mark.parametrize(
+    "issue_version_guard", ["header", "url_only", "mixed_context", "proposal"]
+)
+async def test_public_job_requires_issue_evidence_to_establish_the_release_scope(
     valkey_url, monkeypatch, tmp_path, allocation, first_pass, issue_version_guard
 ):
     await _exercise_combined_job(
