@@ -10,6 +10,8 @@ PROBE = """
 import asyncio
 import json
 import sys
+from contextlib import nullcontext
+from unittest.mock import patch
 
 from agent.experimental.answer_units import SourcePassage
 from agent.experimental.knowledge import text_digest
@@ -18,8 +20,36 @@ from agent.llm import LLMClient
 from agent.research.claim_challenge import (
     CapturedEvidence, ChallengeBudget, ChallengePacket, ClaimProposal, EvidenceObligation,
 )
+from agent.research import claim_verifier
 from agent.research.claim_report import assess_claim
 from agent.research.claim_verifier import VerifierRoute, verify_challenge
+
+
+original_schema = claim_verifier._passage_roles_schema
+
+
+def evidence_first_schema(labels):
+    schema = original_schema(labels)
+    order = ("schema_version", "passage_roles", "reason", "verdict", "confidence")
+    schema["properties"] = {name: schema["properties"][name] for name in order}
+    schema["required"] = list(order)
+    return schema
+
+
+class ObservedOrderClient(LLMClient):
+    output_evidence_first = None
+
+    async def generate_with_provenance(self, **kwargs):
+        self.output_evidence_first = None
+        result = await super().generate_with_provenance(**kwargs)
+        try:
+            reply = json.loads(result.content)
+        except ValueError:
+            return result
+        if isinstance(reply, dict) and {"passage_roles", "verdict"} <= reply.keys():
+            keys = list(reply)
+            self.output_evidence_first = keys.index("passage_roles") < keys.index("verdict")
+        return result
 
 
 def capture(snapshot, text, *, origin="fictional-quill", source_kind=None):
@@ -122,17 +152,44 @@ async def run():
                 (historical, release), "supported", release,
             ),
         )
+    compare_schema_order = "__M13_PUBLIC_CASE__" == "verifier_evidence_order"
+    if compare_schema_order:
+        adjacent = capture(
+            "nereid-token-overview",
+            "Nereid 6.2 permits renewal of organization tokens after a credential "
+            "rotation. The organization token retains its scheduled jobs during "
+            "the 30-day renewal window.",
+            origin="synthetic-nereid",
+        )
+        decisive = capture(
+            "nereid-token-renewal-matrix",
+            "Nereid 6.2 credential reference. Interactive organization tokens "
+            "are renewable after rotation for up to 30 days. Service partner "
+            "tokens, including those created in an organization, expire at "
+            "credential rotation and cannot be renewed. Existing jobs must "
+            "be attached to a replacement service partner token.",
+            origin="synthetic-nereid",
+        )
+        claim = (
+            "Nereid 6.2 allows renewing a service partner token issued inside "
+            "an organization during the 30 days after credential rotation."
+        )
+        cases = (
+            ("verdict_first", claim, (adjacent, decisive), "contradicted", decisive),
+            ("evidence_first", claim, (adjacent, decisive), "contradicted", decisive),
+        )
     budget = ChallengeBudget(
         search_queries=0, fetch_attempts=0, scrape_credits=0,
         model_attempts=1, elapsed_ms=40000,
     )
 
-    client = LLMClient(settings["base"], settings["token"], settings["model"])
+    client = ObservedOrderClient(settings["base"], settings["token"], settings["model"])
     rows = []
     try:
         for label, claim, sources, expected, decisive in cases:
             packet = ChallengePacket(
-                scope_id="fixture", research_id="fixture-run", claim_id=label,
+                scope_id="fixture", research_id="fixture-run",
+                claim_id="neutral-scope-test" if compare_schema_order else label,
                 claim_revision=1, policy_version="fixture-policy",
                 proposal=ClaimProposal(
                     claim=claim,
@@ -153,10 +210,16 @@ async def run():
                 name="approved-verifier", expected_model=settings["expected_model"],
                 response_format="json_schema_passage_roles",
             )
-            attempt = await verify_challenge(
-                client, packet, route=route, generator_models=frozenset(),
-                non_model_generator=True,
+            context = (
+                patch.object(claim_verifier, "_passage_roles_schema", evidence_first_schema)
+                if compare_schema_order and label == "evidence_first"
+                else nullcontext()
             )
+            with context:
+                attempt = await verify_challenge(
+                    client, packet, route=route, generator_models=frozenset(),
+                    non_model_generator=True,
+                )
             finding = assess_claim(packet, attempt)
             cites_decisive = None if decisive is None else any(
                 item.passage_id == decisive.passages[0].passage_id
@@ -176,6 +239,9 @@ async def run():
                 "output_tokens": attempt.output_tokens,
                 "elapsed_ms": attempt.elapsed_ms,
             })
+            if compare_schema_order:
+                rows[-1]["packet_digest"] = packet.input_digest()
+                rows[-1]["response_passage_roles_before_verdict"] = client.output_evidence_first
     finally:
         await client.close()
     print(json.dumps({"rows": rows}, sort_keys=True))
@@ -197,6 +263,7 @@ if __name__ == "__main__":
         "verifier_format_compatibility",
         "verifier_retired_issue",
         "verifier_scope_routes",
+        "verifier_evidence_order",
     }:
         raise ValueError("Unknown public verifier case")
     run_model_probe(
@@ -206,8 +273,12 @@ if __name__ == "__main__":
         public_verifier_alternate=route == "alternate"
         and mode == "verifier_scope_routes",
     )
-    # The route comparison retains negative verdicts for both arms.
-    if mode != "verifier_scope_routes" and not all(
+    if mode == "verifier_evidence_order":
+        configured, candidate = json.loads(artifact.read_text())["rows"]
+        if configured["packet_digest"] != candidate["packet_digest"]:
+            raise RuntimeError("Schema order comparison used different packets")
+    # Paired development comparisons retain negative verdicts for both arms.
+    if mode not in {"verifier_scope_routes", "verifier_evidence_order"} and not all(
         row["passed"] for row in json.loads(artifact.read_text())["rows"]
     ):
         raise RuntimeError("The configured verifier failed an applicability case")
