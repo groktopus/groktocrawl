@@ -16,6 +16,9 @@ EXPECTED_FOLLOWUP = 1
 EXPECTED_COMBINED_ARM = 2
 SEPARATE_PREPARATION_PRIOR = 399
 SEPARATE_PREPARATION_ALTERNATE_PAIRS = 23
+BOUNDED_SPLIT_PRIOR = 438
+BOUNDED_SPLIT_ALTERNATE_PAIRS = 34
+BOUNDED_SPLIT_CAMPAIGN_CEILING = 491
 
 
 def expected_search_limits(allocation):
@@ -56,7 +59,14 @@ def validate_search_plan(
     paired_route=False,
     frozen_components=False,
     separate_components=False,
+    bounded_split=False,
 ):
+    if type(bounded_split) is not bool or (
+        bounded_split and not (split_discovery and paired_route and separate_components)
+    ):
+        raise ValueError(
+            "The bounded split requires independent components and paired routes"
+        )
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
     if hashlib.sha256(raw).hexdigest() != launch_sha256:
@@ -86,15 +96,35 @@ def validate_search_plan(
         SEPARATE_PREPARATION_PRIOR,
     ):
         ceiling = POST800_DECISION_LIMIT
+    if bounded_split:
+        ceiling = BOUNDED_SPLIT_CAMPAIGN_CEILING
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or require_reuse == separate_components
         or reserved_prior_attempts
-        not in (157, 166, 178, 200, 226, 244, 260, 315, 345, SEPARATE_PREPARATION_PRIOR)
+        not in (
+            157,
+            166,
+            178,
+            200,
+            226,
+            244,
+            260,
+            315,
+            345,
+            SEPARATE_PREPARATION_PRIOR,
+            BOUNDED_SPLIT_PRIOR,
+        )
     ):
         raise ValueError("Split discovery requires its settled decision budget")
-    settled_pair_count = SEPARATE_PREPARATION_PRIOR if separate_components else 345
+    settled_pair_count = (
+        BOUNDED_SPLIT_PRIOR
+        if bounded_split
+        else SEPARATE_PREPARATION_PRIOR
+        if separate_components
+        else 345
+    )
     if paired_route and (
         not split_discovery or reserved_prior_attempts != settled_pair_count
     ):
@@ -109,9 +139,11 @@ def validate_search_plan(
         raise ValueError(
             "Separate component preparation requires its frozen split-route plan"
         )
-    if reserved_prior_attempts in (345, SEPARATE_PREPARATION_PRIOR) and (
-        not paired_route or reserved_prior_attempts != settled_pair_count
-    ):
+    if reserved_prior_attempts in (
+        345,
+        SEPARATE_PREPARATION_PRIOR,
+        BOUNDED_SPLIT_PRIOR,
+    ) and (not paired_route or reserved_prior_attempts != settled_pair_count):
         raise ValueError("The settled ledger requires the paired-route decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
@@ -125,7 +157,13 @@ def validate_search_plan(
     projected = 0
     known_paths = set()
     alternate_paths = set()
-    alternate_pairs = SEPARATE_PREPARATION_ALTERNATE_PAIRS if separate_components else 9
+    alternate_pairs = (
+        BOUNDED_SPLIT_ALTERNATE_PAIRS
+        if bounded_split
+        else SEPARATE_PREPARATION_ALTERNATE_PAIRS
+        if separate_components
+        else 9
+    )
     if paired_route:
         overlay = manifest.get("qualification_route_overlay")
         if (
@@ -155,6 +193,12 @@ def validate_search_plan(
             raise ValueError(
                 f"Paired-route decision requires exactly {alternate_pairs} distinct alternate pairs"
             )
+    if (
+        bounded_split
+        and {trial["allocation_path"] for trial in trials[:alternate_pairs]}
+        != alternate_paths
+    ):
+        raise ValueError("The complete Bing RSS block must precede all paid pairs")
     for trial in trials:
         relative = trial["allocation_path"]
         candidate = (root / relative).resolve(strict=True)
@@ -191,6 +235,7 @@ def validate_search_plan(
             315,
             345,
             SEPARATE_PREPARATION_PRIOR,
+            BOUNDED_SPLIT_PRIOR,
         ):
             if frozen_components:
                 component = trial.get("component_proposal_path")

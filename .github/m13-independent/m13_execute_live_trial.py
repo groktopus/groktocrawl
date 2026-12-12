@@ -9,7 +9,11 @@ import re
 import shutil
 from pathlib import Path
 
-from m13_capped_search_policy import SEPARATE_PREPARATION_PRIOR, validate_search_plan
+from m13_capped_search_policy import (
+    BOUNDED_SPLIT_PRIOR,
+    SEPARATE_PREPARATION_PRIOR,
+    validate_search_plan,
+)
 from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_rehearse_live_routes import READY
 from m13_trial_capsule import verified_component_entries, verified_entries
@@ -235,6 +239,9 @@ def shadow_settings(options, arm, settings):
         "GROKTOCRAWL_SHADOW_PLANNER_URL": settings["LLM_BASE_URL"],
         "GROKTOCRAWL_SHADOW_PLANNER_MODEL": options["incumbent"],
         "GROKTOCRAWL_SHADOW_PLANNER_KEY": arm.model_key,
+        "GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT": options.get(
+            "planner_response_format", "json_object"
+        ),
         "GROKTOCRAWL_SHADOW_VERIFIER_URL": settings["LLM_BASE_URL"],
         "GROKTOCRAWL_SHADOW_VERIFIER_MODEL": options["verifier"],
         "GROKTOCRAWL_SHADOW_VERIFIER_KEY": arm.model_key,
@@ -515,16 +522,25 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     serving_engine = None
     if policy.get("paired_route"):
         separate_components = policy.get("separate_components", False)
+        bounded_split = policy.get("bounded_split", False)
+        prior = (
+            BOUNDED_SPLIT_PRIOR
+            if bounded_split
+            else SEPARATE_PREPARATION_PRIOR
+            if separate_components
+            else 345
+        )
         validate_search_plan(
             launch,
             digest,
             policy["search_max"],
-            SEPARATE_PREPARATION_PRIOR if separate_components else 345,
+            prior,
             require_reuse=not separate_components,
             split_discovery=True,
             paired_route=True,
             frozen_components=policy.get("frozen_components", False),
             separate_components=separate_components,
+            bounded_split=bounded_split,
         )
         overlay = json.loads(manifest_bytes)["qualification_route_overlay"]
         serving_engine = (

@@ -6,6 +6,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import m13_execute_live_trial as live
@@ -15,7 +16,11 @@ from test_search_policy import order
 from scripts.prepare_m13_work_order import materialize
 
 
-def check(*, resume=False):
+def check(*, resume=False, bounded_split=False, fail_early=False):
+    assert not (resume and bounded_split)
+    assert not fail_early or bounded_split
+    alternate_count = 34 if bounded_split else 23
+    prior = 438 if bounded_split else 399
     prepared = {
         **order,
         "reuse_combined_first_pass": False,
@@ -30,7 +35,8 @@ def check(*, resume=False):
             "default_serving_engine": "brave",
             "alternate_serving_engine": "bing-rss",
             "alternate_allocation_paths": [
-                trial["allocation_path"] for trial in manifest["trials"][:23]
+                trial["allocation_path"]
+                for trial in manifest["trials"][:alternate_count]
             ],
         }
         body = json.dumps(manifest, sort_keys=True).encode()
@@ -56,6 +62,13 @@ def check(*, resume=False):
                 for name in ("incumbent", "verifier")
             },
         }
+        if bounded_split:
+            policy.update(
+                bounded_split_previous_sha256="f" * 64,
+                planner_response_format="json_schema",
+                verifier_response_format="json_schema_passage_roles",
+                verifier_contract_sha256="9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180",
+            )
         if resume:
             policy["retained_prefix"] = {
                 "launch_sha256": digest,
@@ -64,18 +77,24 @@ def check(*, resume=False):
                 "ungradable": {"combined_job": 2},
             }
         events = []
-        phase = "separate-preparation46-resume" if resume else "separate-preparation46"
+        phase = (
+            "bounded-split46"
+            if bounded_split
+            else "separate-preparation46-resume"
+            if resume
+            else "separate-preparation46"
+        )
 
         def ledger(action, **kwargs):
             if action == "status":
                 return {
                     "phase_allocations": {},
-                    "retained_reservations": 399,
-                    "attempted_requests": 399,
+                    "retained_reservations": prior,
+                    "attempted_requests": prior,
                 }
             assert action == "admit"
             assert kwargs["phase"] == phase
-            assert kwargs["projected"] == 92
+            assert kwargs["projected"] == (48 if bounded_split else 92)
             assert kwargs["decision_retry"] == (
                 {"archive_sha256": "9" * 64} if resume else {"previous": "f" * 64}
             )
@@ -86,6 +105,25 @@ def check(*, resume=False):
             assert options["split_discovery"] is True
             assert options["separate_components"] is True
             assert options["decision_retry_manifest"] == digest
+            assert options["bounded_split"] is bounded_split
+            if bounded_split:
+                settings = live.shadow_settings(
+                    options,
+                    SimpleNamespace(model_key="fixture"),
+                    {
+                        "LLM_BASE_URL": "https://fixture.test",
+                        "SEARXNG_URL": "http://search",
+                        "SCRAPER_URL": "http://scraper",
+                    },
+                )
+                assert (
+                    settings["GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT"]
+                    == "json_schema"
+                )
+                assert (
+                    settings["GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT"]
+                    == "json_schema_passage_roles"
+                )
             assert not options["reuse_combined_first_pass"]
             assert events[0] == ("admitted", "admit")
             if resume:
@@ -136,18 +174,26 @@ def check(*, resume=False):
                 "alternate_route_unavailable": False,
                 "alternate_serving_unavailable": False,
                 "has_component_receipts": True,
-                "ungradable_comparisons": set(),
+                "ungradable_comparisons": {"combined_job"} if fail_early else set(),
                 "combined_accounting_available": True,
                 "estimate_model": 1,
                 "combined_completion_counts_available": True,
             }.items():
                 patcher.enter_context(patch.object(work, name, return_value=result))
             counts, stop = work.execute_batch(output, launch, digest, policy)
-            assert stop is None
-            assert counts == {"receipt_collected": 36 if resume else 46}
-        assert events.count(("serve", "brave")) == 23
-        assert events.count(("serve", "bing-rss")) == (13 if resume else 23)
-        assert events.count(("components", "bing-rss")) == (36 if resume else 46)
+            assert stop == ("pair_reliability_unreachable" if fail_early else None)
+            assert counts == {
+                "receipt_collected": 5 if fail_early else 36 if resume else 46
+            }
+        serving_engines = [engine for action, engine in events if action == "serve"]
+        if fail_early:
+            assert serving_engines == ["bing-rss"] * 5
+        else:
+            assert serving_engines == (
+                ["bing-rss"] * (alternate_count - (10 if resume else 0))
+                + ["brave"] * (46 - alternate_count)
+            )
+        assert events.count(("components", "bing-rss")) == len(serving_engines)
         assert events.count(("admitted", "admit")) == 1
     sys.stdout.write(
         "Offline runner admitted once per fixture and kept all separate preparations on Bing RSS. The resume did not dispatch the retained ten."
@@ -158,3 +204,8 @@ def check(*, resume=False):
 if __name__ == "__main__":
     check()
     check(resume=True)
+    check(bounded_split=True)
+    check(bounded_split=True, fail_early=True)
+    sys.stdout.write(
+        "Bounded split reserved 48 Brave attempts and kept all paid pairs out of the early-stop prefix.\n"
+    )

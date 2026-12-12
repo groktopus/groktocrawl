@@ -12,7 +12,11 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-from m13_capped_search_policy import SEPARATE_PREPARATION_PRIOR, validate_search_plan
+from m13_capped_search_policy import (
+    BOUNDED_SPLIT_PRIOR,
+    SEPARATE_PREPARATION_PRIOR,
+    validate_search_plan,
+)
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
@@ -320,6 +324,10 @@ if config["action"] == "admit":
         budget.resume_separate_preparation(
             config["digest"], config["decision_retry"]["archive_sha256"], config["projected"]
         )
+    elif config["phase"] == "bounded-split46":
+        budget.admit_bounded_split(
+            config["digest"], config["decision_retry"]["previous"], config["projected"]
+        )
     elif config["phase"] == "separate-preparation46":
         budget.admit_separate_preparation(
             config["digest"], config["decision_retry"]["previous"], config["projected"]
@@ -435,7 +443,13 @@ def execute_batch(root, launch, launch_sha, policy):
     route46_resume = workflow_phase == "route46-resume"
     successor_resume = workflow_phase == "successor46-resume"
     separate_resume = workflow_phase == "separate-preparation46-resume"
-    separate_components = separate_resume or workflow_phase == "separate-preparation46"
+    bounded_split = workflow_phase == "bounded-split46"
+    separate_components = (
+        bounded_split or separate_resume or workflow_phase == "separate-preparation46"
+    )
+    separate_prior = (
+        BOUNDED_SPLIT_PRIOR if bounded_split else SEPARATE_PREPARATION_PRIOR
+    )
     independent46 = separate_components or workflow_phase in {
         "independent46",
         "successor46",
@@ -529,9 +543,11 @@ def execute_batch(root, launch, launch_sha, policy):
         "successor46-resume",
         "separate-preparation46",
         "separate-preparation46-resume",
+        "bounded-split46",
     }
     policy["paired_route"] = route46
     policy["separate_components"] = separate_components
+    policy["bounded_split"] = bounded_split
     if policy.get("frozen_components", False) is not independent46:
         raise ValueError("Frozen components require their admitted phase")
     if route46:
@@ -544,10 +560,20 @@ def execute_batch(root, launch, launch_sha, policy):
     ):
         raise ValueError("Unexpected discovery engine for the admitted phase")
     if policy["split_discovery"]:
+        response_format = (
+            "json_schema_passage_roles" if bounded_split else "json_schema"
+        )
+        contract_digest = (
+            "9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180"
+            if bounded_split
+            else "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
+        )
         if (
-            policy.get("verifier_response_format") != "json_schema"
-            or policy.get("verifier_contract_sha256")
-            != "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
+            policy.get("verifier_response_format") != response_format
+            or policy.get("verifier_contract_sha256") != contract_digest
+            or (
+                bounded_split and policy.get("planner_response_format") != "json_schema"
+            )
             or policy.get("verifier_confidence_scale_sha256")
             != "88b888c4be805a21b45beee0482323d86774e05b069a2621f636766fce2ebf79"
         ):
@@ -558,7 +584,7 @@ def execute_batch(root, launch, launch_sha, policy):
             341 if route46_resume else 345 if route46 else 248 if resuming else 315
         )
         if separate_components:
-            settled = SEPARATE_PREPARATION_PRIOR
+            settled = separate_prior
         if (
             phase != "decision"
             or retry is not None
@@ -573,7 +599,7 @@ def execute_batch(root, launch, launch_sha, policy):
             )
         phase = workflow_phase
         prior = (
-            SEPARATE_PREPARATION_PRIOR
+            separate_prior
             if separate_components
             else (345 if route46 else 244 if resuming else 315)
         )
@@ -630,7 +656,9 @@ def execute_batch(root, launch, launch_sha, policy):
             pending = pending[prefix["completed"] :]
             retry = {"archive_sha256": prefix["archive_sha256"]}
         elif route46:
-            if separate_components:
+            if bounded_split:
+                previous_key = "bounded_split_previous_sha256"
+            elif separate_components:
                 previous_key = "separate_preparation_previous_sha256"
             else:
                 previous_key = (
@@ -703,6 +731,7 @@ def execute_batch(root, launch, launch_sha, policy):
         paired_route=route46,
         frozen_components=independent46,
         separate_components=separate_components,
+        bounded_split=bounded_split,
     )
     if resuming:
         if projected != 180:
@@ -860,6 +889,7 @@ def main():
             "successor46-resume",
             "separate-preparation46",
             "separate-preparation46-resume",
+            "bounded-split46",
         }:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
@@ -881,6 +911,7 @@ def main():
             "successor46-resume": "decision",
             "separate-preparation46": "decision",
             "separate-preparation46-resume": "decision",
+            "bounded-split46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:
