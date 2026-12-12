@@ -316,6 +316,10 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "separate-preparation46-resume":
+        budget.resume_separate_preparation(
+            config["digest"], config["decision_retry"]["archive_sha256"], config["projected"]
+        )
     elif config["phase"] == "separate-preparation46":
         budget.admit_separate_preparation(
             config["digest"], config["decision_retry"]["previous"], config["projected"]
@@ -430,7 +434,8 @@ def execute_batch(root, launch, launch_sha, policy):
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     route46_resume = workflow_phase == "route46-resume"
     successor_resume = workflow_phase == "successor46-resume"
-    separate_components = workflow_phase == "separate-preparation46"
+    separate_resume = workflow_phase == "separate-preparation46-resume"
+    separate_components = separate_resume or workflow_phase == "separate-preparation46"
     independent46 = separate_components or workflow_phase in {
         "independent46",
         "successor46",
@@ -523,6 +528,7 @@ def execute_batch(root, launch, launch_sha, policy):
         "successor46",
         "successor46-resume",
         "separate-preparation46",
+        "separate-preparation46-resume",
     }
     policy["paired_route"] = route46
     policy["separate_components"] = separate_components
@@ -600,6 +606,29 @@ def execute_batch(root, launch, launch_sha, policy):
                 )
             pending = manifest["trials"][9:]
             retry = {"prefix_sha256": prefix["archive_sha256"]}
+        elif separate_resume:
+            prefix = policy["retained_prefix"]
+            alternate_paths = set(
+                manifest["qualification_route_overlay"]["alternate_allocation_paths"]
+            )
+            if (
+                set(prefix)
+                != {"launch_sha256", "archive_sha256", "completed", "ungradable"}
+                or prefix["launch_sha256"] != launch_sha
+                or not re.fullmatch(r"[a-f0-9]{64}", prefix["archive_sha256"])
+                or prefix["completed"] != 10
+                or prefix["ungradable"] != {"combined_job": 2}
+                or any(
+                    row["allocation_path"] not in alternate_paths
+                    for row in pending[:10]
+                )
+            ):
+                raise ValueError(
+                    "The separate-preparation continuation requires its exact retained prefix"
+                )
+            known_failures.update(prefix["ungradable"])
+            pending = pending[prefix["completed"] :]
+            retry = {"archive_sha256": prefix["archive_sha256"]}
         elif route46:
             if separate_components:
                 previous_key = "separate_preparation_previous_sha256"
@@ -830,6 +859,7 @@ def main():
             "successor46",
             "successor46-resume",
             "separate-preparation46",
+            "separate-preparation46-resume",
         }:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
@@ -850,6 +880,7 @@ def main():
             "successor46": "decision",
             "successor46-resume": "decision",
             "separate-preparation46": "decision",
+            "separate-preparation46-resume": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

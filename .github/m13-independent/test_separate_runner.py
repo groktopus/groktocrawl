@@ -15,7 +15,7 @@ from test_search_policy import order
 from scripts.prepare_m13_work_order import materialize
 
 
-def check():
+def check(*, resume=False):
     prepared = {
         **order,
         "reuse_combined_first_pass": False,
@@ -56,7 +56,15 @@ def check():
                 for name in ("incumbent", "verifier")
             },
         }
+        if resume:
+            policy["retained_prefix"] = {
+                "launch_sha256": digest,
+                "archive_sha256": "9" * 64,
+                "completed": 10,
+                "ungradable": {"combined_job": 2},
+            }
         events = []
+        phase = "separate-preparation46-resume" if resume else "separate-preparation46"
 
         def ledger(action, **kwargs):
             if action == "status":
@@ -66,9 +74,11 @@ def check():
                     "attempted_requests": 399,
                 }
             assert action == "admit"
-            assert kwargs["phase"] == "separate-preparation46"
+            assert kwargs["phase"] == phase
             assert kwargs["projected"] == 92
-            assert kwargs["decision_retry"] == {"previous": "f" * 64}
+            assert kwargs["decision_retry"] == (
+                {"archive_sha256": "9" * 64} if resume else {"previous": "f" * 64}
+            )
             assert kwargs["launch_sha"] == digest
             events.append(("admitted", action))
 
@@ -78,6 +88,12 @@ def check():
             assert options["decision_retry_manifest"] == digest
             assert not options["reuse_combined_first_pass"]
             assert events[0] == ("admitted", "admit")
+            if resume:
+                retained = {
+                    f"{row['case_id']}-{row['repetition']:02d}"
+                    for row in manifest["trials"][:10]
+                }
+                assert options["trial_id"] not in retained
             events.append(("serve", options["serving_engine"]))
 
         def component(options, allocation, _root, _trial, *, retained_preparation):
@@ -87,7 +103,7 @@ def check():
             events.append(("components", options["discovery_engine"]))
 
         environment = {
-            "M13_ADMITTED_PHASE": "separate-preparation46",
+            "M13_ADMITTED_PHASE": phase,
             "M13_SEARCH_CONFIG": "/fixture",
             "M13_MODEL_ALIAS": "incumbent",
             "M13_VERIFIER_ALIAS": "verifier",
@@ -128,16 +144,17 @@ def check():
                 patcher.enter_context(patch.object(work, name, return_value=result))
             counts, stop = work.execute_batch(output, launch, digest, policy)
             assert stop is None
-            assert counts == {"receipt_collected": 46}
+            assert counts == {"receipt_collected": 36 if resume else 46}
         assert events.count(("serve", "brave")) == 23
-        assert events.count(("serve", "bing-rss")) == 23
-        assert events.count(("components", "bing-rss")) == 46
+        assert events.count(("serve", "bing-rss")) == (13 if resume else 23)
+        assert events.count(("components", "bing-rss")) == (36 if resume else 46)
         assert events.count(("admitted", "admit")) == 1
     sys.stdout.write(
-        "Offline runner admitted once, passed 23 pairs to each serving route, and kept all 46 separate component preparations on Bing RSS."
+        "Offline runner admitted once per fixture and kept all separate preparations on Bing RSS. The resume did not dispatch the retained ten."
         + "\n"
     )
 
 
 if __name__ == "__main__":
     check()
+    check(resume=True)

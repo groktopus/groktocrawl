@@ -1284,6 +1284,42 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the separate-preparation allowance'); END"
             )
 
+    def resume_separate_preparation(self, launch, archive, projected):
+        if (
+            not all(
+                isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (launch, archive)
+            )
+            or type(projected) is not int
+            or projected != 92
+        ):
+            raise ValueError("Invalid separate-preparation continuation binding")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if (
+                self.separate_preparation_admission(connection) != (launch, 399, 92)
+                or connection.execute(
+                    "SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches"
+                ).fetchone()
+                != (399, 399)
+                or connection.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='separate_preparation_resume'"
+                ).fetchone()
+                is not None
+            ):
+                raise ValueError(
+                    "Separate preparation is not eligible for a continuation"
+                )
+            connection.execute(
+                "CREATE TABLE separate_preparation_resume ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                "launch_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL)"
+            )
+            connection.execute(
+                "INSERT INTO separate_preparation_resume VALUES (1,?,?)",
+                (launch, archive),
+            )
+
     def admit_route46_resume(self, launch, archive, projected):
         expected = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
         if (

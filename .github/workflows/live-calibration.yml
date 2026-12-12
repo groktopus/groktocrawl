@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -676,7 +676,7 @@ jobs:
     if: >-
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
-      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'separate_preparation_offline'
+      github.actor == 'magnus919' && github.run_attempt == 1 && (inputs.mode == 'separate_preparation_offline' || inputs.mode == 'separate_preparation_resume_preflight')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -687,7 +687,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 390a6b3e71daefb74f71145002c977fe0fe1fbed
+          ref: 368b504b613eae320757168e777d3c7b3a59a78d
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -699,7 +699,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 390a6b3e71daefb74f71145002c977fe0fe1fbed
+          test "$(git rev-parse HEAD)" = 368b504b613eae320757168e777d3c7b3a59a78d
           test "$(git rev-parse 'HEAD^{tree}')" = c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b
           base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
           image="m13-separate-preparation-offline:${GITHUB_RUN_ID}"
@@ -708,12 +708,12 @@ jobs:
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             docker build -t "$image" -f deploy/m13-benchmark/Dockerfile \
               --build-arg "BASE_IMAGE=$base" \
-              --build-arg M13_REVISION=390a6b3e71daefb74f71145002c977fe0fe1fbed \
+              --build-arg M13_REVISION=368b504b613eae320757168e777d3c7b3a59a78d \
               --build-arg M13_SOURCE_TREE=c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b -
           container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
           docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
           docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
-          for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py test_separate_search_policy.py test_separate_budget.py test_separate_runner.py test_separate_identity.py; do
+          for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py test_separate_search_policy.py test_separate_budget.py test_separate_runner.py test_separate_identity.py test_separate_counts.py; do
             docker start -ai "$container" < "qualification/.github/m13-independent/$probe"
           done
       - name: Verify actual isolated worker volumes
@@ -917,7 +917,7 @@ jobs:
     if: >-
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
-      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'separate_preparation_topology'
+      github.actor == 'magnus919' && github.run_attempt == 1 && (inputs.mode == 'separate_preparation_topology' || inputs.mode == 'separate_preparation_resume_preflight')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -979,7 +979,7 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'separate_preparation_live'
+      github.run_attempt == 1 && (inputs.mode == 'separate_preparation_live' || inputs.mode == 'separate_preparation_resume_live')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -989,7 +989,7 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_ADMITTED_PHASE: separate-preparation46
+      M13_ADMITTED_PHASE: ${{ inputs.mode == 'separate_preparation_resume_live' && 'separate-preparation46-resume' || 'separate-preparation46' }}
       M13_CANDIDATE_REVISION: 368b504b613eae320757168e777d3c7b3a59a78d
       M13_CANDIDATE_TREE: c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b
       M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
@@ -1033,8 +1033,10 @@ jobs:
           volume=groktocrawl-m13-brave-budget
           test "$(docker volume inspect --format '{{index .Labels "org.groktopus.m13.brave-budget"}}' "$volume")" = true
           docker run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+            -e M13_ADMITTED_PHASE \
             --mount "type=volume,source=$volume,target=/milestone-budget,readonly" \
             --entrypoint python "$M13_METER_IMAGE" -c '
+          import os
           import sqlite3
           with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
               count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
@@ -1046,7 +1048,13 @@ jobs:
               resumed = ledger.execute("SELECT EXISTS(SELECT 1 FROM successor46_resume JOIN successor46_decision USING (launch_sha256))").fetchone()
               assert resumed == (1,), "Stopped continuation binding changed"
               exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("separate_preparation_decision",)).fetchone()
-              assert exists is None, "Fresh decision already admitted"
+              resumed = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("separate_preparation_resume",)).fetchone()
+              if os.environ["M13_ADMITTED_PHASE"] == "separate-preparation46-resume":
+                  assert exists and not resumed, "Fresh decision is not eligible for continuation"
+                  admission = ledger.execute("SELECT prior_attempts, allowance FROM separate_preparation_decision WHERE singleton=1").fetchone()
+                  assert admission == (399, 92), "Separate decision allowance changed"
+              else:
+                  assert not exists, "Fresh decision already admitted"
           '
       - name: Execute the sealed held-out pairs
         shell: bash

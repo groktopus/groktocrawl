@@ -53,6 +53,13 @@ def check():
         else:
             raise AssertionError("Second admission accepted")
         assert not budget.reserve("stopped-launch", decision_retry=previous)
+        budget.resume_separate_preparation(fresh, "d" * 64, 92)
+        try:
+            budget.resume_separate_preparation(fresh, "d" * 64, 92)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("separate preparation resumed twice")
         with ThreadPoolExecutor(max_workers=8) as workers:
             accepted = sum(
                 workers.map(

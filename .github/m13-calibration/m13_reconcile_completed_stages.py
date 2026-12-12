@@ -64,8 +64,21 @@ def reconciled_counts(trace, research_id, ledger):
             return None
     for call in calls:
         try:
-            if call["outcome"] != "success" or not isinstance(call["stage"], str):
+            if not isinstance(call["stage"], str):
                 return None
+            if call["outcome"] != "success":
+                if (
+                    trace["outcome"] != "failed"
+                    or call["outcome"] not in {"provider_error", "cancelled"}
+                    or any(
+                        call.get(field) is not None
+                        for field in ("resolved_model", "input_tokens", "output_tokens")
+                    )
+                ):
+                    return None
+                # These events have no delivered completion. The exact comparison below
+                # still rejects any provider completion that the worker did not attribute.
+                continue
             worker[
                 call["requested_model"],
                 call["resolved_model"],
@@ -77,6 +90,12 @@ def reconciled_counts(trace, research_id, ledger):
     if worker != relay:
         return None
     return {
-        "planner_completions": sum(call["stage"] in PLANNER_STAGES for call in calls),
-        "verifier_completions": sum(call["stage"] == VERIFIER_STAGE for call in calls),
+        "planner_completions": sum(
+            call["stage"] in PLANNER_STAGES and call["outcome"] == "success"
+            for call in calls
+        ),
+        "verifier_completions": sum(
+            call["stage"] == VERIFIER_STAGE and call["outcome"] == "success"
+            for call in calls
+        ),
     }
