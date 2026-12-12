@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, verifier_evidence_order, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live, free_web_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -958,6 +958,7 @@ jobs:
           sys.modules["scripts.m13_brave_budget"] = m13_brave_budget
           from test_followup_route_reconciliation import test_followup_serving_costs
           test_followup_serving_costs()
+          test_followup_serving_costs(free_web=True)
           print("Split-provider serving costs reconciled against sealed synthetic receipts")
           PYCODE
           docker start -ai "$container" < qualification/.github/m13-calibration/test-route-strata.py
@@ -1582,3 +1583,89 @@ jobs:
         if: always() && steps.encrypted-decision-receipts.outputs.artifact-id != ''
         shell: bash
         run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+
+  free-web-held-out:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'free_web_live'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 345
+    environment: m13-benchmark-once
+    permissions:
+      contents: read
+    env:
+      M13_ADMITTED_PHASE: free-web46
+      M13_CANDIDATE_REVISION: da1033a07c0e1584a6dbaf195f1d48eea0817348
+      M13_CANDIDATE_TREE: 97cd01f58a7111b568cd37550ab1360075a77eee
+      M13_CANDIDATE_IMAGE: m13-free-candidate:${{ github.run_id }}
+      M13_METER_IMAGE: m13-yahoo-meter:${{ github.run_id }}
+      M13_YAHOO_BACKEND: docker.io/searxng/searxng@sha256:2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - name: Require an existing Saru runner
+        shell: bash
+        run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: da1033a07c0e1584a6dbaf195f1d48eea0817348
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Prepare the pinned Yahoo-only benchmark images
+        id: prepare-images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$M13_CANDIDATE_TREE"
+          git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
+          if ! docker image inspect "$M13_YAHOO_BACKEND" >/dev/null 2>&1; then
+            printf '%s\n' 'backend_owned=true' >> "$GITHUB_OUTPUT"
+            docker pull "$M13_YAHOO_BACKEND"
+          fi
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build --tag "$M13_CANDIDATE_IMAGE" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
+              --build-arg "M13_SOURCE_TREE=$M13_CANDIDATE_TREE" -
+          bash qualification/.github/m13-independent/build_followup_meter_image.sh "$M13_CANDIDATE_IMAGE" "$M13_METER_IMAGE" yahoo
+      - name: Execute the sealed free-search benchmark
+        shell: bash
+        env:
+          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
+          M13_POLICY_SHA: ${{ inputs.policy_digest }}
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$M13_POLICY_SHA" =~ ^[a-f0-9]{64}$ ]]
+          inputs=$(mktemp -d "$RUNNER_TEMP/m13-free-inputs.XXXXXX")
+          trap 'rm -rf -- "$inputs"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          source qualification/.github/m13-independent/stage_followup_local.sh
+          stage_followup_local /runner/m13-custody "$inputs" "$M13_LAUNCH_SHA" "$GITHUB_RUN_ID"
+          python3 qualification/.github/m13-independent/m13_execute_work_order.py \
+            --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" --policy "$policy_file" \
+            --policy-sha256 "$M13_POLICY_SHA" --launch-sha256 "$M13_LAUNCH_SHA" \
+            --free-provider-config "$inputs/request/provider-env.json" \
+            --certificate "$inputs/request/operator.crt" --encrypted-output "$encrypted_output"
+      - name: Clean up benchmark images
+        if: always()
+        shell: bash
+        env:
+          BACKEND_OWNED: ${{ steps.prepare-images.outputs.backend_owned }}
+        run: |
+          docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+          if [ "$BACKEND_OWNED" = true ] && docker image inspect "$M13_YAHOO_BACKEND" >/dev/null 2>&1; then
+            docker image rm "$M13_YAHOO_BACKEND" >/dev/null
+          fi

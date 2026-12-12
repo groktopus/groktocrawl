@@ -6,7 +6,7 @@ import math
 from collections import Counter, defaultdict
 from statistics import mean
 
-from m13_serving_routes import serving_route_overlay
+from m13_serving_routes import serving_route
 from scripts.analyze_m13_claim_challenge import (
     _answer,
     _cluster_interval,
@@ -21,8 +21,7 @@ def sealed_routes(launch, launch_sha, candidate_revision):
     if hashlib.sha256(raw).hexdigest() != launch_sha:
         raise ValueError("The launch manifest changed")
     manifest = json.loads(raw)
-    overlay = serving_route_overlay(launch, launch_sha, manifest)
-    alternate_paths = set(overlay["alternate_allocation_paths"])
+    alternate_engine, alternate_paths = serving_route(launch, launch_sha, manifest)
     if manifest.get("candidate_revision") != candidate_revision:
         raise ValueError("Route manifest differs from the frozen candidate")
     result = {}
@@ -31,9 +30,7 @@ def sealed_routes(launch, launch_sha, candidate_revision):
         if key in result:
             raise ValueError("Duplicate pair in sealed launch")
         result[key] = (
-            overlay["alternate_serving_engine"]
-            if row["allocation_path"] in alternate_paths
-            else "brave"
+            alternate_engine if row["allocation_path"] in alternate_paths else "brave"
         )
     return result
 
@@ -55,17 +52,18 @@ def report(freeze, dossier, routes):
     if set(routes) != expected:
         raise ValueError("Routes must bind each assigned pair exactly once")
     counts = Counter(routes.values())
-    if counts == {"brave": 37, "bing-rss": 9}:
-        alternate_engine = "bing-rss"
-    elif counts == {"brave": 2, "exa-mcp-lite": 44}:
-        alternate_engine = "exa-mcp-lite"
-    else:
+    if counts not in (
+        {"brave": 37, "bing-rss": 9},
+        {"brave": 2, "exa-mcp-lite": 44},
+        {"searxng-yahoo": 46},
+    ):
         raise ValueError("Route strata do not match the 46-pair plan")
     output = {"status": "descriptive-not-a-release-decision", "strata": {}}
-    if alternate_engine == "exa-mcp-lite":
-        output["stratified_by"] = "combined_job_serving_engine"
-        output["component_acquisition_engine"] = "exa-mcp-lite"
-    for route in ("brave", alternate_engine):
+    for engine in ("exa-mcp-lite", "searxng-yahoo"):
+        if engine in counts:
+            output["stratified_by"] = "combined_job_serving_engine"
+            output["component_acquisition_engine"] = engine
+    for route in sorted(counts):
         group = {}
         for name, values in paired.items():
             rows = [row for row in values if routes[(row[0].case_id, row[1])] == route]

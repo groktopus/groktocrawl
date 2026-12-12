@@ -26,7 +26,7 @@ def unpack(_capsule, launch, digest):
     )
 
 
-def rehearse(directory, certificate, key, *, failure):
+def rehearse(directory, certificate, key, *, failure, free_web):
     evidence = directory / "evidence"
     encrypted = directory / "receipt.cms"
     policy = directory / "policy.json"
@@ -49,16 +49,31 @@ def rehearse(directory, certificate, key, *, failure):
         str(encrypted),
     ]
     env = {
-        "M13_ADMITTED_PHASE": "followup-split46",
+        "M13_ADMITTED_PHASE": "free-web46" if free_web else "followup-split46",
         "M13_CANDIDATE_REVISION": RUN_REVISION,
         "M13_TRIAL_CAPSULE": "fixture",
     }
+    if free_web:
+        provider = directory / "provider-env.json"
+        provider.write_text(
+            json.dumps(
+                {
+                    "M13_MODEL_BASE": "https://fixture.invalid/v1",
+                    "M13_MODEL_KEY": "synthetic-token",
+                    "M13_MODEL_ALIAS": "synthetic-model",
+                    "M13_VERIFIER_ALIAS": "synthetic-verifier",
+                    "M13_VERIFIER_RESOLVED": "synthetic-verifier",
+                }
+            )
+        )
+        provider.chmod(0o600)
+        args.extend(("--free-provider-config", str(provider)))
     stdout, stderr = io.StringIO(), io.StringIO()
     with (
         patch.object(sys, "argv", args),
         patch.dict(work.os.environ, env),
         patch.object(work, "unpack_independent_capsule", unpack),
-        patch.object(work, "campaign_ledger", return_value={"attempts": 481}),
+        patch.object(work, "campaign_ledger", return_value={"attempts": 481}) as ledger,
         patch.object(work, "execute_batch") as batch,
         redirect_stdout(stdout),
         redirect_stderr(stderr),
@@ -77,6 +92,10 @@ def rehearse(directory, certificate, key, *, failure):
         else:
             batch.return_value = ({"synthetic_trial": 1}, SYNTHETIC_PRIVATE_REASON)
             work.main()
+        if free_web:
+            assert work.os.environ["M13_MODEL_KEY"] == "synthetic-token"
+            ledger.assert_not_called()
+            provider.unlink()
     assert stdout.getvalue() == stderr.getvalue() == ""
     assert not evidence.exists()
     assert not encrypted.with_suffix(".partial").exists()
@@ -111,7 +130,11 @@ def rehearse(directory, certificate, key, *, failure):
     else:
         assert terminal["stop_reason"] == SYNTHETIC_PRIVATE_REASON
         assert terminal["trial_outcomes"] == {"synthetic_trial": 1}
-        assert terminal["brave_campaign"] == {"attempts": 481}
+        if free_web:
+            assert terminal["brave_attempts"] == 0
+            assert "brave_campaign" not in terminal
+        else:
+            assert terminal["brave_campaign"] == {"attempts": 481}
     encrypted.unlink()
 
 
@@ -141,8 +164,9 @@ def test_terminal_stays_in_encrypted_custody():
             check=True,
             timeout=30,
         )
-        for failure in (False, True):
-            rehearse(root, certificate, key, failure=failure)
+        for free_web in (False, True):
+            for failure in (False, True):
+                rehearse(root, certificate, key, failure=failure, free_web=free_web)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ from m13_bing_cost import summarize_bing
 from m13_blind_review import optional, private_directory, read, sha, write
 from m13_brave_meter import summarize as summarize_search
 from m13_model_quote import estimate as estimate_model
-from m13_serving_routes import serving_route_overlay
+from m13_serving_routes import serving_route
 
 from scripts.run_m13_provider_meter import summarize as summarize_model
 
@@ -50,14 +50,14 @@ def seal(ledger, expected):
     return sha(json.dumps(files, sort_keys=True, separators=(",", ":")).encode())
 
 
-def summarize_exa(ledger, unit_microusd):
+def summarize_free(ledger, unit_microusd, engine):
     intents = list(ledger.glob("*.intent.json"))
     if len(intents) > 2:
-        raise ValueError("Exa serving window exceeds its two-attempt ceiling")
+        raise ValueError("Free search window exceeds its two-attempt ceiling")
     unresolved = 0
     for intent in intents:
-        if json.loads(intent.read_bytes()) != {"endpoint": "exa-mcp-lite"}:
-            raise ValueError("Exa serving ledger differs from its frozen route")
+        if json.loads(intent.read_bytes()) != {"endpoint": engine}:
+            raise ValueError("Free search ledger differs from its frozen route")
         receipt = intent.with_name(intent.name.removesuffix(".intent.json") + ".json")
         if not receipt.is_file():
             unresolved += 1
@@ -69,7 +69,7 @@ def summarize_exa(ledger, unit_microusd):
             "results",
             "failure_kind",
         }:
-            raise ValueError("Malformed Exa receipt")
+            raise ValueError("Malformed free search receipt")
         status = data["upstream_status"]
         delivered = data["delivered"]
         results = data["results"]
@@ -98,7 +98,7 @@ def summarize_exa(ledger, unit_microusd):
                 )
             )
         ):
-            raise ValueError("Malformed Exa receipt")
+            raise ValueError("Malformed free search receipt")
         if status is None:
             unresolved += 1
     return {
@@ -116,16 +116,19 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
     sealed_launch, sealed_sha = read(launch_root / "launch.json")
     if launch != sealed_launch or launch_sha != sealed_sha:
         raise ValueError("Billing manifest differs from the sealed launch")
-    overlay = serving_route_overlay(launch_root, launch_sha, launch)
-    alternate_engine = overlay["alternate_serving_engine"]
-    alternate_paths = set(overlay["alternate_allocation_paths"])
-    rate = neutral_cost(config["search_unit_microusd"])
+    alternate_engine, alternate_paths = serving_route(launch_root, launch_sha, launch)
+    free_web = alternate_engine == "searxng-yahoo"
+    rate = neutral_cost(config.get("search_unit_microusd"))
     alternate_rate = neutral_cost(config.get("alternate_search_unit_microusd"))
-    if alternate_rate is not None and not config.get("alternate_search_price_basis"):
+    if free_web:
+        if rate not in (0, None) or alternate_rate not in (0, None):
+            raise ValueError("The free Yahoo route cannot use a paid rate")
+        alternate_rate = 0
+    elif alternate_rate is not None and not config.get("alternate_search_price_basis"):
         raise ValueError(
             "Alternate search price requires an explicit frozen cost basis"
         )
-    if rate is not None and not config.get("search_price_basis"):
+    if rate is not None and not free_web and not config.get("search_price_basis"):
         raise ValueError("search unit price requires reconciled account evidence")
     assigned = {
         f"{row['case_id']}-{row['repetition']:02d}": row for row in launch["trials"]
@@ -173,7 +176,7 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         model_sha = seal(model_path, window["model_seal"])
         search_sha = seal(search_path, window["search_seal"])
         model = summarize_model(model_path)
-        route_estimate = alternate_engine == "exa-mcp-lite"
+        route_estimate = free_web or alternate_engine == "exa-mcp-lite"
         estimate = estimate_model(
             model_path,
             config.get("model_gateway_quotes"),
@@ -206,8 +209,8 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
                 raise ValueError("Brave serving ledger differs from its frozen route")
         if not alternate:
             search = summarize_search(search_path, rate)
-        elif alternate_engine == "exa-mcp-lite":
-            search = summarize_exa(search_path, alternate_rate)
+        elif alternate_engine in {"exa-mcp-lite", "searxng-yahoo"}:
+            search = summarize_free(search_path, alternate_rate, alternate_engine)
         else:
             search = summarize_bing(search_path, alternate_rate)
         # Recheck after aggregation so a late write cannot silently change totals.

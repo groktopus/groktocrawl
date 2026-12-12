@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from m13_capped_search_policy import FREE_WEB_BACKEND_IMAGE, FREE_WEB_ENGINE
 from m13_reconcile_meter_route46 import reconcile
 from m13_route_strata import sealed_routes
 from test_search_policy import order
@@ -19,7 +20,7 @@ def write(path, value):
     return hashlib.sha256(raw).hexdigest()
 
 
-def test_followup_serving_costs():
+def test_followup_serving_costs(*, free_web=False):
     prepared = {
         **order,
         "reuse_combined_first_pass": False,
@@ -37,12 +38,26 @@ def test_followup_serving_costs():
                 trial["allocation_path"] for trial in manifest["trials"][:44]
             ],
         }
+        alternate_engine = "exa-mcp-lite"
+        if free_web:
+            alternate_engine = FREE_WEB_ENGINE
+            manifest["qualification_route_overlay"] = {
+                "schema_version": "m13-single-route-overlay/1",
+                "serving_engine": FREE_WEB_ENGINE,
+                "component_engine": FREE_WEB_ENGINE,
+                "backend_image": FREE_WEB_BACKEND_IMAGE,
+            }
         digest = write(launch / "launch.json", manifest)
         assignments = sealed_routes(launch, digest, manifest["candidate_revision"])
+        expected_engines = (
+            [FREE_WEB_ENGINE] * 46
+            if free_web
+            else ["exa-mcp-lite"] * 44 + ["brave"] * 2
+        )
         assert [
             assignments[trial["case_id"], trial["repetition"]]
             for trial in manifest["trials"]
-        ] == ["exa-mcp-lite"] * 44 + ["brave"] * 2
+        ] == expected_engines
         meters = root / "meters"
         meters.mkdir(mode=0o700)
         config = {
@@ -52,6 +67,9 @@ def test_followup_serving_costs():
             "alternate_search_price_basis": "synthetic Exa quote",
             "windows": [],
         }
+
+        if free_web:
+            config = {"windows": []}
 
         def allocate_window(row, endpoint, result):
             trial = f"{row['case_id']}-{row['repetition']:02}"
@@ -99,15 +117,20 @@ def test_followup_serving_costs():
             "results": 2,
             "failure_kind": None,
         }
-        exa, seal = allocate_window(manifest["trials"][0], "exa-mcp-lite", success)
-        allocate_window(
-            manifest["trials"][44],
-            "brave-web",
-            {
-                "upstream_status": 200,
-                "delivered": True,
-            },
+        alternate_receipt, seal = allocate_window(
+            manifest["trials"][0], alternate_engine, success
         )
+        if free_web:
+            allocate_window(manifest["trials"][44], alternate_engine, success)
+        else:
+            allocate_window(
+                manifest["trials"][44],
+                "brave-web",
+                {
+                    "upstream_status": 200,
+                    "delivered": True,
+                },
+            )
 
         def rows():
             return reconcile(launch, manifest, digest, meters, config)["rows"]
@@ -120,11 +143,18 @@ def test_followup_serving_costs():
             raise AssertionError("Invalid split billing input was accepted")
 
         observed = rows()
-        assert [row["search_engine"] for row in observed] == ["exa-mcp-lite", "brave"]
+        assert [row["search_engine"] for row in observed] == [
+            expected_engines[0],
+            expected_engines[44],
+        ]
         assert [row["cost_microusd_by_service"]["search"] for row in observed] == [
             0,
-            5000,
+            0 if free_web else 5000,
         ]
+        if free_web:
+            config["search_unit_microusd"] = 5000
+            reject()
+            config.pop("search_unit_microusd")
         # Both serving routes use the same admitted model tariff even when the
         # gateway successfully falls back to another reported model.
         config["model_gateway_quotes"] = {
@@ -163,13 +193,14 @@ def test_followup_serving_costs():
         assert missing_usage["cost_microusd_by_service"]["model"] is None
         assert missing_usage["model_provider_cost_microusd"] == 10000
 
-        config.pop("alternate_search_unit_microusd")
-        assert rows()[0]["cost_microusd_by_service"]["search"] is None
-        config["alternate_search_unit_microusd"] = 0
-        write(exa, {**success, "results": 3})
+        if not free_web:
+            config.pop("alternate_search_unit_microusd")
+            assert rows()[0]["cost_microusd_by_service"]["search"] is None
+            config["alternate_search_unit_microusd"] = 0
+        write(alternate_receipt, {**success, "results": 3})
         reject()
-        seal[exa.name] = write(
-            exa,
+        seal[alternate_receipt.name] = write(
+            alternate_receipt,
             {
                 "upstream_status": None,
                 "delivered": False,
@@ -180,12 +211,14 @@ def test_followup_serving_costs():
         unknown = rows()[0]
         assert unknown["search_attempts"] == unknown["search_unresolved"] == 1
         assert unknown["cost_microusd_by_service"]["search"] is None
-        exa.unlink()
-        seal.pop(exa.name)
+        alternate_receipt.unlink()
+        seal.pop(alternate_receipt.name)
         assert rows()[0]["search_unresolved"] == 1
-        seal[exa.name] = write(exa, {**success, "failure_kind": "deadline"})
+        seal[alternate_receipt.name] = write(
+            alternate_receipt, {**success, "failure_kind": "deadline"}
+        )
         reject()
-        seal[exa.name] = write(exa, success)
-        intent = exa.with_name(exa.stem + ".intent.json")
+        seal[alternate_receipt.name] = write(alternate_receipt, success)
+        intent = alternate_receipt.with_name(alternate_receipt.stem + ".intent.json")
         seal[intent.name] = write(intent, {"endpoint": "brave-web"})
         reject()

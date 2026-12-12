@@ -100,6 +100,10 @@ assert followup["component_acquisition_engine"] == "exa-mcp-lite"
 assert followup["strata"]["brave"]["matched_discovery"]["allocated_pairs"] == 2
 exa = followup["strata"]["exa-mcp-lite"]["combined_job"]
 assert exa["allocated_pairs"] == 44 and exa["gradable_pairs"] == 43
+yahoo = report(f, d, dict.fromkeys(assign, "searxng-yahoo"))
+assert yahoo["component_acquisition_engine"] == "searxng-yahoo"
+assert set(yahoo["strata"]) == {"searxng-yahoo"}
+assert yahoo["strata"]["searxng-yahoo"]["combined_job"]["allocated_pairs"] == 46
 for bad in (
     dict(list(ceilings.items())[:-1]),
     split | {assign[-1]: "bing-rss"},

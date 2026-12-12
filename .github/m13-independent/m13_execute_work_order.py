@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1015,6 +1016,36 @@ def execute_batch(root, launch, launch_sha, policy):
     return statuses, None
 
 
+def load_free_provider_config(path):
+    if path is None:
+        raise ValueError("The free benchmark needs its Saru-local model route")
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise PermissionError("The model route must be an owner-private regular file")
+    config = json.loads(path.read_bytes())
+    required = {
+        "M13_MODEL_BASE",
+        "M13_MODEL_KEY",
+        "M13_MODEL_ALIAS",
+        "M13_VERIFIER_ALIAS",
+        "M13_VERIFIER_RESOLVED",
+    }
+    if (
+        not isinstance(config, dict)
+        or set(config) != required
+        or any(
+            not isinstance(value, str) or not value.strip() or not value.isprintable()
+            for value in config.values()
+        )
+    ):
+        raise ValueError("The Saru-local model route is incomplete")
+    os.environ.update(config)
+
+
 def record_followup_terminal(root, terminal):
     status_dir = root / "trial-status"
     status_dir.mkdir(mode=0o700, exist_ok=True)
@@ -1030,6 +1061,7 @@ def main():
     parser.add_argument("--policy-sha256", required=True)
     parser.add_argument("--launch-sha256", required=True)
     parser.add_argument("--certificate", type=Path, required=True)
+    parser.add_argument("--free-provider-config", type=Path)
     parser.add_argument("--encrypted-output", type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -1041,6 +1073,12 @@ def main():
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     private_terminal = workflow_phase in {"followup-split46", "free-web46"}
     try:
+        if workflow_phase == "free-web46":
+            load_free_provider_config(args.free_provider_config)
+        elif args.free_provider_config is not None:
+            raise ValueError(
+                "The file-backed model route is reserved for the free benchmark"
+            )
         policy = read_bound(args.policy, args.policy_sha256)
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
