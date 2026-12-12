@@ -906,8 +906,9 @@ jobs:
           base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
           image="m13-bounded-split-offline:${GITHUB_RUN_ID}"
           meter_image="m13-followup-transport-offline:${GITHUB_RUN_ID}"
+          free_meter="m13-yahoo-transport-offline:${GITHUB_RUN_ID}"
           container=''
-          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$meter_image" "$image" >/dev/null 2>&1 || true' EXIT
+          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$free_meter" "$meter_image" "$image" >/dev/null 2>&1 || true' EXIT
           git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
             docker build -t "$image" -f deploy/m13-benchmark/Dockerfile \
               --build-arg "BASE_IMAGE=$base" \
@@ -933,12 +934,19 @@ jobs:
           test_followup_split_binds_44_alternate_pairs_and_eight_brave_attempts()
           print("Follow-up envelope admits 44 alternate serving pairs and two paid pairs before spending")
           import sys
+          import m13_search_budget
+          sys.modules["scripts.m13_search_budget"] = m13_search_budget
           import m13_exa_public_discovery
           sys.modules["scripts.m13_exa_public_discovery"] = m13_exa_public_discovery
           from test_exa_discovery import test_exact_ceiling_and_unknown_reservation, test_http_receipts_and_no_retry_after_throttle
           test_exact_ceiling_and_unknown_reservation()
           test_http_receipts_and_no_retry_after_throttle()
           print("Alternate-search fixture verified durable ceilings and stopped after a mock throttle")
+          from test_free_web_policy import test_all_pairs_use_the_pinned_free_route
+          from test_free_web_transport import test_yahoo_search_has_no_fallback
+          test_all_pairs_use_the_pinned_free_route()
+          test_yahoo_search_has_no_fallback()
+          print("Free Yahoo fixture sealed all 46 pairs and refused fallback or retries")
           from test_followup_route_arm import test_alternate_route_wiring
           test_alternate_route_wiring()
           print("Alternate serving and component arms selected their sealed shared budget")
@@ -949,6 +957,14 @@ jobs:
           print("Split-provider serving costs reconciled against sealed synthetic receipts")
           PYCODE
           docker start -ai "$container" < qualification/.github/m13-calibration/test-route-strata.py
+          bash qualification/.github/m13-independent/build_followup_meter_image.sh "$image" "$free_meter" yahoo
+          docker run --rm --network none --entrypoint python "$free_meter" -c '
+          from importlib.util import find_spec
+          import scripts.m13_free_web_search
+          assert find_spec("scripts.m13_brave_meter") is None
+          assert find_spec("scripts.m13_exa_discovery") is None
+          print("Yahoo-only image contains no paid Brave or Exa transport")
+          '
           bash qualification/.github/m13-independent/build_followup_meter_image.sh "$image" "$meter_image"
           docker run --rm --network none --entrypoint python "$meter_image" -c '
           import scripts.m13_brave_meter

@@ -22,6 +22,12 @@ BOUNDED_SPLIT_CAMPAIGN_CEILING = 491
 FOLLOWUP_SPLIT_PRIOR = 481
 FOLLOWUP_SPLIT_ALTERNATE_PAIRS = 44
 FOLLOWUP_SPLIT_ALTERNATE_LIMIT = 314
+FREE_WEB_ENGINE = "searxng-yahoo"
+FREE_WEB_SEARCH_LIMIT = 322
+FREE_WEB_BACKEND_IMAGE = (
+    "docker.io/searxng/searxng@sha256:"
+    "2c7656ab9a5f6d50783c9345174d126c070de859ac784045b603b90db7effcd0"
+)
 
 
 def expected_search_limits(allocation):
@@ -64,14 +70,17 @@ def validate_search_plan(
     separate_components=False,
     bounded_split=False,
     followup_split=False,
+    free_web=False,
 ):
     if (
         type(bounded_split) is not bool
         or type(followup_split) is not bool
-        or (bounded_split and followup_split)
-        or ((bounded_split or followup_split) and not (
-            split_discovery and paired_route and separate_components
-        ))
+        or type(free_web) is not bool
+        or sum((bounded_split, followup_split, free_web)) > 1
+        or (
+            (bounded_split or followup_split or free_web)
+            and not (split_discovery and paired_route and separate_components)
+        )
     ):
         raise ValueError(
             "The bounded splits require independent components and paired routes"
@@ -107,29 +116,36 @@ def validate_search_plan(
         ceiling = POST800_DECISION_LIMIT
     if bounded_split or followup_split:
         ceiling = BOUNDED_SPLIT_CAMPAIGN_CEILING
+    if free_web:
+        ceiling = 0
     if split_discovery and (
         approved_extension
         or purpose != "decision"
         or require_reuse == separate_components
-        or reserved_prior_attempts
-        not in (
-            157,
-            166,
-            178,
-            200,
-            226,
-            244,
-            260,
-            315,
-            345,
-            SEPARATE_PREPARATION_PRIOR,
-            BOUNDED_SPLIT_PRIOR,
-            FOLLOWUP_SPLIT_PRIOR,
+        or (
+            not free_web
+            and reserved_prior_attempts
+            not in (
+                157,
+                166,
+                178,
+                200,
+                226,
+                244,
+                260,
+                315,
+                345,
+                SEPARATE_PREPARATION_PRIOR,
+                BOUNDED_SPLIT_PRIOR,
+                FOLLOWUP_SPLIT_PRIOR,
+            )
         )
     ):
         raise ValueError("Split discovery requires its settled decision budget")
     settled_pair_count = (
-        FOLLOWUP_SPLIT_PRIOR
+        0
+        if free_web
+        else FOLLOWUP_SPLIT_PRIOR
         if followup_split
         else BOUNDED_SPLIT_PRIOR
         if bounded_split
@@ -172,7 +188,9 @@ def validate_search_plan(
     known_paths = set()
     alternate_paths = set()
     alternate_pairs = (
-        FOLLOWUP_SPLIT_ALTERNATE_PAIRS
+        46
+        if free_web
+        else FOLLOWUP_SPLIT_ALTERNATE_PAIRS
         if followup_split
         else BOUNDED_SPLIT_ALTERNATE_PAIRS
         if bounded_split
@@ -180,7 +198,18 @@ def validate_search_plan(
         if separate_components
         else 9
     )
-    if paired_route:
+    if free_web:
+        if manifest.get("qualification_route_overlay") != {
+            "schema_version": "m13-single-route-overlay/1",
+            "serving_engine": FREE_WEB_ENGINE,
+            "component_engine": FREE_WEB_ENGINE,
+            "backend_image": FREE_WEB_BACKEND_IMAGE,
+        }:
+            raise ValueError(
+                "The free launch must assign every window to pinned Yahoo search"
+            )
+        alternate_paths = {trial["allocation_path"] for trial in trials}
+    elif paired_route:
         overlay = manifest.get("qualification_route_overlay")
         if (
             not isinstance(overlay, dict)
@@ -210,12 +239,12 @@ def validate_search_plan(
             raise ValueError(
                 f"Paired-route decision requires exactly {alternate_pairs} distinct alternate pairs"
             )
-    if (
-        (bounded_split or followup_split)
-        and {trial["allocation_path"] for trial in trials[:alternate_pairs]}
-        != alternate_paths
-    ):
-        raise ValueError("The complete alternate-provider block must precede all paid pairs")
+    if (bounded_split or followup_split) and {
+        trial["allocation_path"] for trial in trials[:alternate_pairs]
+    } != alternate_paths:
+        raise ValueError(
+            "The complete alternate-provider block must precede all paid pairs"
+        )
     for trial in trials:
         relative = trial["allocation_path"]
         candidate = (root / relative).resolve(strict=True)
@@ -237,7 +266,7 @@ def validate_search_plan(
             )
         if (
             split_discovery
-            and reserved_prior_attempts >= 178
+            and (free_web or reserved_prior_attempts >= 178)
             and (
                 allocation["followup"]["elapsed_ms"] != 45_000
                 or allocation["deadline_ms"] != 120_000
@@ -246,14 +275,18 @@ def validate_search_plan(
             raise ValueError(
                 "The repaired candidate requires its rehearsed time allowance"
             )
-        if split_discovery and reserved_prior_attempts in (
-            244,
-            260,
-            315,
-            345,
-            SEPARATE_PREPARATION_PRIOR,
-            BOUNDED_SPLIT_PRIOR,
-            FOLLOWUP_SPLIT_PRIOR,
+        if split_discovery and (
+            free_web
+            or reserved_prior_attempts
+            in (
+                244,
+                260,
+                315,
+                345,
+                SEPARATE_PREPARATION_PRIOR,
+                BOUNDED_SPLIT_PRIOR,
+                FOLLOWUP_SPLIT_PRIOR,
+            )
         ):
             if frozen_components:
                 component = trial.get("component_proposal_path")
@@ -286,10 +319,10 @@ def validate_search_plan(
             raise ValueError(
                 "The runner's metered calls do not match the sealed trials"
             )
-        if followup_split:
+        if followup_split or free_web:
             alternate_projected += limits["components"]
         if paired_route and relative in alternate_paths:
-            if followup_split:
+            if followup_split or free_web:
                 alternate_projected += limits["control"] + limits["treatment"]
         else:
             projected += (
@@ -299,6 +332,10 @@ def validate_search_plan(
             )
     if followup_split and alternate_projected != FOLLOWUP_SPLIT_ALTERNATE_LIMIT:
         raise ValueError("The alternate route must match its 314-attempt allocation")
+    if free_web and (projected != 0 or alternate_projected != FREE_WEB_SEARCH_LIMIT):
+        raise ValueError(
+            "The free route requires 322 search slots and zero Brave attempts"
+        )
     if paired_route and not alternate_paths <= known_paths:
         raise ValueError("Paired-route overlay includes an unknown allocation")
     if projected + reserved_prior_attempts > ceiling:
