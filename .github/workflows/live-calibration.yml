@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -672,6 +672,56 @@ jobs:
           PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
         run: python3 qualification/.github/m13-independent/test_real_volume.py
 
+  separate-preparation-offline:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'separate_preparation_offline'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 390a6b3e71daefb74f71145002c977fe0fe1fbed
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Rehearse sealed component and budget boundaries offline
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 390a6b3e71daefb74f71145002c977fe0fe1fbed
+          test "$(git rev-parse 'HEAD^{tree}')" = c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b
+          base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+          image="m13-separate-preparation-offline:${GITHUB_RUN_ID}"
+          container=''
+          trap 'if [ -n "$container" ]; then docker rm -f "$container" >/dev/null 2>&1 || true; fi; docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build -t "$image" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$base" \
+              --build-arg M13_REVISION=390a6b3e71daefb74f71145002c977fe0fe1fbed \
+              --build-arg M13_SOURCE_TREE=c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b -
+          container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
+          docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
+          docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
+          for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py test_separate_search_policy.py test_separate_budget.py test_separate_runner.py test_separate_identity.py; do
+            docker start -ai "$container" < "qualification/.github/m13-independent/$probe"
+          done
+      - name: Verify actual isolated worker volumes
+        shell: bash
+        env:
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+        run: python3 qualification/.github/m13-independent/test_real_volume.py
+
   independent-topology:
     if: >-
       github.repository == 'groktopus/groktocrawl' &&
@@ -862,4 +912,3 @@ jobs:
         if: always() && steps.encrypted-decision-receipts.outputs.artifact-id != ''
         shell: bash
         run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
-

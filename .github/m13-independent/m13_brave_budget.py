@@ -243,9 +243,17 @@ class BraveBudget:
             recovery = self.recovery(connection)
             retry = self.retry_admission(connection)
             extension = self.extension_admission(connection)
-            authorized_split = self.successor46_admission(connection) or self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
-                connection
-            ) or self.split_confidence_admission(connection)
+            authorized_split = (
+                self.separate_preparation_admission(connection)
+                or self.successor46_admission(connection)
+                or self.independent46_admission(connection)
+                or self.fresh46_admission(connection)
+                or self.split_route46_admission(connection)
+                or self.split_post800_admission(connection)
+                or self.split_post796_admission(connection)
+                or self.split_plan_reuse_admission(connection)
+                or self.split_confidence_admission(connection)
+            )
         phases = {
             phase: {"ceiling": ceiling, "qualified": bool(ready)}
             for phase, ceiling, ready in launches
@@ -256,8 +264,11 @@ class BraveBudget:
             phases["requalification"] = {"ceiling": allowance, "qualified": bool(ready)}
         return {
             "request_limit": (
-                sum(authorized_split[1:]) if authorized_split is not None
-                else REQUEST_LIMIT if extension is None else sum(extension[1:])
+                sum(authorized_split[1:])
+                if authorized_split is not None
+                else REQUEST_LIMIT
+                if extension is None
+                else sum(extension[1:])
             ),
             "decision_extension": (
                 {
@@ -515,15 +526,20 @@ class BraveBudget:
 
     @staticmethod
     def split_recovery_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_recovery'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_recovery'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_recovery"
         ).fetchone()
 
-    def admit_split_recovery(self, launch, stopped_launch, continuation_proof, projected):
+    def admit_split_recovery(
+        self, launch, stopped_launch, continuation_proof, projected
+    ):
         if (
             not re.fullmatch(r"[a-f0-9]{64}", launch)
             or launch in {stopped_launch, continuation_proof}
@@ -548,7 +564,9 @@ class BraveBudget:
                 ).fetchone()
                 != (166, 166, 9)
             ):
-                raise ValueError("Replacement requires the exact stopped split decision")
+                raise ValueError(
+                    "Replacement requires the exact stopped split decision"
+                )
             connection.execute(
                 "CREATE TABLE split_recovery ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -571,9 +589,12 @@ class BraveBudget:
 
     @staticmethod
     def split_repair_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_repair'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_repair'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_repair"
@@ -595,7 +616,8 @@ class BraveBudget:
                 or launch == extension[0]
                 or self.continuation_admission(connection)
                 != (continuation_proof, 129, 246)
-                or self.split_recovery_admission(connection) != (stopped_launch, 166, 180)
+                or self.split_recovery_admission(connection)
+                != (stopped_launch, 166, 180)
                 or self.split_repair_admission(connection) is not None
                 or connection.execute(
                     "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
@@ -604,7 +626,9 @@ class BraveBudget:
                 ).fetchone()
                 != (178, 178, 12)
             ):
-                raise ValueError("Repair requires the exact stopped replacement decision")
+                raise ValueError(
+                    "Repair requires the exact stopped replacement decision"
+                )
             connection.execute(
                 "CREATE TABLE split_repair ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -627,9 +651,12 @@ class BraveBudget:
 
     @staticmethod
     def split_strict_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_strict'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_strict'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_strict"
@@ -660,7 +687,9 @@ class BraveBudget:
                 ).fetchone()
                 != (200, 200, 22)
             ):
-                raise ValueError("Strict verifier requires the exact stopped repair decision")
+                raise ValueError(
+                    "Strict verifier requires the exact stopped repair decision"
+                )
             connection.execute(
                 "CREATE TABLE split_strict ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -696,15 +725,20 @@ class BraveBudget:
 
     @staticmethod
     def split_confidence_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_confidence'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_confidence'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_confidence"
         ).fetchone()
 
-    def admit_split_confidence(self, launch, stopped_launch, continuation_proof, projected):
+    def admit_split_confidence(
+        self, launch, stopped_launch, continuation_proof, projected
+    ):
         if (
             not re.fullmatch(r"[a-f0-9]{64}", launch)
             or launch in {stopped_launch, continuation_proof}
@@ -729,7 +763,9 @@ class BraveBudget:
                 ).fetchone()
                 != (226, 226, 26)
             ):
-                raise ValueError("Confidence-scale run requires the exact stopped strict decision")
+                raise ValueError(
+                    "Confidence-scale run requires the exact stopped strict decision"
+                )
             connection.execute(
                 "CREATE TABLE split_confidence ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -743,8 +779,18 @@ class BraveBudget:
             # The split fence enforces the cumulative cap. The older fences still
             # require their original custody bindings on every dispatch.
             for trigger, custody, table, column in (
-                ("require_extension_launch", "extension_launch", "decision_extension", "launch_sha256"),
-                ("require_continuation_proof", "continuation_proof", "decision_continuation", "proof_sha256"),
+                (
+                    "require_extension_launch",
+                    "extension_launch",
+                    "decision_extension",
+                    "launch_sha256",
+                ),
+                (
+                    "require_continuation_proof",
+                    "continuation_proof",
+                    "decision_continuation",
+                    "proof_sha256",
+                ),
             ):
                 connection.execute(f"DROP TRIGGER {trigger}")
                 connection.execute(
@@ -764,15 +810,20 @@ class BraveBudget:
 
     @staticmethod
     def split_plan_reuse_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_plan_reuse'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_plan_reuse'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_plan_reuse"
         ).fetchone()
 
-    def admit_split_plan_reuse(self, launch, stopped_launch, continuation_proof, projected):
+    def admit_split_plan_reuse(
+        self, launch, stopped_launch, continuation_proof, projected
+    ):
         if (
             not re.fullmatch(r"[a-f0-9]{64}", launch)
             or launch in {stopped_launch, continuation_proof}
@@ -788,7 +839,8 @@ class BraveBudget:
                 or launch == extension[0]
                 or self.continuation_admission(connection)
                 != (continuation_proof, 129, 246)
-                or self.split_confidence_admission(connection) != (stopped_launch, 226, 180)
+                or self.split_confidence_admission(connection)
+                != (stopped_launch, 226, 180)
                 or self.split_plan_reuse_admission(connection) is not None
                 or connection.execute(
                     "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
@@ -797,7 +849,9 @@ class BraveBudget:
                 ).fetchone()
                 != (244, 244, 18)
             ):
-                raise ValueError("Retained-plan run requires the exact stopped confidence-scale decision")
+                raise ValueError(
+                    "Retained-plan run requires the exact stopped confidence-scale decision"
+                )
             connection.execute(
                 "CREATE TABLE split_plan_reuse ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -836,9 +890,12 @@ class BraveBudget:
                 != (248, 248, 4)
                 or connection.execute(
                     "SELECT 1 FROM sqlite_schema WHERE name = 'split_plan_resume'"
-                ).fetchone() is not None
+                ).fetchone()
+                is not None
             ):
-                raise ValueError("Retained-plan continuation requires the exact settled prefix")
+                raise ValueError(
+                    "Retained-plan continuation requires the exact settled prefix"
+                )
             connection.execute(
                 "CREATE TABLE split_plan_resume ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -850,15 +907,20 @@ class BraveBudget:
 
     @staticmethod
     def split_post796_admission(connection):
-        if connection.execute(
-            "SELECT 1 FROM sqlite_schema WHERE name = 'split_post796'"
-        ).fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_post796'"
+            ).fetchone()
+            is None
+        ):
             return None
         return connection.execute(
             "SELECT launch_sha256, prior_attempts, allowance FROM split_post796"
         ).fetchone()
 
-    def admit_split_post796(self, launch, stopped_launch, continuation_proof, projected):
+    def admit_split_post796(
+        self, launch, stopped_launch, continuation_proof, projected
+    ):
         if (
             not re.fullmatch(r"[a-f0-9]{64}", launch)
             or launch in {stopped_launch, continuation_proof}
@@ -872,19 +934,25 @@ class BraveBudget:
                 extension is None
                 or extension[1:] != (114, 270)
                 or launch == extension[0]
-                or self.continuation_admission(connection) != (continuation_proof, 129, 246)
-                or self.split_plan_reuse_admission(connection) != (stopped_launch, 244, 180)
+                or self.continuation_admission(connection)
+                != (continuation_proof, 129, 246)
+                or self.split_plan_reuse_admission(connection)
+                != (stopped_launch, 244, 180)
                 or self.split_post796_admission(connection) is not None
                 or connection.execute(
                     "SELECT launch_sha256 FROM split_plan_resume WHERE singleton = 1"
-                ).fetchone() != (stopped_launch,)
+                ).fetchone()
+                != (stopped_launch,)
                 or connection.execute(
                     "SELECT COUNT(*), COALESCE(SUM(1 - nonbillable), 0), "
                     "SUM(CASE WHEN split_launch = ? THEN 1 ELSE 0 END) FROM dispatches",
                     (stopped_launch,),
-                ).fetchone() != (260, 260, 16)
+                ).fetchone()
+                != (260, 260, 16)
             ):
-                raise ValueError("Fresh decision requires the exact settled previous run")
+                raise ValueError(
+                    "Fresh decision requires the exact settled previous run"
+                )
             connection.execute(
                 "CREATE TABLE split_post796 ("
                 "singleton INTEGER PRIMARY KEY CHECK(singleton = 1), "
@@ -907,140 +975,382 @@ class BraveBudget:
 
     @staticmethod
     def split_post800_admission(connection):
-        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name = 'split_post800'").fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'split_post800'"
+            ).fetchone()
+            is None
+        ):
             return None
-        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_post800 WHERE singleton = 1").fetchone()
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM split_post800 WHERE singleton = 1"
+        ).fetchone()
 
     def admit_split_post800(self, launch, previous, continuation_proof, projected):
-        if not all(re.fullmatch(r"[a-f0-9]{64}", v) for v in (launch, previous, continuation_proof)) or len({launch, previous, continuation_proof}) != 3 or type(projected) is not int or projected != 180:
+        if (
+            not all(
+                re.fullmatch(r"[a-f0-9]{64}", v)
+                for v in (launch, previous, continuation_proof)
+            )
+            or len({launch, previous, continuation_proof}) != 3
+            or type(projected) is not int
+            or projected != 180
+        ):
             raise ValueError("Invalid fresh decision allowance")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.split_post796_admission(connection) != (previous, 260, 180)
-                or self.continuation_admission(connection) != (continuation_proof, 129, 246)
+            if (
+                self.split_post796_admission(connection) != (previous, 260, 180)
+                or self.continuation_admission(connection)
+                != (continuation_proof, 129, 246)
                 or self.split_post800_admission(connection) is not None
-                or connection.execute("SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches", (previous,)).fetchone() != (315,315,55)):
-                raise ValueError("The previous decision or its settled ledger does not match")
-            connection.execute("CREATE TABLE split_post800 (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=315), allowance INTEGER NOT NULL CHECK(allowance=180))")
-            connection.execute("INSERT INTO split_post800 VALUES (1, ?, 315, 180)", (launch,))
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (previous,),
+                ).fetchone()
+                != (315, 315, 55)
+            ):
+                raise ValueError(
+                    "The previous decision or its settled ledger does not match"
+                )
+            connection.execute(
+                "CREATE TABLE split_post800 (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=315), allowance INTEGER NOT NULL CHECK(allowance=180))"
+            )
+            connection.execute(
+                "INSERT INTO split_post800 VALUES (1, ?, 315, 180)", (launch,)
+            )
             connection.execute("DROP TRIGGER require_split_launch")
-            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_post800 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_post800 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized decision allowance'); END")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_post800 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_post800 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized decision allowance'); END"
+            )
 
     @staticmethod
     def split_route46_admission(connection):
-        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='split_route46'").fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='split_route46'"
+            ).fetchone()
+            is None
+        ):
             return None
-        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1").fetchone()
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM split_route46 WHERE singleton=1"
+        ).fetchone()
 
     @staticmethod
     def fresh46_admission(connection):
-        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='fresh46_decision'").fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='fresh46_decision'"
+            ).fetchone()
+            is None
+        ):
             return None
-        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM fresh46_decision WHERE singleton=1").fetchone()
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM fresh46_decision WHERE singleton=1"
+        ).fetchone()
 
     def admit_fresh46(self, launch, previous, projected):
         archive = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
-        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x) for x in (launch, previous))
-            or launch == previous or type(projected) is not int or projected != 148):
+        if (
+            not all(
+                isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
+                for x in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 148
+        ):
             raise ValueError("Invalid fresh decision allowance")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            resume = connection.execute("SELECT launch_sha256,archive_sha256,prior_attempts,remaining FROM route46_resume WHERE singleton=1").fetchone()
-            if (self.split_route46_admission(connection) != (previous,337,156)
-                or resume != (previous,archive,341,152) or self.fresh46_admission(connection) is not None
-                or connection.execute("SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",(previous,)).fetchone() != (345,345,8)):
+            resume = connection.execute(
+                "SELECT launch_sha256,archive_sha256,prior_attempts,remaining FROM route46_resume WHERE singleton=1"
+            ).fetchone()
+            if (
+                self.split_route46_admission(connection) != (previous, 337, 156)
+                or resume != (previous, archive, 341, 152)
+                or self.fresh46_admission(connection) is not None
+                or connection.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (previous,),
+                ).fetchone()
+                != (345, 345, 8)
+            ):
                 raise ValueError("The stopped decision ledger does not match")
-            connection.execute("CREATE TABLE fresh46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))")
-            connection.execute("INSERT INTO fresh46_decision VALUES (1,?,345,148)",(launch,))
+            connection.execute(
+                "CREATE TABLE fresh46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))"
+            )
+            connection.execute(
+                "INSERT INTO fresh46_decision VALUES (1,?,345,148)", (launch,)
+            )
             connection.execute("DROP TRIGGER require_split_launch")
-            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM fresh46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM fresh46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the fresh decision allowance'); END")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM fresh46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM fresh46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the fresh decision allowance'); END"
+            )
 
     @staticmethod
     def independent46_admission(connection):
-        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='independent46_decision'").fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='independent46_decision'"
+            ).fetchone()
+            is None
+        ):
             return None
-        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM independent46_decision WHERE singleton=1").fetchone()
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM independent46_decision WHERE singleton=1"
+        ).fetchone()
 
     def admit_independent46(self, launch, previous, projected):
-        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x) for x in (launch, previous))
-            or launch == previous or type(projected) is not int or projected != 148):
+        if (
+            not all(
+                isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
+                for x in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 148
+        ):
             raise ValueError("Invalid independent decision allowance")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.fresh46_admission(connection) != (previous,345,148)
+            if (
+                self.fresh46_admission(connection) != (previous, 345, 148)
                 or self.independent46_admission(connection) is not None
-                or connection.execute("SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",(previous,)).fetchone() != (345,345,0)):
+                or connection.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (previous,),
+                ).fetchone()
+                != (345, 345, 0)
+            ):
                 raise ValueError("The stopped fresh decision ledger does not match")
-            connection.execute("CREATE TABLE independent46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))")
-            connection.execute("INSERT INTO independent46_decision VALUES (1,?,345,148)",(launch,))
+            connection.execute(
+                "CREATE TABLE independent46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))"
+            )
+            connection.execute(
+                "INSERT INTO independent46_decision VALUES (1,?,345,148)", (launch,)
+            )
             connection.execute("DROP TRIGGER require_split_launch")
-            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM independent46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM independent46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the independent decision allowance'); END")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM independent46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM independent46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the independent decision allowance'); END"
+            )
 
     @staticmethod
     def successor46_admission(connection):
-        if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='successor46_decision'").fetchone() is None:
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='successor46_decision'"
+            ).fetchone()
+            is None
+        ):
             return None
-        return connection.execute("SELECT launch_sha256, prior_attempts, allowance FROM successor46_decision WHERE singleton=1").fetchone()
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance FROM successor46_decision WHERE singleton=1"
+        ).fetchone()
 
     def admit_successor46(self, launch, previous, projected):
-        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x) for x in (launch, previous))
-            or launch == previous or type(projected) is not int or projected != 148):
+        if (
+            not all(
+                isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
+                for x in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 148
+        ):
             raise ValueError("Invalid successor decision allowance")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.independent46_admission(connection) != (previous,345,148)
+            if (
+                self.independent46_admission(connection) != (previous, 345, 148)
                 or self.successor46_admission(connection) is not None
-                or connection.execute("SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",(previous,)).fetchone() != (345,345,0)):
-                raise ValueError("The stopped independent decision ledger does not match")
-            connection.execute("CREATE TABLE successor46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))")
-            connection.execute("INSERT INTO successor46_decision VALUES (1,?,345,148)",(launch,))
+                or connection.execute(
+                    "SELECT COUNT(*),COALESCE(SUM(1-nonbillable),0),SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (previous,),
+                ).fetchone()
+                != (345, 345, 0)
+            ):
+                raise ValueError(
+                    "The stopped independent decision ledger does not match"
+                )
+            connection.execute(
+                "CREATE TABLE successor46_decision (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=345), allowance INTEGER NOT NULL CHECK(allowance=148))"
+            )
+            connection.execute(
+                "INSERT INTO successor46_decision VALUES (1,?,345,148)", (launch,)
+            )
             connection.execute("DROP TRIGGER require_split_launch")
-            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM successor46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM successor46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the successor decision allowance'); END")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM successor46_decision WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM successor46_decision WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the successor decision allowance'); END"
+            )
 
     def resume_successor46(self, launch, prefix_digest, projected):
-        if (not all(isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
-                    for x in (launch, prefix_digest)) or projected != 148):
+        if (
+            not all(
+                isinstance(x, str) and re.fullmatch(r"[a-f0-9]{64}", x)
+                for x in (launch, prefix_digest)
+            )
+            or projected != 148
+        ):
             raise ValueError("Invalid continuation binding")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.successor46_admission(connection) != (launch, 345, 148)
-                or connection.execute("SELECT COUNT(*) FROM dispatches").fetchone() != (345,)):
-                raise ValueError("The successor allowance has already been used or changed")
-            connection.execute("CREATE TABLE IF NOT EXISTS successor46_resume "
-                               "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
-                               "launch_sha256 TEXT NOT NULL, prefix_sha256 TEXT NOT NULL)")
-            if connection.execute("SELECT 1 FROM successor46_resume").fetchone() is not None:
+            if self.successor46_admission(connection) != (
+                launch,
+                345,
+                148,
+            ) or connection.execute("SELECT COUNT(*) FROM dispatches").fetchone() != (
+                345,
+            ):
+                raise ValueError(
+                    "The successor allowance has already been used or changed"
+                )
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS successor46_resume "
+                "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                "launch_sha256 TEXT NOT NULL, prefix_sha256 TEXT NOT NULL)"
+            )
+            if (
+                connection.execute("SELECT 1 FROM successor46_resume").fetchone()
+                is not None
+            ):
                 raise ValueError("Continuation already admitted")
-            connection.execute("INSERT INTO successor46_resume VALUES (1,?,?)", (launch, prefix_digest))
+            connection.execute(
+                "INSERT INTO successor46_resume VALUES (1,?,?)", (launch, prefix_digest)
+            )
+
+    @staticmethod
+    def separate_preparation_admission(connection):
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='separate_preparation_decision'"
+            ).fetchone()
+            is None
+        ):
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance "
+            "FROM separate_preparation_decision WHERE singleton=1"
+        ).fetchone()
+
+    def admit_separate_preparation(self, launch, previous, projected):
+        if (
+            not all(
+                isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 92
+        ):
+            raise ValueError("Invalid separate-preparation allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            counters = connection.execute(
+                "SELECT COUNT(*), SUM(1-nonbillable), "
+                "SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                (previous,),
+            ).fetchone()
+            if (
+                self.successor46_admission(connection) != (previous, 345, 148)
+                or self.separate_preparation_admission(connection) is not None
+                or counters != (399, 399, 54)
+            ):
+                raise ValueError("The stopped decision ledger does not match")
+            continuation = connection.execute(
+                "SELECT launch_sha256 FROM successor46_resume WHERE singleton=1"
+            ).fetchone()
+            if continuation != (previous,):
+                raise ValueError("Missing settled continuation binding")
+            connection.execute(
+                "CREATE TABLE separate_preparation_decision ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts=399), "
+                "allowance INTEGER NOT NULL CHECK(allowance=92))"
+            )
+            connection.execute(
+                "INSERT INTO separate_preparation_decision VALUES (1,?,399,92)",
+                (launch,),
+            )
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM separate_preparation_decision WHERE singleton=1) "
+                "OR (SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM separate_preparation_decision WHERE singleton=1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the separate-preparation allowance'); END"
+            )
 
     def admit_route46_resume(self, launch, archive, projected):
         expected = "530d79adcb403e05ef67eb004b4dd36a27702768ee5ae611cc42965cc2d4e091"
-        if (not isinstance(launch, str) or not re.fullmatch(r"[a-f0-9]{64}", launch)
-            or archive != expected or type(projected) is not int or projected != 152):
+        if (
+            not isinstance(launch, str)
+            or not re.fullmatch(r"[a-f0-9]{64}", launch)
+            or archive != expected
+            or type(projected) is not int
+            or projected != 152
+        ):
             raise ValueError("Invalid retained decision continuation")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.split_route46_admission(connection) != (launch, 337, 156)
-                or connection.execute("SELECT 1 FROM sqlite_schema WHERE name='route46_resume'").fetchone() is not None
-                or connection.execute("SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches", (launch,)).fetchone() != (341,341,4)):
+            if (
+                self.split_route46_admission(connection) != (launch, 337, 156)
+                or connection.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE name='route46_resume'"
+                ).fetchone()
+                is not None
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (launch,),
+                ).fetchone()
+                != (341, 341, 4)
+            ):
                 raise ValueError("The retained decision ledger does not match")
-            connection.execute("CREATE TABLE route46_resume (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=341), remaining INTEGER NOT NULL CHECK(remaining=152))")
-            connection.execute("INSERT INTO route46_resume VALUES (1,?,?,341,152)",(launch,archive))
+            connection.execute(
+                "CREATE TABLE route46_resume (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL, archive_sha256 TEXT NOT NULL, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=341), remaining INTEGER NOT NULL CHECK(remaining=152))"
+            )
+            connection.execute(
+                "INSERT INTO route46_resume VALUES (1,?,?,341,152)", (launch, archive)
+            )
 
     def admit_split_route46(self, launch, previous, projected):
-        if (not all(isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) for value in (launch, previous))
-            or launch == previous or type(projected) is not int or projected != 156):
+        if (
+            not all(
+                isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 156
+        ):
             raise ValueError("Invalid fresh-decision allowance")
         with closing(self.connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
-            if (self.split_post800_admission(connection) != (previous, 315, 180)
+            if (
+                self.split_post800_admission(connection) != (previous, 315, 180)
                 or self.split_route46_admission(connection) is not None
-                or connection.execute("SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches", (previous,)).fetchone() != (337,337,22)):
-                raise ValueError("The prior decision or its settled ledger does not match")
-            connection.execute("CREATE TABLE split_route46 (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=337), allowance INTEGER NOT NULL CHECK(allowance=156))")
-            connection.execute("INSERT INTO split_route46 VALUES (1, ?, 337, 156)", (launch,))
+                or connection.execute(
+                    "SELECT COUNT(*), COALESCE(SUM(1-nonbillable),0), SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                    (previous,),
+                ).fetchone()
+                != (337, 337, 22)
+            ):
+                raise ValueError(
+                    "The prior decision or its settled ledger does not match"
+                )
+            connection.execute(
+                "CREATE TABLE split_route46 (singleton INTEGER PRIMARY KEY CHECK(singleton=1), launch_sha256 TEXT NOT NULL UNIQUE, prior_attempts INTEGER NOT NULL CHECK(prior_attempts=337), allowance INTEGER NOT NULL CHECK(allowance=156))"
+            )
+            connection.execute(
+                "INSERT INTO split_route46 VALUES (1, ?, 337, 156)", (launch,)
+            )
             connection.execute("DROP TRIGGER require_split_launch")
-            connection.execute("CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_route46 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_route46 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized fresh decision allowance'); END")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches WHEN NEW.split_launch IS NOT (SELECT launch_sha256 FROM split_route46 WHERE singleton=1) OR (SELECT COUNT(*) FROM dispatches) >= (SELECT prior_attempts + allowance FROM split_route46 WHERE singleton=1) BEGIN SELECT RAISE(ABORT, 'Outside the authorized fresh decision allowance'); END"
+            )
 
     def reserve(self, identity, *, decision_retry=None):
         with closing(self.connect()) as connection, connection:
@@ -1052,9 +1362,17 @@ class BraveBudget:
                     "SELECT count(*) FROM dispatches"
                 ).fetchone()[0]
                 continuation = self.continuation_admission(connection)
-                authorized_split = self.successor46_admission(connection) or self.independent46_admission(connection) or self.fresh46_admission(connection) or self.split_route46_admission(connection) or self.split_post800_admission(connection) or self.split_post796_admission(connection) or self.split_plan_reuse_admission(
-                    connection
-                ) or self.split_confidence_admission(connection)
+                authorized_split = (
+                    self.separate_preparation_admission(connection)
+                    or self.successor46_admission(connection)
+                    or self.independent46_admission(connection)
+                    or self.fresh46_admission(connection)
+                    or self.split_route46_admission(connection)
+                    or self.split_post800_admission(connection)
+                    or self.split_post796_admission(connection)
+                    or self.split_plan_reuse_admission(connection)
+                    or self.split_confidence_admission(connection)
+                )
                 if authorized_split is None and attempted - prior_attempts >= allowance:
                     return False
                 if continuation is not None:

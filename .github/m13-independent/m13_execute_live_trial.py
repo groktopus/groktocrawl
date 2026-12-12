@@ -9,8 +9,8 @@ import re
 import shutil
 from pathlib import Path
 
+from m13_capped_search_policy import SEPARATE_PREPARATION_PRIOR, validate_search_plan
 from m13_live_docker import RESTRICTIONS, Window, docker
-from m13_capped_search_policy import validate_search_plan
 from m13_rehearse_live_routes import READY
 from m13_trial_capsule import verified_component_entries, verified_entries
 
@@ -200,7 +200,7 @@ def seal_meter_windows(arm, target, model_keeper, search_keeper, search_leaf):
             receipt.chmod(0o600)
 
 
-class IsolationFailure(RuntimeError):
+class IsolationFailure(RuntimeError):  # noqa: N818
     """The benchmark must stop before dispatching another held-out case."""
 
 
@@ -514,15 +514,17 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     params = json.loads(raw)
     serving_engine = None
     if policy.get("paired_route"):
+        separate_components = policy.get("separate_components", False)
         validate_search_plan(
             launch,
             digest,
             policy["search_max"],
-            345,
-            require_reuse=True,
+            SEPARATE_PREPARATION_PRIOR if separate_components else 345,
+            require_reuse=not separate_components,
             split_discovery=True,
             paired_route=True,
             frozen_components=policy.get("frozen_components", False),
+            separate_components=separate_components,
         )
         overlay = json.loads(manifest_bytes)["qualification_route_overlay"]
         serving_engine = (

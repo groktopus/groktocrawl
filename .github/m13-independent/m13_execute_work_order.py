@@ -12,15 +12,22 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-from m13_capped_search_policy import validate_search_plan
-from m13_model_quote import estimate as estimate_model, validate_quotes
-from m13_route46_resume import ARCHIVE as ROUTE46_ARCHIVE, load_archive as load_route46_archive, restore as restore_route46
+from m13_capped_search_policy import SEPARATE_PREPARATION_PRIOR, validate_search_plan
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
+from m13_model_quote import estimate as estimate_model
+from m13_model_quote import validate_quotes
 from m13_reconcile_completed_stages import reconciled_counts
 from m13_retained_plan_resume import ARCHIVE, FIRST, load_archive, restore_prefix
-from m13_trial_capsule import unpack_capsule, unpack_independent_capsule, verified_entries
+from m13_route46_resume import ARCHIVE as ROUTE46_ARCHIVE
+from m13_route46_resume import load_archive as load_route46_archive
+from m13_route46_resume import restore as restore_route46
+from m13_trial_capsule import (
+    unpack_capsule,
+    unpack_independent_capsule,
+    verified_entries,
+)
 
 
 def digest(body):
@@ -309,6 +316,10 @@ if config["action"] == "admit":
         budget.admit_decision_extension(
             config["digest"], previous["stopped_launch_sha256"], previous["stopped_dossier_sha256"],
         )
+    elif config["phase"] == "separate-preparation46":
+        budget.admit_separate_preparation(
+            config["digest"], config["decision_retry"]["previous"], config["projected"]
+        )
     elif config["phase"] == "successor46-resume":
         budget.resume_successor46(config["digest"], config["decision_retry"]["prefix_sha256"], config["projected"])
     elif config["phase"] == "successor46":
@@ -419,7 +430,12 @@ def execute_batch(root, launch, launch_sha, policy):
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
     route46_resume = workflow_phase == "route46-resume"
     successor_resume = workflow_phase == "successor46-resume"
-    independent46 = workflow_phase in {"independent46", "successor46", "successor46-resume"}
+    separate_components = workflow_phase == "separate-preparation46"
+    independent46 = separate_components or workflow_phase in {
+        "independent46",
+        "successor46",
+        "successor46-resume",
+    }
     route46 = workflow_phase == "fresh46" or independent46
     if manifest["purpose"] == "decision":
         if (
@@ -443,7 +459,10 @@ def execute_batch(root, launch, launch_sha, policy):
         if policy.get("route46_resume_archive_sha256") != ROUTE46_ARCHIVE:
             raise ValueError("Continuation requires the bound terminal prefix")
         retained_case, retained_trial = restore_route46(
-            root, manifest, launch_sha, load_route46_archive(os.environ["M13_CANDIDATE_IMAGE"])
+            root,
+            manifest,
+            launch_sha,
+            load_route46_archive(os.environ["M13_CANDIDATE_IMAGE"]),
         )
     elif resuming:
         if policy.get("retained_prefix_sha256") != ARCHIVE:
@@ -503,13 +522,17 @@ def execute_batch(root, launch, launch_sha, policy):
         "independent46",
         "successor46",
         "successor46-resume",
+        "separate-preparation46",
     }
     policy["paired_route"] = route46
+    policy["separate_components"] = separate_components
     if policy.get("frozen_components", False) is not independent46:
         raise ValueError("Frozen components require their admitted phase")
     if route46:
-        validate_quotes(policy.get("model_gateway_quotes"),
-                        (os.environ["M13_MODEL_ALIAS"], os.environ["M13_VERIFIER_ALIAS"]))
+        validate_quotes(
+            policy.get("model_gateway_quotes"),
+            (os.environ["M13_MODEL_ALIAS"], os.environ["M13_VERIFIER_ALIAS"]),
+        )
     if policy.get("discovery_engine") != (
         "bing-rss" if policy["split_discovery"] else None
     ):
@@ -525,22 +548,29 @@ def execute_batch(root, launch, launch_sha, policy):
             raise ValueError(
                 "Split decision requires the verified strict response format"
             )
+        settled = (
+            341 if route46_resume else 345 if route46 else 248 if resuming else 315
+        )
+        if separate_components:
+            settled = SEPARATE_PREPARATION_PRIOR
         if (
             phase != "decision"
             or retry is not None
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"]
-            != (341 if route46_resume else 345 if route46 else 248 if resuming else 315)
-            or budget["attempted_requests"]
-            != (341 if route46_resume else 345 if route46 else 248 if resuming else 315)
+            or budget["retained_reservations"] != settled
+            or budget["attempted_requests"] != settled
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
             )
         phase = workflow_phase
-        prior = 345 if route46 else 244 if resuming else 315
+        prior = (
+            SEPARATE_PREPARATION_PRIOR
+            if separate_components
+            else (345 if route46 else 244 if resuming else 315)
+        )
         retry = {
             "proof": "8d36262ddb872af83fddcf96569f2575e3efeba47ac63edd5ead2a45e50f9183",
             "stopped_launch": "ebd22ac2f0580dd4e6bb7a25c5747811500754343bbcad2996a243bf07b89789",
@@ -551,17 +581,35 @@ def execute_batch(root, launch, launch_sha, policy):
             retry = {"archive_sha256": ROUTE46_ARCHIVE}
         elif successor_resume:
             prefix = policy["retained_prefix"]
-            if (set(prefix) != {"launch_sha256", "archive_sha256", "completed", "ungradable"}
+            if (
+                set(prefix)
+                != {"launch_sha256", "archive_sha256", "completed", "ungradable"}
                 or prefix["launch_sha256"] != launch_sha
                 or not re.fullmatch(r"[a-f0-9]{64}", prefix["archive_sha256"])
-                or prefix["completed"] != 9 or prefix["ungradable"] != {}
+                or prefix["completed"] != 9
+                or prefix["ungradable"] != {}
                 or {row["allocation_path"] for row in manifest["trials"][:9]}
-                    != set(manifest["qualification_route_overlay"]["alternate_allocation_paths"])):
-                raise ValueError("Continuation requires the exact completed Bing prefix")
+                != set(
+                    manifest["qualification_route_overlay"][
+                        "alternate_allocation_paths"
+                    ]
+                )
+            ):
+                raise ValueError(
+                    "Continuation requires the exact completed Bing prefix"
+                )
             pending = manifest["trials"][9:]
             retry = {"prefix_sha256": prefix["archive_sha256"]}
         elif route46:
-            previous = policy.get("independent46_previous_sha256" if independent46 else "fresh46_previous_sha256")
+            if separate_components:
+                previous_key = "separate_preparation_previous_sha256"
+            else:
+                previous_key = (
+                    "independent46_previous_sha256"
+                    if independent46
+                    else "fresh46_previous_sha256"
+                )
+            previous = policy.get(previous_key)
             if not isinstance(previous, str) or not re.fullmatch(
                 r"[a-f0-9]{64}", previous
             ):
@@ -620,11 +668,12 @@ def execute_batch(root, launch, launch_sha, policy):
         launch_sha,
         policy["search_max"],
         prior,
-        require_reuse=retry is not None,
+        require_reuse=retry is not None and not separate_components,
         approved_extension=phase in ("decision-extension", "decision-continuation"),
         split_discovery=policy["split_discovery"],
         paired_route=route46,
         frozen_components=independent46,
+        separate_components=separate_components,
     )
     if resuming:
         if projected != 180:
@@ -641,13 +690,29 @@ def execute_batch(root, launch, launch_sha, policy):
     statuses = {}
     if route46_resume:
         first = manifest["trials"][0]
-        if (not combined_accounting_available(retained_trial, retained_case)
-            or not combined_completion_counts_available(retained_trial, retained_case, first["research_id"])
-            or not has_component_receipts(retained_trial / "receipts", retained_case, first["research_id"])
-            or any(estimate_model(retained_trial / "meter" / arm / "model", policy["model_gateway_quotes"]) is None
-                   for arm in ("control", "treatment"))):
-            raise ValueError("The retained terminal pair cannot satisfy decision accounting")
-        known_failures.update(ungradable_comparisons(retained_trial / "receipts", retained_case))
+        if (
+            not combined_accounting_available(retained_trial, retained_case)
+            or not combined_completion_counts_available(
+                retained_trial, retained_case, first["research_id"]
+            )
+            or not has_component_receipts(
+                retained_trial / "receipts", retained_case, first["research_id"]
+            )
+            or any(
+                estimate_model(
+                    retained_trial / "meter" / arm / "model",
+                    policy["model_gateway_quotes"],
+                )
+                is None
+                for arm in ("control", "treatment")
+            )
+        ):
+            raise ValueError(
+                "The retained terminal pair cannot satisfy decision accounting"
+            )
+        known_failures.update(
+            ungradable_comparisons(retained_trial / "receipts", retained_case)
+        )
         statuses["receipt_collected"] = 1
     campaign_ledger(
         "admit",
@@ -720,7 +785,12 @@ def execute_batch(root, launch, launch_sha, policy):
             if not combined_accounting_available(trials / case, case):
                 return statuses, "combined_accounting_unavailable"
             if route46 and any(
-                estimate_model(trials / case / "meter" / arm / "model", policy["model_gateway_quotes"], route_estimate=successor_resume) is None
+                estimate_model(
+                    trials / case / "meter" / arm / "model",
+                    policy["model_gateway_quotes"],
+                    route_estimate=successor_resume or separate_components,
+                )
+                is None
                 for arm in ("control", "treatment")
             ):
                 return statuses, "quoted_model_cost_unavailable"
@@ -755,7 +825,12 @@ def main():
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
         capsule = os.environ.pop("M13_TRIAL_CAPSULE")
-        if os.environ.get("M13_ADMITTED_PHASE") in {"independent46", "successor46", "successor46-resume"}:
+        if os.environ.get("M13_ADMITTED_PHASE") in {
+            "independent46",
+            "successor46",
+            "successor46-resume",
+            "separate-preparation46",
+        }:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
             unpack_capsule(capsule.encode(), launch, args.launch_sha256)
@@ -774,6 +849,7 @@ def main():
             "independent46": "decision",
             "successor46": "decision",
             "successor46-resume": "decision",
+            "separate-preparation46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

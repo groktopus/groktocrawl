@@ -14,6 +14,8 @@ PHASE_MAX_TRIALS = {"calibration": 2, "decision": 45}
 EXPECTED_PREPARATION = 1
 EXPECTED_FOLLOWUP = 1
 EXPECTED_COMBINED_ARM = 2
+SEPARATE_PREPARATION_PRIOR = 399
+SEPARATE_PREPARATION_ALTERNATE_PAIRS = 23
 
 
 def expected_search_limits(allocation):
@@ -53,6 +55,7 @@ def validate_search_plan(
     split_discovery=False,
     paired_route=False,
     frozen_components=False,
+    separate_components=False,
 ):
     root = Path(launch_dir).resolve(strict=True)
     raw = (root / "launch.json").read_bytes()
@@ -77,24 +80,38 @@ def validate_search_plan(
         ceiling = RETAINED_PLAN_SPLIT_LIMIT
     if split_discovery and reserved_prior_attempts == 260:
         ceiling = PROPOSED_DECISION_LIMIT
-    if split_discovery and reserved_prior_attempts in (315, 345):
+    if split_discovery and reserved_prior_attempts in (
+        315,
+        345,
+        SEPARATE_PREPARATION_PRIOR,
+    ):
         ceiling = POST800_DECISION_LIMIT
     if split_discovery and (
         approved_extension
         or purpose != "decision"
-        or not require_reuse
-        or reserved_prior_attempts not in (157, 166, 178, 200, 226, 244, 260, 315, 345)
+        or require_reuse == separate_components
+        or reserved_prior_attempts
+        not in (157, 166, 178, 200, 226, 244, 260, 315, 345, SEPARATE_PREPARATION_PRIOR)
     ):
         raise ValueError("Split discovery requires its settled decision budget")
+    settled_pair_count = SEPARATE_PREPARATION_PRIOR if separate_components else 345
     if paired_route and (
-        not split_discovery or not require_reuse or reserved_prior_attempts != 345
+        not split_discovery or reserved_prior_attempts != settled_pair_count
     ):
         raise ValueError("Paired-route decision requires the settled split ledger")
     if type(frozen_components) is not bool:
         raise ValueError("Invalid frozen component policy")
-    if frozen_components and (not paired_route or reserved_prior_attempts != 345):
+    if frozen_components and not paired_route:
         raise ValueError("Frozen components require the paired-route budget")
-    if reserved_prior_attempts == 345 and not paired_route:
+    if type(separate_components) is not bool or (
+        separate_components and not (paired_route and frozen_components)
+    ):
+        raise ValueError(
+            "Separate component preparation requires its frozen split-route plan"
+        )
+    if reserved_prior_attempts in (345, SEPARATE_PREPARATION_PRIOR) and (
+        not paired_route or reserved_prior_attempts != settled_pair_count
+    ):
         raise ValueError("The settled ledger requires the paired-route decision")
     if approved_extension and (
         purpose != "decision" or not require_reuse or reserved_prior_attempts != 114
@@ -108,6 +125,7 @@ def validate_search_plan(
     projected = 0
     known_paths = set()
     alternate_paths = set()
+    alternate_pairs = SEPARATE_PREPARATION_ALTERNATE_PAIRS if separate_components else 9
     if paired_route:
         overlay = manifest.get("qualification_route_overlay")
         if (
@@ -130,9 +148,12 @@ def validate_search_plan(
         ):
             raise ValueError("Invalid paired-serving-route overlay")
         alternate_paths = set(overlay["alternate_allocation_paths"])
-        if len(alternate_paths) != 9 or len(overlay["alternate_allocation_paths"]) != 9:
+        if (
+            len(alternate_paths) != alternate_pairs
+            or len(overlay["alternate_allocation_paths"]) != alternate_pairs
+        ):
             raise ValueError(
-                "Paired-route decision requires exactly nine distinct alternate pairs"
+                f"Paired-route decision requires exactly {alternate_pairs} distinct alternate pairs"
             )
     for trial in trials:
         relative = trial["allocation_path"]
@@ -147,6 +168,13 @@ def validate_search_plan(
         if require_reuse and allocation.get("reuse_combined_first_pass") is not True:
             raise ValueError("Every reduced trial must reuse the combined first pass")
         if (
+            separate_components
+            and allocation.get("reuse_combined_first_pass", False) is not False
+        ):
+            raise ValueError(
+                "Separate component preparation cannot reuse the serving first pass"
+            )
+        if (
             split_discovery
             and reserved_prior_attempts >= 178
             and (
@@ -157,20 +185,30 @@ def validate_search_plan(
             raise ValueError(
                 "The repaired candidate requires its rehearsed time allowance"
             )
-        if (
-            split_discovery
-            and reserved_prior_attempts in (244, 260, 315, 345)
+        if split_discovery and reserved_prior_attempts in (
+            244,
+            260,
+            315,
+            345,
+            SEPARATE_PREPARATION_PRIOR,
         ):
             if frozen_components:
                 component = trial.get("component_proposal_path")
-                expected_component = relative.replace("cases/", "component-proposals/", 1)
-                if (allocation.get("reuse_combined_claim_plan", False) is not False
+                expected_component = relative.replace(
+                    "cases/", "component-proposals/", 1
+                )
+                if (
+                    allocation.get("reuse_combined_claim_plan", False) is not False
                     or component != expected_component
-                    or not isinstance(trial.get("component_proposal_sha256"), str)):
+                    or not isinstance(trial.get("component_proposal_sha256"), str)
+                ):
                     raise ValueError("Invalid independent component binding")
                 component_file = (root / component).resolve(strict=True)
-                if (not component_file.is_relative_to(root / "component-proposals")
-                    or hashlib.sha256(component_file.read_bytes()).hexdigest() != trial["component_proposal_sha256"]):
+                if (
+                    not component_file.is_relative_to(root / "component-proposals")
+                    or hashlib.sha256(component_file.read_bytes()).hexdigest()
+                    != trial["component_proposal_sha256"]
+                ):
                     raise ValueError("Independent component input changed")
             elif allocation.get("reuse_combined_claim_plan") is not True:
                 raise ValueError(
@@ -197,6 +235,11 @@ def validate_search_plan(
         raise ValueError("The launch would exceed the remaining Brave budget")
     if approved_extension and projected != 270:
         raise ValueError("The extension requires the frozen 270-attempt allocation")
-    if split_discovery and projected != (148 if paired_route else 180):
+    expected_projection = (
+        EXPECTED_COMBINED_ARM * 2 * (expected_trials - alternate_pairs)
+        if paired_route
+        else 180
+    )
+    if split_discovery and projected != expected_projection:
         raise ValueError("Split decision does not match its authorized ceiling")
     return projected
