@@ -408,13 +408,13 @@ jobs:
     permissions:
       contents: read
     env:
-      M13_CANDIDATE_REVISION: a678d60802a99a166938af59cd98ca2c85641e97
+      M13_CANDIDATE_REVISION: dc81b56cd15f8f8238830baf454d362a045dd2a3
       M13_CANDIDATE_IMAGE: m13-verifier-format-candidate:${{ github.run_id }}
       BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: a678d60802a99a166938af59cd98ca2c85641e97
+          ref: dc81b56cd15f8f8238830baf454d362a045dd2a3
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -428,7 +428,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           tree="$(git rev-parse 'HEAD^{tree}')"
-          test "$tree" = 43bbcc4d07d8b9079019cb45b61d289f2124285d
+          test "$tree" = 086e22314182eda326983dc83ef8d9f5e2ea912e
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
@@ -441,7 +441,7 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Compare verifier response formats on synthetic evidence
+      - name: Check verifier support and explicit exclusions on synthetic evidence
         env:
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
