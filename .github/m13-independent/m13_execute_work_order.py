@@ -966,6 +966,14 @@ def execute_batch(root, launch, launch_sha, policy):
     return statuses, None
 
 
+def record_followup_terminal(root, terminal):
+    status_dir = root / "trial-status"
+    status_dir.mkdir(mode=0o700, exist_ok=True)
+    with (status_dir / "runner-terminal.private.json").open("x") as stream:
+        json.dump(terminal, stream)
+        stream.write("\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
@@ -981,12 +989,14 @@ def main():
             "Encrypted receipts must live outside the raw evidence directory"
         )
     args.root.mkdir(mode=0o700, exist_ok=False)
+    workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
+    private_terminal = workflow_phase == "followup-split46"
     try:
         policy = read_bound(args.policy, args.policy_sha256)
         launch = args.root / "launch"
         # Reference judgments and the decryption key stay with the operator.
         capsule = os.environ.pop("M13_TRIAL_CAPSULE")
-        if os.environ.get("M13_ADMITTED_PHASE") in {
+        if workflow_phase in {
             "independent46",
             "successor46",
             "successor46-resume",
@@ -1000,7 +1010,6 @@ def main():
             unpack_capsule(capsule.encode(), launch, args.launch_sha256)
         del capsule
         manifest = json.loads((launch / "launch.json").read_bytes())
-        workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
         purpose = {
             "requalification": "calibration",
             "decision-retry": "decision",
@@ -1026,17 +1035,30 @@ def main():
         statuses, stop_reason = execute_batch(
             args.root, launch, args.launch_sha256, policy
         )
-        sys.stdout.write(
-            json.dumps(
-                {
-                    "launch_sha256": args.launch_sha256,
-                    "trial_outcomes": statuses,
-                    "stop_reason": stop_reason,
-                    "brave_campaign": campaign_ledger("status"),
-                }
-            )
-            + "\n"
+        terminal = {
+            "launch_sha256": args.launch_sha256,
+            "trial_outcomes": statuses,
+            "stop_reason": stop_reason,
+            "brave_campaign": campaign_ledger("status"),
+        }
+    except Exception as error:
+        if not private_terminal:
+            raise
+        record_followup_terminal(
+            args.root,
+            {
+                "launch_sha256": args.launch_sha256,
+                "error_type": type(error).__name__,
+            },
         )
+        raise SystemExit(
+            "Follow-up qualification failed. See the encrypted receipt."
+        ) from None
+    else:
+        if private_terminal:
+            record_followup_terminal(args.root, terminal)
+        else:
+            sys.stdout.write(json.dumps(terminal) + "\n")
         if stop_reason == "calibration_incomplete":
             raise SystemExit("Development qualification did not complete")
     finally:

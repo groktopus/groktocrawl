@@ -949,6 +949,12 @@ jobs:
           docker start -ai "$container" < qualification/.github/m13-calibration/test-route-strata.py
           PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
             python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image"
+      - name: Verify encrypted follow-up terminal evidence
+        shell: bash
+        env:
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 qualification/.github/m13-independent/test_followup_terminal_custody.py
       - name: Verify actual isolated worker volumes
         shell: bash
         env:
