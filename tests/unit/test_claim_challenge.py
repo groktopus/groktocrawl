@@ -517,6 +517,21 @@ async def test_strict_passage_roles_bind_exactly_once_to_admitted_labels(
     assert result.response_format == route.response_format
     assert result.input_digest == packet.input_digest()
     assert result.invalid_output_stage == invalid_stage
+    if invalid_stage == "passages":
+        returned_labels = json.loads(roles).keys()
+        expected_rejection = (
+            "label_coverage"
+            if returned_labels != {"p1", "p2"}
+            else "support_missing"
+            if verdict == "supported"
+            else "contradiction_missing"
+        )
+        assert result.passage_rejection == expected_rejection
+        old_receipt = result.model_dump(exclude={"passage_rejection"})
+        assert type(result).model_validate(old_receipt).passage_rejection is None
+    else:
+        assert result.passage_rejection is None
+        assert "passage_rejection" not in result.model_dump()
     if expected is None:
         assert result.status == "invalid_output"
         assert result.assessment is None
