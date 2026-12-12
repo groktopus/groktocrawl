@@ -556,7 +556,16 @@ def run_components(options, allocation, root, trial, *, retained_preparation=Non
             check_development_component_receipts(root / "receipts", options["trial_id"])
 
 
-def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None):
+def execute(
+    launch,
+    digest,
+    trial_id,
+    root,
+    policy,
+    *,
+    retained_preparation=None,
+    recover_components=False,
+):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, digest)
     component_entries = verified_component_entries(manifest_bytes, digest)
@@ -615,7 +624,17 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
             if expected_path in overlay["alternate_allocation_paths"]
             else "brave"
         )
-    if retained_preparation is None:
+    if recover_components:
+        if (
+            not free_web
+            or retained_preparation is not None
+            or not (root / "prior-component-attempt" / "recovery-intent.json").is_file()
+            or (root / "component-meter").exists()
+        ):
+            raise ValueError(
+                "A component recovery requires its authenticated retained trial"
+            )
+    elif retained_preparation is None:
         root.mkdir(mode=0o700, exist_ok=False)
     elif retained_preparation.parent != root / "receipts":
         raise ValueError("Retained preparation belongs to a different trial")
@@ -652,7 +671,7 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
         "deadline_ms": params["deadline_ms"],
     }
     try:
-        if retained_preparation is None:
+        if retained_preparation is None and not recover_components:
             run_combined(options, private, root)
         run_components(
             options, private, root, trial, retained_preparation=retained_preparation

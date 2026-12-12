@@ -31,6 +31,9 @@ def restore(root, manifest, launch_sha, path, admitted):
 
 
 def restore_into(root, manifest, launch_sha, path, admitted):
+    recovery = admitted.get("recover_components", False)
+    if type(recovery) is not bool:
+        raise ValueError("Invalid free-search component recovery policy")
     info = path.lstat()
     if (
         not stat.S_ISREG(info.st_mode)
@@ -78,7 +81,8 @@ def restore_into(root, manifest, launch_sha, path, admitted):
                         and (
                             parts[1] in journals
                             or re.fullmatch(
-                                r"prior-terminal(?:-[0-9]{2})?\.private\.json", parts[1]
+                                r"prior-terminal(?:-[0-9]{2}(?:-recovered)?)?\.private\.json",
+                                parts[1],
                             )
                         )
                     )
@@ -100,24 +104,43 @@ def restore_into(root, manifest, launch_sha, path, admitted):
     observed = root / "trial-status"
     terminal_path = observed / "runner-terminal.private.json"
     terminal = load(terminal_path)
+    expected_outcomes = {"receipt_collected": count}
+    if recovery:
+        expected_outcomes = {
+            "receipt_collected": count - 1,
+            "terminal_evidence_incomplete": 1,
+        }
+    stop = terminal["stop_reason"]
+    allowed_stops = (
+        {"alternate_serving_unavailable"}
+        if recovery
+        else {
+            "alternate_discovery_unavailable",
+            "alternate_serving_unavailable",
+            "component_recovery_complete",
+        }
+    )
     if (
         terminal["launch_sha256"] != launch_sha
         or terminal["brave_attempts"] != 0
-        or terminal["stop_reason"]
-        not in {"alternate_discovery_unavailable", "alternate_serving_unavailable"}
-        or terminal["trial_outcomes"] != {"receipt_collected": count}
+        or stop not in allowed_stops
+        or terminal["trial_outcomes"] != expected_outcomes
     ):
         raise ValueError("Only a settled zero-Brave route stop can be continued")
     attempts = 0
     unavailable = False
     for row in retained:
         pair = trial_id(row)
+        last = pair == trial_id(retained[-1])
+        outcome = (
+            "terminal_evidence_incomplete" if recovery and last else "receipt_collected"
+        )
         if load(observed / f"{pair}.intent.json") != {
             "trial": pair,
             "launch_sha256": launch_sha,
         } or load(observed / f"{pair}.result.json") != {
             "trial": pair,
-            "outcome": "receipt_collected",
+            "outcome": outcome,
         }:
             raise ValueError("Retained trial journal does not match the launch")
         trial = root / "trials" / pair
@@ -136,7 +159,17 @@ def restore_into(root, manifest, launch_sha, path, admitted):
             raise ValueError("Retained endpoints do not match the launch")
         settled = settled_pair_searches(trial, pair)
         attempts += sum(len(rows) for rows in settled.values())
-        if pair == trial_id(retained[-1]):
+        if last:
+            if recovery:
+                interrupted_component(trial, pair)
+            if stop == "component_recovery_complete" and load(
+                trial / "prior-component-attempt" / "recovery-result.json"
+            ) != {
+                "trial": pair,
+                "launch_sha256": launch_sha,
+                "outcome": "receipt_collected",
+            }:
+                raise ValueError("Component recovery lacks its terminal record")
             unavailable = any(
                 not delivered
                 for rows in settled.values()
@@ -145,7 +178,8 @@ def restore_into(root, manifest, launch_sha, path, admitted):
     if (
         not unavailable
         or attempts != admitted["settled_free_attempts"]
-        or attempts + 7 * (len(manifest["trials"]) - count) > FREE_WEB_SEARCH_LIMIT
+        or attempts + 7 * (len(manifest["trials"]) - count) + (3 if recovery else 0)
+        > FREE_WEB_SEARCH_LIMIT
     ):
         raise ValueError(
             "Retained usage does not match the admitted free-search budget"
@@ -160,7 +194,11 @@ def restore_into(root, manifest, launch_sha, path, admitted):
             or not 0 < older < count
         ):
             raise ValueError("Retained stop history does not match the settled prefix")
-    terminal_path.rename(observed / f"prior-terminal-{count:02d}.private.json")
+    suffix = "-recovered" if stop == "component_recovery_complete" else ""
+    destination = observed / f"prior-terminal-{count:02d}{suffix}.private.json"
+    if destination.exists():
+        raise ValueError("Duplicate free-search terminal record")
+    terminal_path.rename(destination)
     return retained
 
 
@@ -211,3 +249,72 @@ def settled_pair_searches(trial, pair):
             result[token] = delivered
         settled[f"{pair}:{arm}"] = result
     return settled
+
+
+def interrupted_component(trial, pair):
+    """Identify a settled preparation with no dispatched component searches or comparisons."""
+    directory = trial / "component-meter"
+    if (
+        (trial / "prior-component-attempt").exists()
+        or {path.name for path in directory.iterdir()} != {"model", "search"}
+        or any((directory / "search").iterdir())
+        or not any(
+            not delivered
+            for arm, entries in settled_pair_searches(trial, pair).items()
+            if arm.rsplit(":", 1)[1] != "components"
+            for delivered in entries.values()
+        )
+    ):
+        raise ValueError(
+            "Recovery requires a settled serving refusal and an untouched search window"
+        )
+
+    receipts = trial / "receipts"
+    preparation = [
+        marker
+        for marker in receipts.iterdir()
+        if marker.name not in {f"deep-{pair}", f"combined-{pair}"}
+    ]
+    if (
+        len(preparation) != 1
+        or not re.fullmatch(r"\.[0-9a-f]{64}\.json\.started", preparation[0].name)
+        or not preparation[0].is_file()
+        or preparation[0].stat().st_size != 0
+    ):
+        raise ValueError(
+            "The interrupted preparation already produced decision evidence"
+        )
+    if any(
+        load(receipts / f"deep-{pair}" / f"{arm}.json")["status"] != "completed"
+        for arm in ("control", "treatment")
+    ):
+        raise ValueError(
+            "The retained serving comparison must have completed both arms"
+        )
+
+    model = directory / "model"
+    files = {path.name for path in model.iterdir()}
+    intents = {
+        name.removesuffix(".intent.json")
+        for name in files
+        if name.endswith(".intent.json")
+    }
+    if len(intents) != 1 or files != {
+        f"{token}.{suffix}" for token in intents for suffix in ("intent.json", "json")
+    }:
+        raise ValueError("The interrupted preparation has unaccounted model requests")
+    (token,) = intents
+    intent = load(model / f"{token}.intent.json")
+    response = load(model / f"{token}.json")
+    if (
+        not re.fullmatch(r"[0-9a-f]{32}", token)
+        or response.get("upstream_status") != 200
+        or response.get("delivered") is not True
+        or response.get("requested_model") != intent["model"]
+        or any(
+            type(response.get(field)) is not int or response[field] < 0
+            for field in ("input_tokens", "output_tokens")
+        )
+    ):
+        raise ValueError("The first preparation has no settled model receipt")
+    return preparation[0]

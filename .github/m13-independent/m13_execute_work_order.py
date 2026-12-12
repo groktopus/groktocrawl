@@ -22,8 +22,8 @@ from m13_capped_search_policy import (
 )
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
+from m13_free_web_resume import interrupted_component, settled_pair_searches
 from m13_free_web_resume import restore as restore_free_prefix
-from m13_free_web_resume import settled_pair_searches
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
 from m13_local_model_route import load_free_provider_config
 from m13_model_quote import estimate as estimate_model
@@ -559,6 +559,73 @@ FreeWebBudget(Path("/alternate-budget/search.sqlite3"), launch_sha).close_settle
     )
 
 
+def recover_component_pair(root, launch, launch_sha, row, policy):
+    """Recover only the comparison that stopped before any component search."""
+    case = f"{row['case_id']}-{row['repetition']:02d}"
+    trial = root / "trials" / case
+    observed = root / "trial-status" / f"{case}.result.json"
+    marker = interrupted_component(trial, case)
+    if (
+        not combined_accounting_available(trial, case)
+        or not combined_completion_counts_available(trial, case, row["research_id"])
+        or any(
+            estimate_model(
+                trial / "meter" / arm / "model", policy["model_gateway_quotes"]
+            )
+            is None
+            for arm in ("control", "treatment")
+        )
+    ):
+        raise ValueError("The serving pair is missing required accounting")
+    cap = policy["model_max"]["components"]
+    if type(cap) is not int or cap <= 1:
+        raise ValueError("The component model limit leaves no recovery allowance")
+    retained = trial / "prior-component-attempt"
+    retained.mkdir(mode=0o700)
+    (trial / "component-meter").rename(retained / "component-meter")
+    marker.rename(retained / marker.name)
+    shutil.copyfile(observed, retained / "trial-result.json")
+    record = {"trial": case, "launch_sha256": launch_sha}
+    with (retained / "recovery-intent.json").open("x") as file:
+        json.dump(
+            {**record, "prior_model_calls": 1, "maximum_new_model_calls": cap - 1}, file
+        )
+        file.flush()
+        os.fsync(file.fileno())
+    recovered_policy = {
+        **policy,
+        "model_max": {**policy["model_max"], "components": cap - 1},
+    }
+    execute(launch, launch_sha, case, trial, recovered_policy, recover_components=True)
+    settled_pair_searches(trial, case)
+    model_ledger = trial / "component-meter" / "model"
+    model_intents = tuple(model_ledger.glob("*.intent.json"))
+    if (
+        not 0 < len(model_intents) < cap
+        or len(list(model_ledger.iterdir())) != 2 * len(model_intents)
+        or any(
+            not intent.with_name(
+                intent.name.removesuffix(".intent.json") + ".json"
+            ).is_file()
+            for intent in model_intents
+        )
+    ):
+        raise ValueError(
+            "Recovered component model requests lack bounded terminal receipts"
+        )
+    if not has_component_receipts(trial / "receipts", case, row["research_id"]):
+        raise ValueError("Recovered component comparison is missing its input receipts")
+    outcome = "receipt_collected"
+    with (retained / "recovery-result.json").open("x") as file:
+        json.dump({**record, "outcome": outcome}, file)
+    updated = observed.with_name(f"{case}.component-result.pending")
+    with updated.open("x") as file:
+        json.dump({"trial": case, "outcome": outcome}, file)
+        file.flush()
+        os.fsync(file.fileno())
+    updated.replace(observed)
+
+
 def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
@@ -961,8 +1028,13 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
             ungradable_comparisons(retained_trial / "receipts", retained_case)
         )
         statuses["receipt_collected"] = 1
+    recover_last = (
+        retained_policy is not None
+        and retained_policy.get("recover_components") is True
+    )
+    complete_prefix = retained_free[:-1] if recover_last else retained_free
     closed_windows = []
-    for row in retained_free:
+    for row in complete_prefix:
         case = f"{row['case_id']}-{row['repetition']:02d}"
         trial = trials / case
         if not combined_accounting_available(trial, case) or not has_component_receipts(
@@ -973,8 +1045,13 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
         closed_windows.extend(
             f"{case}:{arm}" for arm in ("control", "treatment", "components")
         )
-    if retained_free:
-        statuses["receipt_collected"] = len(retained_free)
+    if complete_prefix:
+        statuses["receipt_collected"] = len(complete_prefix)
+    if recover_last:
+        row = retained_free[-1]
+        case = f"{row['case_id']}-{row['repetition']:02d}"
+        closed_windows.extend(f"{case}:{arm}" for arm in ("control", "treatment"))
+        statuses["terminal_evidence_incomplete"] = 1
     receipt_engine = (
         {"engine": expected_discovery} if followup_split or free_web else {}
     )
@@ -1002,6 +1079,18 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
                 captured_replay=captured,
                 decision_retry=retry,
             )
+        if recover_last:
+            try:
+                recover_component_pair(
+                    root, launch, launch_sha, retained_free[-1], policy
+                )
+            except IsolationFailure:
+                raise
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return statuses, "component_recovery_incomplete"
+            del statuses["terminal_evidence_incomplete"]
+            statuses["receipt_collected"] = len(retained_free)
+            return statuses, "component_recovery_complete"
         # Stop when a frozen release gate can no longer pass.
         required_pairs = (9 * len(entries) + 9) // 10
         for row in pending:
