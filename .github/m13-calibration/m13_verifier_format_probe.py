@@ -83,6 +83,45 @@ async def run():
             ("historical_issue_only", claim, (issue,), "unresolved", None),
             ("current_manual", claim, (issue, manual), "contradicted", manual),
         )
+    if "__M13_PUBLIC_CASE__" == "verifier_scope_routes":
+        adjacent = capture(
+            "in-transaction-savepoints",
+            "AsterDB 4.1 savepoints within the same transaction preserve writes that "
+            "the current transaction has not yet committed.",
+            origin="synthetic-asterdb",
+        )
+        boundary = capture(
+            "cross-transaction-snapshot",
+            "AsterDB 4.1 snapshots restored into a new transaction contain only writes "
+            "committed by the snapshot timestamp. Uncommitted writes are excluded even "
+            "when their writer created the snapshot.",
+            origin="synthetic-asterdb",
+        )
+        release = capture(
+            "kestrel-24-manual",
+            "Kestrel 2.4 standard accounts include hourly replication by default. "
+            "Enterprise accounts can additionally schedule replication every minute.",
+            origin="synthetic-kestrel",
+        )
+        historical = capture(
+            "kestrel-23-discussion",
+            "Kestrel 2.3: the project is considering moving hourly replication from "
+            "the Enterprise plan to the Standard plan.",
+            origin="synthetic-kestrel",
+            source_kind="github_issue",
+        )
+        cases = (
+            (
+                "cross_transaction_exclusion",
+                "In AsterDB 4.1, restoring a snapshot into a new transaction preserves the writer's uncommitted changes.",
+                (adjacent, boundary), "contradicted", boundary,
+            ),
+            (
+                "current_standard_support",
+                "Kestrel 2.4 Standard accounts include hourly replication in the default configuration.",
+                (historical, release), "supported", release,
+            ),
+        )
     budget = ChallengeBudget(
         search_queries=0, fetch_attempts=0, scrape_credits=0,
         model_attempts=1, elapsed_ms=40000,
@@ -147,14 +186,26 @@ asyncio.run(run())
 
 
 if __name__ == "__main__":
-    artifact = Path("m13-verifier-format-smoke.json")
+    route = os.environ.get("M13_PUBLIC_VERIFIER_ROUTE", "configured")
+    artifacts = {
+        "configured": Path("m13-verifier-format-smoke.json"),
+        "alternate": Path("m13-verifier-alternate-smoke.json"),
+    }
+    artifact = artifacts[route]
     mode = os.environ.get("M13_PUBLIC_VERIFIER_CASE", "verifier_format_compatibility")
-    if mode not in {"verifier_format_compatibility", "verifier_retired_issue"}:
+    if mode not in {
+        "verifier_format_compatibility",
+        "verifier_retired_issue",
+        "verifier_scope_routes",
+    }:
         raise ValueError("Unknown public verifier case")
     run_model_probe(
         PROBE.replace("__M13_PUBLIC_CASE__", mode),
         os.environ["M13_VERIFIER_RESOLVED"],
         artifact,
     )
-    if not all(row["passed"] for row in json.loads(artifact.read_text())["rows"]):
+    # The route comparison retains negative verdicts for both arms.
+    if mode != "verifier_scope_routes" and not all(
+        row["passed"] for row in json.loads(artifact.read_text())["rows"]
+    ):
         raise RuntimeError("The configured verifier failed an applicability case")
