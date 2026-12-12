@@ -107,7 +107,8 @@ def main() -> None:
             if not name.endswith(".intent.json")
         ]
         assert all(
-            set(row) == {"upstream_status", "delivered", "results"} for row in receipts
+            set(row) == {"upstream_status", "delivered", "results", "failure_kind"}
+            for row in receipts
         )
     result = {
         "image_source_revision": os.environ["M13_CANDIDATE_REVISION"],

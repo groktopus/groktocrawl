@@ -21,11 +21,16 @@ _TOOL = "web_search_advanced_exa"
 _PROTOCOL = "2025-03-26"
 _MAX_RESPONSE_BYTES = 1_000_000
 _MAX_RESULTS = 8
+_MAX_SNIPPET_CHARS = 768
 PUBLIC_LOOKUPS = {
     "git worktree prune git-scm documentation": "git-scm.com",
     "Python 3.12 contextlib suppress BaseExceptionGroup docs.python.org": "docs.python.org",
     "Kubernetes CronJob startingDeadlineSeconds official Kubernetes documentation": "kubernetes.io",
 }
+
+
+class ResponseLimitError(ValueError):
+    """The upstream response exceeded the relay's byte allowance."""
 
 
 class ExaDiscovery:
@@ -45,7 +50,7 @@ class ExaDiscovery:
         async for chunk in response.aiter_bytes(chunk_size=8192):
             received += len(chunk)
             if received > _MAX_RESPONSE_BYTES:
-                raise ValueError("MCP response exceeds byte limit")
+                raise ResponseLimitError("MCP response exceeds byte limit")
             pending.extend(chunk)
             if kind == "text/event-stream":
                 while (end := pending.find(b"\n")) >= 0:
@@ -124,6 +129,7 @@ class ExaDiscovery:
                         "query": query,
                         "numResults": _MAX_RESULTS,
                         "type": "lite",
+                        "textMaxCharacters": _MAX_SNIPPET_CHARS,
                     },
                 },
             )
@@ -168,7 +174,9 @@ class ExaDiscovery:
                     {
                         "url": url,
                         "title": title[:300] if isinstance(title, str) else "",
-                        "content": text[:768] if isinstance(text, str) else "",
+                        "content": text[:_MAX_SNIPPET_CHARS]
+                        if isinstance(text, str)
+                        else "",
                         "engine": "exa",
                     }
                 )
@@ -216,18 +224,27 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> 
             os.fsync(fd)
         finally:
             os.close(fd)
-        status, rows = None, None
+        status, rows, failure_kind = None, None, None
         try:
             async with asyncio.timeout(12):
                 status, rows = await route.search(queries[0])
-        except (httpx.HTTPError, TimeoutError, ValueError, TypeError, AttributeError):
-            pass
+            if rows is None:
+                failure_kind = "provider_unavailable"
+        except ResponseLimitError:
+            failure_kind = "response_limit"
+        except (httpx.TimeoutException, TimeoutError):
+            failure_kind = "deadline"
+        except httpx.HTTPError:
+            failure_kind = "transport"
+        except (ValueError, TypeError, AttributeError):
+            failure_kind = "invalid_response"
         write_receipt(
             ledger / f"{receipt}.json",
             {
                 "upstream_status": status,
                 "delivered": rows is not None,
                 "results": len(rows) if rows is not None else 0,
+                "failure_kind": failure_kind,
             },
         )
         if rows is None:
