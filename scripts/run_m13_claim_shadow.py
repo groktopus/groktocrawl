@@ -239,6 +239,32 @@ async def _run(args: argparse.Namespace) -> str:
             raise ValueError("selected receipt has no plan")
         shared_plan = shared.result.plan
 
+    # Only the separately sealed component input may declare a non-model author.
+    # Rebind it to this job's exact first pass before trusting a reused receipt.
+    frozen_plan = None
+    if (
+        args.launch_dir is not None
+        and args.prepared_arm
+        and allocation.reuse_combined_first_pass
+        and not allocation.reuse_combined_claim_plan
+    ):
+        launch = read_launch_manifest(args.launch_dir, args.launch_sha256)
+        trial = next(
+            row
+            for row in launch["trials"]
+            if f"{row['case_id']}-{row['repetition']:02d}" == args.trial
+        )
+        if "component_proposal_path" in trial:
+            proposal, digest = read_component_proposal(
+                args.launch_dir,
+                manifest_sha256=args.launch_sha256,
+                candidate_revision=revision,
+                trial_id=args.trial,
+            )
+            frozen_plan = await bind_frozen_component_plan(job, proposal, digest)
+            if shared_plan is not None and shared_plan != frozen_plan:
+                raise ValueError("reused plan differs from sealed component input")
+
     async with open_shadow_adapters() as adapters:
         # An ambiguous dispatch keeps its reservation across retries.
         if (
@@ -262,9 +288,18 @@ async def _run(args: argparse.Namespace) -> str:
             )
             if prepared.job != job:
                 raise ValueError("prepared packets do not match the frozen trial")
+            if frozen_plan is not None and prepared.result.plan != frozen_plan:
+                raise ValueError("prepared plan differs from sealed component input")
             reserve_shadow_dispatch(args.receipt_dir, job)
-            result = await assess_prepared_fixed_packets(job, prepared.result, adapters)
+            result = await assess_prepared_fixed_packets(
+                job,
+                prepared.result,
+                adapters,
+                non_model_generator=frozen_plan is not None,
+            )
         else:
+            if frozen_plan is not None and shared_plan is None:
+                raise ValueError("sealed component input requires its matching plan")
             reserve_shadow_dispatch(
                 args.receipt_dir, job, preparation=args.prepare_fixed
             )
@@ -273,6 +308,7 @@ async def _run(args: argparse.Namespace) -> str:
                 adapters,
                 shared_plan=shared_plan,
                 prepare_only=args.prepare_fixed,
+                non_model_generator=frozen_plan is not None,
             )
         write_shadow_receipt(
             args.receipt_dir, job, result, preparation=args.prepare_fixed

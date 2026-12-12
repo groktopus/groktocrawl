@@ -821,6 +821,16 @@ async def test_frozen_component_plan_binds_input_and_does_not_dispatch_planner(
     assert result.used_shared_plan
     assert result.plan == plan
     assert result.assessments
+    assert result.assessments[0].attempt.status == "not_independent"
+    trusted = await run_shadow_challenge(
+        job, adapters, shared_plan=plan, non_model_generator=True
+    )
+    assert trusted.assessments[0].attempt.status == "assessed"
+    same_model = plan.model_copy(update={"resolved_model": "verifier-actual"})
+    rejected = await run_shadow_challenge(
+        job, adapters, shared_plan=same_model, non_model_generator=True
+    )
+    assert rejected.assessments[0].attempt.status == "not_independent"
     adapters.planner.generate_with_provenance.assert_not_awaited()
 
     with pytest.raises(ValueError, match="sealed digest"):
@@ -935,3 +945,33 @@ async def test_frozen_component_preparation_is_independent_and_sealed(
     assert bundle.result.plan.proposals[0].claim == PROPOSAL["claim"]
     assert bundle.result.prepared_packets
     adapters.planner.generate_with_provenance.assert_not_awaited()
+
+    if manifest["trials"][0]["commands"][1]["fixed_control_first"]:
+        control = (
+            launch / "receipts" / "fixed-control-m13-000000000001-01" / "control.json"
+        )
+        control.parent.mkdir()
+        control.write_text("{}")
+    args.prepare_fixed = False
+    for step in (2, 3, 4):
+        args.step = step
+        assert await run_m13_claim_shadow._run(args) == "complete"
+        arm = manifest["trials"][0]["commands"][step - 1]["mode"]
+        actual = read_shadow_receipt(
+            launch / "receipts",
+            scope_id="fixture",
+            research_id=allocation.research_id,
+            arm=arm,
+        )
+        assert actual.result.assessments[0].attempt.status == "assessed"
+    adapters.planner.generate_with_provenance.assert_not_awaited()
+
+    # A manifest that omits the reuse step must not turn a model-authored plan
+    # into an allegedly operator-authored claim.
+    manifest["trials"][0]["commands"][2].pop("reuse_plan_from")
+    altered = json.dumps(manifest).encode()
+    (launch / "launch.json").write_bytes(altered)
+    args.launch_sha256 = hashlib.sha256(altered).hexdigest()
+    args.step = 3
+    with pytest.raises(ValueError, match="requires its matching plan"):
+        await run_m13_claim_shadow._run(args)
