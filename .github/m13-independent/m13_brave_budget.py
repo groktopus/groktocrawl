@@ -244,7 +244,8 @@ class BraveBudget:
             retry = self.retry_admission(connection)
             extension = self.extension_admission(connection)
             authorized_split = (
-                self.bounded_split_admission(connection)
+                self.followup_split_admission(connection)
+                or self.bounded_split_admission(connection)
                 or self.separate_preparation_admission(connection)
                 or self.successor46_admission(connection)
                 or self.independent46_admission(connection)
@@ -1348,6 +1349,62 @@ class BraveBudget:
                 "BEGIN SELECT RAISE(ABORT, 'Outside the bounded split allowance'); END"
             )
 
+    @staticmethod
+    def followup_split_admission(connection):
+        if not connection.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='followup_split_decision'"
+        ).fetchone():
+            return None
+        return connection.execute(
+            "SELECT launch_sha256, prior_attempts, allowance "
+            "FROM followup_split_decision WHERE singleton=1"
+        ).fetchone()
+
+    def admit_followup_split(self, launch, previous, projected):
+        if (
+            not all(
+                isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value)
+                for value in (launch, previous)
+            )
+            or launch == previous
+            or type(projected) is not int
+            or projected != 8
+        ):
+            raise ValueError("Invalid follow-up split allowance")
+        with closing(self.connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            counters = connection.execute(
+                "SELECT COUNT(*), SUM(1-nonbillable), "
+                "SUM(CASE WHEN split_launch=? THEN 1 ELSE 0 END) FROM dispatches",
+                (previous,),
+            ).fetchone()
+            if (
+                self.bounded_split_admission(connection) != (previous, 438, 48)
+                or self.followup_split_admission(connection) is not None
+                or counters != (481, 481, 43)
+            ):
+                raise ValueError("The stopped bounded split ledger does not match")
+            connection.execute(
+                "CREATE TABLE followup_split_decision ("
+                "singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+                "launch_sha256 TEXT NOT NULL UNIQUE, "
+                "prior_attempts INTEGER NOT NULL CHECK(prior_attempts=481), "
+                "allowance INTEGER NOT NULL CHECK(allowance=8))"
+            )
+            connection.execute(
+                "INSERT INTO followup_split_decision VALUES (1,?,481,8)",
+                (launch,),
+            )
+            connection.execute("DROP TRIGGER require_split_launch")
+            connection.execute(
+                "CREATE TRIGGER require_split_launch BEFORE INSERT ON dispatches "
+                "WHEN NEW.split_launch IS NOT "
+                "(SELECT launch_sha256 FROM followup_split_decision WHERE singleton=1) "
+                "OR (SELECT COUNT(*) FROM dispatches) >= "
+                "(SELECT prior_attempts + allowance FROM followup_split_decision WHERE singleton=1) "
+                "BEGIN SELECT RAISE(ABORT, 'Outside the follow-up split allowance'); END"
+            )
+
     def resume_separate_preparation(self, launch, archive, projected):
         if (
             not all(
@@ -1463,7 +1520,8 @@ class BraveBudget:
                 ).fetchone()[0]
                 continuation = self.continuation_admission(connection)
                 authorized_split = (
-                    self.bounded_split_admission(connection)
+                    self.followup_split_admission(connection)
+                    or self.bounded_split_admission(connection)
                     or self.separate_preparation_admission(connection)
                     or self.successor46_admission(connection)
                     or self.independent46_admission(connection)
