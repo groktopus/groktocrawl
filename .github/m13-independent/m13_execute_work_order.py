@@ -686,9 +686,15 @@ def execute_batch(root, launch, launch_sha, policy):
         )
         contract_digest = (
             "9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180"
-            if bounded_split or followup_split or free_web
+            if bounded_split or followup_split
             else "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
         )
+        if free_web:
+            contract_digest = os.environ.get("M13_CANDIDATE_VERIFIER_SHA256", "")
+            if not re.fullmatch(r"[a-f0-9]{64}", contract_digest):
+                raise ValueError(
+                    "Free launch requires the verified candidate verifier source digest"
+                )
         if (
             policy.get("verifier_response_format") != response_format
             or policy.get("verifier_contract_sha256") != contract_digest

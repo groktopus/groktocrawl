@@ -1658,6 +1658,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
           test "$(git rev-parse 'HEAD^{tree}')" = "$M13_CANDIDATE_TREE"
+          verifier_sha=$(sha256sum agent-svc/agent/research/claim_verifier.py | cut -d ' ' -f 1)
+          printf 'M13_CANDIDATE_VERIFIER_SHA256=%s\n' "$verifier_sha" >> "$GITHUB_ENV"
           git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
           if ! docker image inspect "$M13_YAHOO_BACKEND" >/dev/null 2>&1; then
             printf '%s\n' 'backend_owned=true' >> "$GITHUB_OUTPUT"

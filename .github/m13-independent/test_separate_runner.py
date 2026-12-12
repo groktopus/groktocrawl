@@ -24,8 +24,10 @@ def check(
     fail_early=False,
     followup_split=False,
     free_web=False,
+    contract_mismatch=False,
 ):
     assert not (resume and bounded_split)
+    assert not contract_mismatch or free_web
     assert not fail_early or bounded_split or followup_split or free_web
     alternate_count = (
         46 if free_web else 44 if followup_split else 34 if bounded_split else 23
@@ -213,6 +215,10 @@ def check(
             for key in ("M13_SEARCH_CONFIG", "M13_BRAVE_KEY"):
                 environment.pop(key)
             policy.pop("brave_price_sha256")
+            environment["M13_CANDIDATE_VERIFIER_SHA256"] = "b" * 64
+            policy["verifier_contract_sha256"] = (
+                "a" * 64 if contract_mismatch else "b" * 64
+            )
         output = root / "run"
         output.mkdir()
         with ExitStack() as patcher:
@@ -239,6 +245,14 @@ def check(
                 "combined_completion_counts_available": True,
             }.items():
                 patcher.enter_context(patch.object(work, name, return_value=result))
+            if contract_mismatch:
+                try:
+                    work.execute_batch(output, launch, digest, policy)
+                except ValueError as error:
+                    assert "verified strict response format" in str(error)
+                    assert not events and not cleanup
+                    return
+                raise AssertionError("A mismatched verifier must stop before dispatch")
             counts, stop = work.execute_batch(output, launch, digest, policy)
             assert stop == ("pair_reliability_unreachable" if fail_early else None)
             assert counts == {
