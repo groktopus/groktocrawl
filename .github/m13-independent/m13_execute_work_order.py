@@ -10,10 +10,12 @@ import subprocess
 import sys
 import tarfile
 from collections import Counter
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from m13_capped_search_policy import (
     BOUNDED_SPLIT_PRIOR,
+    FOLLOWUP_SPLIT_PRIOR,
     SEPARATE_PREPARATION_PRIOR,
     validate_search_plan,
 )
@@ -87,10 +89,10 @@ def seal_receipts(root, certificate, output):
         encrypted.unlink(missing_ok=True)
 
 
-def alternate_route_unavailable(trial_root):
+def alternate_route_unavailable(trial_root, *, engine="bing-rss"):
     directory = trial_root / "component-meter" / "search"
     for intent in directory.glob("*.intent.json"):
-        if json.loads(intent.read_bytes()) != {"endpoint": "bing-rss"}:
+        if json.loads(intent.read_bytes()) != {"endpoint": engine}:
             raise IsolationFailure(
                 "Unexpected search engine in a split component receipt"
             )
@@ -103,13 +105,13 @@ def alternate_route_unavailable(trial_root):
     return False
 
 
-def alternate_serving_unavailable(trial_root):
+def alternate_serving_unavailable(trial_root, *, engine="bing-rss"):
     for arm in ("control", "treatment"):
         directory = trial_root / "meter" / arm / "search"
         if not directory.is_dir():
             return True
         for intent in directory.glob("*.intent.json"):
-            if json.loads(intent.read_bytes()) != {"endpoint": "bing-rss"}:
+            if json.loads(intent.read_bytes()) != {"endpoint": engine}:
                 raise IsolationFailure("Unexpected engine in alternate serving receipt")
             result = intent.with_name(
                 intent.name.removesuffix(".intent.json") + ".json"
@@ -324,6 +326,10 @@ if config["action"] == "admit":
         budget.resume_separate_preparation(
             config["digest"], config["decision_retry"]["archive_sha256"], config["projected"]
         )
+    elif config["phase"] == "followup-split46":
+        budget.admit_followup_split(
+            config["digest"], config["decision_retry"]["previous"], config["projected"]
+        )
     elif config["phase"] == "bounded-split46":
         budget.admit_bounded_split(
             config["digest"], config["decision_retry"]["previous"], config["projected"]
@@ -435,6 +441,65 @@ def calibration_pairs_completed(root, manifest, statuses):
     return True
 
 
+EXA_BUDGET_INITIALIZER = """
+import json
+import sys
+from pathlib import Path
+
+from scripts.m13_exa_discovery import ExaBudget
+
+configuration = json.load(sys.stdin)
+ExaBudget.initialize(
+    Path("/alternate-budget/search.sqlite3"),
+    configuration["launch"],
+    configuration["windows"],
+)
+"""
+
+
+@contextmanager
+def alternate_campaign(manifest, launch_sha):
+    run_id = os.environ["GITHUB_RUN_ID"]
+    if re.fullmatch(r"[0-9]+", run_id) is None:
+        raise ValueError("Invalid alternate search run identity")
+    volume = f"m13-exa-budget-{run_id}"
+    if docker("volume", "ls", "-q", "--filter", f"name=^{volume}$").strip():
+        raise ValueError("Alternate search budget volume already exists")
+    alternate = set(
+        manifest["qualification_route_overlay"]["alternate_allocation_paths"]
+    )
+    windows = {}
+    for trial in manifest["trials"]:
+        trial_id = f"{trial['case_id']}-{trial['repetition']:02d}"
+        windows[f"{trial_id}:components"] = 3
+        if trial["allocation_path"] in alternate:
+            windows[f"{trial_id}:control"] = 2
+            windows[f"{trial_id}:treatment"] = 2
+    docker("volume", "create", "--label", "org.groktopus.m13.exa-budget=true", volume)
+    try:
+        docker(
+            "run",
+            "--rm",
+            "-i",
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            *RESTRICTIONS,
+            "--mount",
+            f"type=volume,source={volume},target=/alternate-budget",
+            "--entrypoint",
+            "python",
+            os.environ["M13_METER_IMAGE"],
+            "-c",
+            EXA_BUDGET_INITIALIZER,
+            stdin=json.dumps({"launch": launch_sha, "windows": windows}).encode(),
+        )
+        yield volume
+    finally:
+        docker("volume", "rm", volume)
+
+
 def execute_batch(root, launch, launch_sha, policy):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
@@ -444,11 +509,19 @@ def execute_batch(root, launch, launch_sha, policy):
     successor_resume = workflow_phase == "successor46-resume"
     separate_resume = workflow_phase == "separate-preparation46-resume"
     bounded_split = workflow_phase == "bounded-split46"
+    followup_split = workflow_phase == "followup-split46"
     separate_components = (
-        bounded_split or separate_resume or workflow_phase == "separate-preparation46"
+        bounded_split
+        or followup_split
+        or separate_resume
+        or workflow_phase == "separate-preparation46"
     )
     separate_prior = (
-        BOUNDED_SPLIT_PRIOR if bounded_split else SEPARATE_PREPARATION_PRIOR
+        FOLLOWUP_SPLIT_PRIOR
+        if followup_split
+        else BOUNDED_SPLIT_PRIOR
+        if bounded_split
+        else SEPARATE_PREPARATION_PRIOR
     )
     independent46 = separate_components or workflow_phase in {
         "independent46",
@@ -544,10 +617,12 @@ def execute_batch(root, launch, launch_sha, policy):
         "separate-preparation46",
         "separate-preparation46-resume",
         "bounded-split46",
+        "followup-split46",
     }
     policy["paired_route"] = route46
     policy["separate_components"] = separate_components
     policy["bounded_split"] = bounded_split
+    policy["followup_split"] = followup_split
     if policy.get("frozen_components", False) is not independent46:
         raise ValueError("Frozen components require their admitted phase")
     if route46:
@@ -555,24 +630,32 @@ def execute_batch(root, launch, launch_sha, policy):
             policy.get("model_gateway_quotes"),
             (os.environ["M13_MODEL_ALIAS"], os.environ["M13_VERIFIER_ALIAS"]),
         )
-    if policy.get("discovery_engine") != (
-        "bing-rss" if policy["split_discovery"] else None
-    ):
+    expected_discovery = (
+        "exa-mcp-lite"
+        if followup_split
+        else "bing-rss"
+        if policy["split_discovery"]
+        else None
+    )
+    if policy.get("discovery_engine") != expected_discovery:
         raise ValueError("Unexpected discovery engine for the admitted phase")
     if policy["split_discovery"]:
         response_format = (
-            "json_schema_passage_roles" if bounded_split else "json_schema"
+            "json_schema_passage_roles"
+            if bounded_split or followup_split
+            else "json_schema"
         )
         contract_digest = (
             "9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180"
-            if bounded_split
+            if bounded_split or followup_split
             else "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
         )
         if (
             policy.get("verifier_response_format") != response_format
             or policy.get("verifier_contract_sha256") != contract_digest
             or (
-                bounded_split and policy.get("planner_response_format") != "json_schema"
+                (bounded_split or followup_split)
+                and policy.get("planner_response_format") != "json_schema"
             )
             or policy.get("verifier_confidence_scale_sha256")
             != "88b888c4be805a21b45beee0482323d86774e05b069a2621f636766fce2ebf79"
@@ -656,7 +739,9 @@ def execute_batch(root, launch, launch_sha, policy):
             pending = pending[prefix["completed"] :]
             retry = {"archive_sha256": prefix["archive_sha256"]}
         elif route46:
-            if bounded_split:
+            if followup_split:
+                previous_key = "followup_split_previous_sha256"
+            elif bounded_split:
                 previous_key = "bounded_split_previous_sha256"
             elif separate_components:
                 previous_key = "separate_preparation_previous_sha256"
@@ -732,6 +817,7 @@ def execute_batch(root, launch, launch_sha, policy):
         frozen_components=independent46,
         separate_components=separate_components,
         bounded_split=bounded_split,
+        followup_split=followup_split,
     )
     if resuming:
         if projected != 180:
@@ -772,90 +858,102 @@ def execute_batch(root, launch, launch_sha, policy):
             ungradable_comparisons(retained_trial / "receipts", retained_case)
         )
         statuses["receipt_collected"] = 1
-    campaign_ledger(
-        "admit",
-        launch_sha=launch_sha,
-        phase=phase,
-        projected=projected,
-        original_calibration=original,
-        captured_replay=captured,
-        decision_retry=retry,
-    )
-    # Stop when a frozen release gate can no longer pass.
-    required_pairs = (9 * len(entries) + 9) // 10
-    for row in pending:
-        case = f"{row['case_id']}-{row['repetition']:02d}"
-        journal = observed / f"{case}.intent.json"
-        recovering_components = resuming and case == FIRST
-        if not recovering_components:
-            with journal.open("x") as file:
-                json.dump({"trial": case, "launch_sha256": launch_sha}, file)
+    receipt_engine = {"engine": expected_discovery} if followup_split else {}
+    with ExitStack() as stack:
+        if followup_split:
+            policy["alternate_budget_volume"] = stack.enter_context(
+                alternate_campaign(manifest, launch_sha)
+            )
+        campaign_ledger(
+            "admit",
+            launch_sha=launch_sha,
+            phase=phase,
+            projected=projected,
+            original_calibration=original,
+            captured_replay=captured,
+            decision_retry=retry,
+        )
+        # Stop when a frozen release gate can no longer pass.
+        required_pairs = (9 * len(entries) + 9) // 10
+        for row in pending:
+            case = f"{row['case_id']}-{row['repetition']:02d}"
+            journal = observed / f"{case}.intent.json"
+            recovering_components = resuming and case == FIRST
+            if not recovering_components:
+                with journal.open("x") as file:
+                    json.dump({"trial": case, "launch_sha256": launch_sha}, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+            try:
+                execute(
+                    launch,
+                    launch_sha,
+                    case,
+                    trials / case,
+                    policy,
+                    retained_preparation=retained_preparation
+                    if recovering_components
+                    else None,
+                )
+                status = "receipt_collected"
+            except IsolationFailure:
+                raise
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                status = "terminal_evidence_incomplete"
+            statuses[status] = statuses.get(status, 0) + 1
+            result_file = observed / f"{case}.result.json"
+            pending_result = (
+                root / "component-result.pending"
+                if recovering_components
+                else result_file
+            )
+            with pending_result.open("x") as file:
+                json.dump({"trial": case, "outcome": status}, file)
                 file.flush()
                 os.fsync(file.fileno())
-        try:
-            execute(
-                launch,
-                launch_sha,
-                case,
-                trials / case,
-                policy,
-                retained_preparation=retained_preparation
-                if recovering_components
-                else None,
-            )
-            status = "receipt_collected"
-        except IsolationFailure:
-            raise
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-            status = "terminal_evidence_incomplete"
-        statuses[status] = statuses.get(status, 0) + 1
-        result_file = observed / f"{case}.result.json"
-        pending_result = (
-            root / "component-result.pending" if recovering_components else result_file
-        )
-        with pending_result.open("x") as file:
-            json.dump({"trial": case, "outcome": status}, file)
-            file.flush()
-            os.fsync(file.fileno())
-        if recovering_components:
-            pending_result.replace(result_file)
-        if manifest["purpose"] == "decision":
-            if policy["split_discovery"] and alternate_route_unavailable(trials / case):
-                return statuses, "alternate_discovery_unavailable"
-            if (
-                route46
-                and row["allocation_path"]
-                in manifest["qualification_route_overlay"]["alternate_allocation_paths"]
-                and alternate_serving_unavailable(trials / case)
-            ):
-                return statuses, "alternate_serving_unavailable"
-            receipts = trials / case / "receipts"
-            if policy["split_discovery"] and not has_component_receipts(
-                receipts, case, row["research_id"]
-            ):
-                return statuses, "component_input_receipts_unavailable"
-            known_failures.update(ungradable_comparisons(receipts, case))
-            if any(
-                len(entries) - count < required_pairs
-                for count in known_failures.values()
-            ):
-                return statuses, "pair_reliability_unreachable"
-            if not combined_accounting_available(trials / case, case):
-                return statuses, "combined_accounting_unavailable"
-            if route46 and any(
-                estimate_model(
-                    trials / case / "meter" / arm / "model",
-                    policy["model_gateway_quotes"],
-                    route_estimate=successor_resume or separate_components,
-                )
-                is None
-                for arm in ("control", "treatment")
-            ):
-                return statuses, "quoted_model_cost_unavailable"
-            if not combined_completion_counts_available(
-                trials / case, case, row["research_id"]
-            ):
-                return statuses, "combined_completion_counts_unavailable"
+            if recovering_components:
+                pending_result.replace(result_file)
+            if manifest["purpose"] == "decision":
+                if policy["split_discovery"] and alternate_route_unavailable(
+                    trials / case, **receipt_engine
+                ):
+                    return statuses, "alternate_discovery_unavailable"
+                if (
+                    route46
+                    and row["allocation_path"]
+                    in manifest["qualification_route_overlay"][
+                        "alternate_allocation_paths"
+                    ]
+                    and alternate_serving_unavailable(trials / case, **receipt_engine)
+                ):
+                    return statuses, "alternate_serving_unavailable"
+                receipts = trials / case / "receipts"
+                if policy["split_discovery"] and not has_component_receipts(
+                    receipts, case, row["research_id"]
+                ):
+                    return statuses, "component_input_receipts_unavailable"
+                known_failures.update(ungradable_comparisons(receipts, case))
+                if any(
+                    len(entries) - count < required_pairs
+                    for count in known_failures.values()
+                ):
+                    return statuses, "pair_reliability_unreachable"
+                if not combined_accounting_available(trials / case, case):
+                    return statuses, "combined_accounting_unavailable"
+                if route46 and any(
+                    estimate_model(
+                        trials / case / "meter" / arm / "model",
+                        policy["model_gateway_quotes"],
+                        route_estimate=successor_resume or separate_components,
+                    )
+                    is None
+                    for arm in ("control", "treatment")
+                ):
+                    return statuses, "quoted_model_cost_unavailable"
+                if not combined_completion_counts_available(
+                    trials / case, case, row["research_id"]
+                ):
+                    return statuses, "combined_completion_counts_unavailable"
     if manifest["purpose"] == "calibration":
         if not calibration_pairs_completed(root, manifest, statuses):
             return statuses, "calibration_incomplete"
@@ -890,6 +988,7 @@ def main():
             "separate-preparation46",
             "separate-preparation46-resume",
             "bounded-split46",
+            "followup-split46",
         }:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
@@ -912,6 +1011,7 @@ def main():
             "separate-preparation46": "decision",
             "separate-preparation46-resume": "decision",
             "bounded-split46": "decision",
+            "followup-split46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:

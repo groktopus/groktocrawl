@@ -3,7 +3,7 @@
 import hashlib
 import json
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -16,11 +16,12 @@ from test_search_policy import order
 from scripts.prepare_m13_work_order import materialize
 
 
-def check(*, resume=False, bounded_split=False, fail_early=False):
+def check(*, resume=False, bounded_split=False, fail_early=False, followup_split=False):
     assert not (resume and bounded_split)
-    assert not fail_early or bounded_split
-    alternate_count = 34 if bounded_split else 23
-    prior = 438 if bounded_split else 399
+    assert not fail_early or bounded_split or followup_split
+    alternate_count = 44 if followup_split else 34 if bounded_split else 23
+    prior = 481 if followup_split else 438 if bounded_split else 399
+    engine = "exa-mcp-lite" if followup_split else "bing-rss"
     prepared = {
         **order,
         "reuse_combined_first_pass": False,
@@ -33,7 +34,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
         manifest["qualification_route_overlay"] = {
             "schema_version": "m13-paired-route-overlay/1",
             "default_serving_engine": "brave",
-            "alternate_serving_engine": "bing-rss",
+            "alternate_serving_engine": engine,
             "alternate_allocation_paths": [
                 trial["allocation_path"]
                 for trial in manifest["trials"][:alternate_count]
@@ -45,7 +46,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
         policy = {
             "search_max": {"control": 2, "treatment": 2, "components": 3},
             "frozen_components": True,
-            "discovery_engine": "bing-rss",
+            "discovery_engine": engine,
             "live_isolation_receipt_sha256": "c" * 64,
             "brave_price_sha256": "e" * 64,
             "separate_preparation_previous_sha256": "f" * 64,
@@ -62,13 +63,15 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
                 for name in ("incumbent", "verifier")
             },
         }
-        if bounded_split:
+        if bounded_split or followup_split:
             policy.update(
                 bounded_split_previous_sha256="f" * 64,
                 planner_response_format="json_schema",
                 verifier_response_format="json_schema_passage_roles",
                 verifier_contract_sha256="9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180",
             )
+        if followup_split:
+            policy["followup_split_previous_sha256"] = "f" * 64
         if resume:
             policy["retained_prefix"] = {
                 "launch_sha256": digest,
@@ -78,7 +81,9 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
             }
         events = []
         phase = (
-            "bounded-split46"
+            "followup-split46"
+            if followup_split
+            else "bounded-split46"
             if bounded_split
             else "separate-preparation46-resume"
             if resume
@@ -94,7 +99,9 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
                 }
             assert action == "admit"
             assert kwargs["phase"] == phase
-            assert kwargs["projected"] == (48 if bounded_split else 92)
+            assert kwargs["projected"] == (
+                8 if followup_split else 48 if bounded_split else 92
+            )
             assert kwargs["decision_retry"] == (
                 {"archive_sha256": "9" * 64} if resume else {"previous": "f" * 64}
             )
@@ -106,7 +113,9 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
             assert options["separate_components"] is True
             assert options["decision_retry_manifest"] == digest
             assert options["bounded_split"] is bounded_split
-            if bounded_split:
+            if followup_split:
+                assert options["alternate_budget_volume"] == "m13-exa-budget-123"
+            if bounded_split or followup_split:
                 settings = live.shadow_settings(
                     options,
                     SimpleNamespace(model_key="fixture"),
@@ -137,8 +146,20 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
         def component(options, allocation, _root, _trial, *, retained_preparation):
             assert retained_preparation is None
             assert options["search_max"]["components"] == 3
-            assert options["discovery_engine"] == "bing-rss"
+            assert options["discovery_engine"] == engine
             events.append(("components", options["discovery_engine"]))
+
+        cleanup = []
+
+        @contextmanager
+        def mock_alternate_campaign(actual_manifest, launch_sha):
+            assert followup_split
+            assert launch_sha == digest and actual_manifest == manifest
+            assert not events
+            try:
+                yield "m13-exa-budget-123"
+            finally:
+                cleanup.append("closed")
 
         environment = {
             "M13_ADMITTED_PHASE": phase,
@@ -161,6 +182,9 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
         output.mkdir()
         with ExitStack() as patcher:
             patcher.enter_context(patch.dict(work.os.environ, environment))
+            patcher.enter_context(
+                patch.object(work, "alternate_campaign", mock_alternate_campaign)
+            )
             patcher.enter_context(
                 patch.object(work, "campaign_ledger", side_effect=ledger)
             )
@@ -185,15 +209,16 @@ def check(*, resume=False, bounded_split=False, fail_early=False):
             assert counts == {
                 "receipt_collected": 5 if fail_early else 36 if resume else 46
             }
-        serving_engines = [engine for action, engine in events if action == "serve"]
+        assert cleanup == (["closed"] if followup_split else [])
+        serving_engines = [provider for action, provider in events if action == "serve"]
         if fail_early:
-            assert serving_engines == ["bing-rss"] * 5
+            assert serving_engines == [engine] * 5
         else:
             assert serving_engines == (
-                ["bing-rss"] * (alternate_count - (10 if resume else 0))
+                [engine] * (alternate_count - (10 if resume else 0))
                 + ["brave"] * (46 - alternate_count)
             )
-        assert events.count(("components", "bing-rss")) == len(serving_engines)
+        assert events.count(("components", engine)) == len(serving_engines)
         assert events.count(("admitted", "admit")) == 1
     sys.stdout.write(
         "Offline runner admitted once per fixture and kept all separate preparations on Bing RSS. The resume did not dispatch the retained ten."
@@ -206,6 +231,8 @@ if __name__ == "__main__":
     check(resume=True)
     check(bounded_split=True)
     check(bounded_split=True, fail_early=True)
+    check(followup_split=True)
+    check(followup_split=True, fail_early=True)
     sys.stdout.write(
-        "Bounded split reserved 48 Brave attempts and kept all paid pairs out of the early-stop prefix.\n"
+        "Bounded split reserved 48 Brave attempts and the follow-up reserved eight; both stop before paid pairs on early failure.\n"
     )
