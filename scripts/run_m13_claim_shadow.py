@@ -298,6 +298,8 @@ async def _run(args: argparse.Namespace) -> str:
                 non_model_generator=frozen_plan is not None,
             )
         else:
+            if frozen_plan is not None and shared_plan is None:
+                raise ValueError("sealed component input requires its matching plan")
             reserve_shadow_dispatch(
                 args.receipt_dir, job, preparation=args.prepare_fixed
             )

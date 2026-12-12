@@ -965,3 +965,13 @@ async def test_frozen_component_preparation_is_independent_and_sealed(
         )
         assert actual.result.assessments[0].attempt.status == "assessed"
     adapters.planner.generate_with_provenance.assert_not_awaited()
+
+    # A manifest that omits the reuse step must not turn a model-authored plan
+    # into an allegedly operator-authored claim.
+    manifest["trials"][0]["commands"][2].pop("reuse_plan_from")
+    altered = json.dumps(manifest).encode()
+    (launch / "launch.json").write_bytes(altered)
+    args.launch_sha256 = hashlib.sha256(altered).hexdigest()
+    args.step = 3
+    with pytest.raises(ValueError, match="requires its matching plan"):
+        await run_m13_claim_shadow._run(args)
