@@ -8,10 +8,11 @@ import sys
 from pathlib import Path
 
 from m13_bing_cost import summarize_bing
-from m13_model_quote import estimate as estimate_model
 from m13_blind_review import optional, private_directory, read, sha, write
 from m13_brave_meter import summarize as summarize_search
 from m13_capped_search_policy import validate_search_plan
+from m13_model_quote import estimate as estimate_model
+
 from scripts.run_m13_provider_meter import summarize as summarize_model
 
 TRIAL_ID = re.compile(r"m13-[0-9a-f]{12}-[0-9]{2}")
@@ -49,19 +50,97 @@ def seal(ledger, expected):
     return sha(json.dumps(files, sort_keys=True, separators=(",", ":")).encode())
 
 
+def summarize_exa(ledger, unit_microusd):
+    intents = list(ledger.glob("*.intent.json"))
+    if len(intents) > 2:
+        raise ValueError("Exa serving window exceeds its two-attempt ceiling")
+    unresolved = 0
+    for intent in intents:
+        if json.loads(intent.read_bytes()) != {"endpoint": "exa-mcp-lite"}:
+            raise ValueError("Exa serving ledger differs from its frozen route")
+        receipt = intent.with_name(intent.name.removesuffix(".intent.json") + ".json")
+        if not receipt.is_file():
+            unresolved += 1
+            continue
+        data = json.loads(receipt.read_bytes())
+        if not isinstance(data, dict) or set(data) != {
+            "upstream_status",
+            "delivered",
+            "results",
+            "failure_kind",
+        }:
+            raise ValueError("Malformed Exa receipt")
+        status = data["upstream_status"]
+        delivered = data["delivered"]
+        results = data["results"]
+        failure = data["failure_kind"]
+        if (
+            (
+                status is not None
+                and (type(status) is not int or not 100 <= status <= 599)
+            )
+            or type(delivered) is not bool
+            or type(results) is not int
+            or not 0 <= results <= 8
+            or (delivered and (status != 200 or failure is not None))
+            or (
+                not delivered
+                and (
+                    results != 0
+                    or failure
+                    not in (
+                        "response_limit",
+                        "deadline",
+                        "transport",
+                        "invalid_response",
+                        "provider_unavailable",
+                    )
+                )
+            )
+        ):
+            raise ValueError("Malformed Exa receipt")
+        if status is None:
+            unresolved += 1
+    return {
+        "attempted": len(intents),
+        "unresolved": unresolved,
+        "search_cost_microusd": (
+            len(intents) * unit_microusd
+            if not unresolved and unit_microusd is not None
+            else None
+        ),
+    }
+
+
 def reconcile(launch_root, launch, launch_sha, meter_root, config):
-    validate_search_plan(
-        launch_root,
-        launch_sha,
-        {"control": 2, "treatment": 2, "components": 2},
-        345,
-        require_reuse=True,
-        split_discovery=True,
-        paired_route=True,
-    )
-    alternate_paths = set(
-        launch["qualification_route_overlay"]["alternate_allocation_paths"]
-    )
+    sealed_launch, sealed_sha = read(launch_root / "launch.json")
+    if launch != sealed_launch or launch_sha != sealed_sha:
+        raise ValueError("Billing manifest differs from the sealed launch")
+    overlay = launch["qualification_route_overlay"]
+    alternate_engine = overlay["alternate_serving_engine"]
+    if alternate_engine == "exa-mcp-lite":
+        validate_search_plan(
+            launch_root,
+            launch_sha,
+            {"control": 2, "treatment": 2, "components": 3},
+            481,
+            split_discovery=True,
+            paired_route=True,
+            frozen_components=True,
+            separate_components=True,
+            followup_split=True,
+        )
+    else:
+        validate_search_plan(
+            launch_root,
+            launch_sha,
+            {"control": 2, "treatment": 2, "components": 2},
+            345,
+            require_reuse=True,
+            split_discovery=True,
+            paired_route=True,
+        )
+    alternate_paths = set(overlay["alternate_allocation_paths"])
     rate = neutral_cost(config["search_unit_microusd"])
     alternate_rate = neutral_cost(config.get("alternate_search_unit_microusd"))
     if alternate_rate is not None and not config.get("alternate_search_price_basis"):
@@ -121,8 +200,11 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
         # provider charges separate when they are also available.
         model_cost = estimate
         model_cost_basis = "gateway_quote_estimate" if estimate is not None else None
-        if (model_cost is None and not config.get("model_gateway_quotes")
-            and model["provider_cost_microusd"] is not None):
+        if (
+            model_cost is None
+            and not config.get("model_gateway_quotes")
+            and model["provider_cost_microusd"] is not None
+        ):
             model_cost = model["provider_cost_microusd"]
             model_cost_basis = "provider_reported"
         alternate = assigned[trial]["allocation_path"] in alternate_paths
@@ -133,11 +215,12 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
                 for intent in intents
             ):
                 raise ValueError("Brave serving ledger differs from its frozen route")
-        search = (
-            summarize_bing(search_path, alternate_rate)
-            if alternate
-            else summarize_search(search_path, rate)
-        )
+        if not alternate:
+            search = summarize_search(search_path, rate)
+        elif alternate_engine == "exa-mcp-lite":
+            search = summarize_exa(search_path, alternate_rate)
+        else:
+            search = summarize_bing(search_path, alternate_rate)
         # Recheck after aggregation so a late write cannot silently change totals.
         seal(model_path, window["model_seal"])
         seal(search_path, window["search_seal"])
@@ -163,7 +246,7 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
                 "search_ledger_sha256": search_sha,
                 "model_attempts": model["attempted_calls"],
                 "model_reconciled": model["reconciled_calls"],
-                "search_engine": "bing-rss" if alternate else "brave",
+                "search_engine": alternate_engine if alternate else "brave",
                 "search_attempts": search["attempted"],
                 "search_unresolved": search["unresolved"],
             }

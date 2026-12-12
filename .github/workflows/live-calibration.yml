@@ -939,6 +939,11 @@ jobs:
           from test_followup_route_arm import test_alternate_route_wiring
           test_alternate_route_wiring()
           print("Alternate serving and component arms selected their sealed shared budget")
+          import m13_brave_budget
+          sys.modules["scripts.m13_brave_budget"] = m13_brave_budget
+          from test_followup_route_reconciliation import test_followup_serving_costs
+          test_followup_serving_costs()
+          print("Split-provider serving costs reconciled against sealed synthetic receipts")
           PYCODE
           PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
             python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image"
