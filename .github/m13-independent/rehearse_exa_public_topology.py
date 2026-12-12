@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from m13_exa_public_discovery import PUBLIC_LOOKUPS
 from m13_execute_live_trial import verify_bing_relay as verify_discovery_isolation
 from m13_execute_live_trial import wait_services
 from m13_live_docker import RESTRICTIONS, Window, docker
@@ -24,6 +23,7 @@ from scripts.m13_exa_public_discovery import PUBLIC_LOOKUPS
 
 async def main():
     address = sys.argv[1]
+    assert len(PUBLIC_LOOKUPS) == int(sys.argv[2])
     client = SearXNGClient(address)
     outcomes = []
     try:
@@ -68,7 +68,7 @@ def main() -> None:
         raise ValueError("Unexpected public Exa rehearsal runner")
     if {"M13_BRAVE_KEY", "M13_MODEL_KEY", "M13_TRIAL_CAPSULE"} & set(os.environ):
         raise ValueError("Public Exa rehearsal received live benchmark inputs")
-    max_calls = len(PUBLIC_LOOKUPS)
+    max_calls = 4
     runner_image = os.environ["M13_METER_IMAGE"]
     owner = f"m13-exa-public-{os.environ['GITHUB_RUN_ID']}"
     with (
@@ -101,6 +101,7 @@ def main() -> None:
                 "-c",
                 PROBE,
                 f"http://{broker}:8080",
+                str(max_calls),
             )
         )
         docker("stop", "--time", "15", broker)
