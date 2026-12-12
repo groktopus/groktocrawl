@@ -323,6 +323,11 @@ if __name__ == "__main__":
         "verifier_passage_reliability",
     }:
         raise ValueError("Unknown public verifier case")
+    if mode == "verifier_passage_reliability":
+        from m13_execute_work_order import load_free_provider_config
+
+        load_free_provider_config(Path(os.environ["M13_LOCAL_MODEL_ROUTE"]))
+        os.environ["M13_MODEL_ALIAS"] = os.environ["M13_VERIFIER_ALIAS"]
     run_model_probe(
         PROBE.replace("__M13_PUBLIC_CASE__", mode),
         os.environ["M13_VERIFIER_RESOLVED"],

@@ -446,7 +446,7 @@ jobs:
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
       - name: Check configured verifier applicability
-        if: inputs.mode != 'verifier_scope_alternate'
+        if: inputs.mode != 'verifier_scope_alternate' && inputs.mode != 'verifier_passage_reliability'
         env:
           M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
@@ -454,6 +454,27 @@ jobs:
           M13_MODEL_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
         run: python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
+      - name: Check passage reliability using the Saru-local model route
+        if: inputs.mode == 'verifier_passage_reliability'
+        shell: bash
+        env:
+          M13_PUBLIC_VERIFIER_CASE: verifier_passage_reliability
+          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/m13-synthetic-probe.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          source qualification/.github/m13-independent/stage_followup_local.sh
+          stage_followup_local /runner/m13-custody "$work" "$M13_LAUNCH_SHA" "$GITHUB_RUN_ID"
+          actual=$(sha256sum "$work/request/capsule.json" | cut -d ' ' -f 1)
+          test "$actual" = "$M13_LAUNCH_SHA"
+          M13_LOCAL_MODEL_ROUTE="$work/request/provider-env.json" \
+            python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
       - name: Check alternate verifier on the same public scope cases
         if: inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate'
         env:
