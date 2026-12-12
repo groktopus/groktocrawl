@@ -3,7 +3,7 @@
 import asyncio
 import json
 import time
-from typing import Final, Literal, Self
+from typing import Final, Literal, Self, get_args
 
 from pydantic import Field, model_validator
 
@@ -15,8 +15,8 @@ from ..llm import LLMClient, LLMCompletion, ProviderOutputError
 from .claim_challenge import ChallengePacket
 
 _SCHEMA: Final = "claim-challenge-verdict/1"
-_PASSAGE_ROLE_SCHEMA = "claim-challenge-passage-verdict/2"
-_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/7"
+_PASSAGE_ROLE_SCHEMA = "claim-challenge-passage-verdict/3"
+_PASSAGE_ROLE_PROMPT_VERSION: Final = "claim-challenge-verifier/9"
 _PROMPT_VERSION: Final = "claim-challenge-verifier/4"
 _STRICT_PROMPT_VERSION: Final = "claim-challenge-verifier/5"
 _ASSESSMENT_PROMPT = (
@@ -51,21 +51,24 @@ _STRICT_SYSTEM_PROMPT: Final = (
 
 _PASSAGE_ROLE_PROMPT: Final = (
     _ASSESSMENT_PROMPT
-    + "Give each provided span_id one passage role. Use supporting only for text "
-    "that establishes part of the claim in the required scope. Use context for "
-    "background, nearby versions, proposals, or statements about different "
-    "conditions. An issue's closed status or a mention of a version does not "
-    "establish resolution or release inclusion. Use contrary for direct "
-    "counterevidence and unused for other passages. Supported requires positive "
-    "support for every material qualifier and no direct counterevidence. "
-    "Contradicted requires a contrary passage. Use insufficient when the "
-    "passages do not justify either verdict. "
-    "Give an advisory assessment and confidence as an integer from 0 to 100. "
-    "Use higher values only when the evidence clearly establishes your assessment."
+    + "Give each provided span_id one role relative to the input claim as written, "
+    "including any stated exclusions or prerequisites. Use confirms_claim only "
+    "for text that makes that claim more likely to be true. Use refutes_claim for "
+    "text that directly disproves it. For example, if the claim says an operator "
+    "can complete an action without a permit, a passage saying a permit is required "
+    "is refutes_claim. It supports the contradicted verdict and refutes the claim. "
+    "Use context for background, nearby versions, proposals, or different conditions. "
+    "An issue's closed status or a mention of a version does not establish resolution "
+    "or release inclusion. Use unused for other passages. Supported requires "
+    "positive support for every material qualifier and no refutes_claim passage. "
+    "Contradicted requires at least one refutes_claim passage. Use insufficient "
+    "when the passages do not justify either verdict. Give an advisory assessment "
+    "and confidence as an integer from 0 to 100. Use higher values only when the "
+    "evidence clearly establishes your assessment."
 )
 
 Verdict = Literal["supported", "contradicted", "insufficient", "indeterminate"]
-PassageRole = Literal["supporting", "context", "contrary", "unused"]
+PassageRole = Literal["confirms_claim", "context", "refutes_claim", "unused"]
 PassageRejection = Literal[
     "label_coverage",
     "invalid_references",
@@ -120,7 +123,7 @@ class BlindedVerdict(StrictRecord):
 
 
 class _PassageRoleVerdict(StrictRecord):
-    schema_version: Literal["claim-challenge-passage-verdict/2"]
+    schema_version: Literal["claim-challenge-passage-verdict/3"]
     verdict: Verdict
     passage_roles: dict[Identity, PassageRole]
     confidence: int = Field(ge=0, le=100)
@@ -165,6 +168,8 @@ class VerifierAttempt(StrictRecord):
         "claim-challenge-verifier/5",
         "claim-challenge-verifier/6",
         "claim-challenge-verifier/7",
+        "claim-challenge-verifier/8",
+        "claim-challenge-verifier/9",
     ] = "claim-challenge-verifier/1"
     route: Identity
     response_format: VerifierResponseFormat = "json_object"
@@ -273,7 +278,8 @@ def _passage_roles_schema(labels: list[str]) -> dict:
         "properties": {
             label: {
                 "type": "string",
-                "enum": ["supporting", "context", "contrary", "unused"],
+                "enum": list(get_args(PassageRole)),
+                "description": "The relationship to the input claim as written, not to the chosen verdict.",
             }
             for label in labels
         },
@@ -352,7 +358,7 @@ async def verify_challenge(
     if passage_roles:
         schema = _passage_roles_schema(labels)
         system_prompt = _PASSAGE_ROLE_PROMPT
-        strict_schema_name = "claim_verifier_passage_roles_v2"
+        strict_schema_name = "claim_verifier_passage_roles_v3"
     elif strict:
         schema = _strict_verifier_schema(labels)
         system_prompt = _STRICT_SYSTEM_PROMPT
@@ -396,7 +402,7 @@ async def verify_challenge(
                     passage_rejection="label_coverage",
                 )
             supporting = tuple(
-                label for label in labels if roles[label] == "supporting"
+                label for label in labels if roles[label] == "confirms_claim"
             )
             context = tuple(label for label in labels if roles[label] == "context")
             outcome = reply.verdict
@@ -413,7 +419,7 @@ async def verify_challenge(
                 if outcome == "supported"
                 else (*supporting, *context),
                 contradiction_span_ids=tuple(
-                    label for label in labels if roles[label] == "contrary"
+                    label for label in labels if roles[label] == "refutes_claim"
                 ),
                 confidence=reply.confidence,
                 reason=reason,
