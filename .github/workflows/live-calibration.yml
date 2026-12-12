@@ -921,8 +921,11 @@ jobs:
           docker start -ai "$container" <<'PYCODE'
           from test_bounded_split_budget import test_bounded_split_requires_exact_previous_spend_and_caps_all_dispatches
           from test_bounded_split_search_policy import test_bounded_split_seals_free_route_first_and_48_attempts
+          from test_followup_split_budget import test_followup_limit_preserves_prior_attempts_and_refuses_replay
           test_bounded_split_requires_exact_previous_spend_and_caps_all_dispatches()
           test_bounded_split_seals_free_route_first_and_48_attempts()
+          test_followup_limit_preserves_prior_attempts_and_refuses_replay()
+          print("Follow-up fixture admitted exactly eight synthetic reservations")
           PYCODE
       - name: Verify actual isolated worker volumes
         shell: bash
