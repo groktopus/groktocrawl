@@ -602,7 +602,9 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
                     response_format = body["response_format"]
                     schema = response_format["json_schema"]["schema"]["properties"]
                     roles = {
-                        item["span_id"]: ("contrary" if item is passage else "unused")
+                        item["span_id"]: (
+                            "refutes_claim" if item is passage else "unused"
+                        )
                         for item in content["evidence"]
                     }
                     assert response_format["type"] == "json_schema"
@@ -610,7 +612,7 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
                     output.pop("evidence_span_ids")
                     output.pop("contradiction_span_ids")
                     output.update(
-                        schema_version="claim-challenge-passage-verdict/2",
+                        schema_version="claim-challenge-passage-verdict/3",
                         passage_roles=roles,
                     )
                 resolved = "verifier-actual"
