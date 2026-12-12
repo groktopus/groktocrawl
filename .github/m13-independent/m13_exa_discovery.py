@@ -13,8 +13,8 @@ from uuid import uuid4
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-
 from scripts.m13_exa_public_discovery import ExaDiscovery, ResponseLimitError
+
 from scripts.run_m13_deep_pair import write_receipt
 
 
@@ -31,9 +31,9 @@ class ExaBudget:
             raise PermissionError("The search ledger must be an owner-private file")
         self.path = path.absolute()
         with closing(self.connect()) as db:
-            if db.execute("SELECT launch FROM campaign WHERE singleton=1").fetchone() != (
-                launch,
-            ):
+            if db.execute(
+                "SELECT launch FROM campaign WHERE singleton=1"
+            ).fetchone() != (launch,):
                 raise ValueError("The search ledger belongs to a different launch")
 
     @classmethod
@@ -43,7 +43,9 @@ class ExaBudget:
         by_pair = defaultdict(set)
         serving_pairs = 0
         for name, limit in windows.items():
-            matched = re.fullmatch(r"(m13-[a-f0-9]{12}-0[12]):(control|treatment|components)", name)
+            matched = re.fullmatch(
+                r"(m13-[a-f0-9]{12}-0[12]):(control|treatment|components)", name
+            )
             if matched is None or type(limit) is not int:
                 raise ValueError("Unknown search window")
             pair, arm = matched.groups()
@@ -95,7 +97,9 @@ class ExaBudget:
 
     def check_window(self, window: str) -> None:
         with closing(self.connect()) as db:
-            if not db.execute("SELECT 1 FROM windows WHERE name=?", (window,)).fetchone():
+            if not db.execute(
+                "SELECT 1 FROM windows WHERE name=?", (window,)
+            ).fetchone():
                 raise ValueError("Unallocated search window")
 
     def reserve(self, window: str, receipt: str) -> bool:
@@ -135,6 +139,7 @@ def create_app(
 ) -> FastAPI:
     budget.check_window(window)
     relay = ExaDiscovery(upstream)
+    dispatch = asyncio.Lock()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.discovery = relay
 
@@ -155,44 +160,53 @@ def create_app(
             or not query.isprintable()
         ):
             return JSONResponse({"error": "Invalid alternate search request"}, 400)
-        receipt = uuid4().hex
-        if not budget.reserve(window, receipt):
-            return JSONResponse({"error": "Alternate search unavailable or exhausted"}, 429)
-        write_receipt(ledger / f"{receipt}.intent.json", {"endpoint": "exa-mcp-lite"})
-        fd = os.open(ledger, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        status, results, failure = None, None, None
-        try:
-            async with asyncio.timeout(12):
-                status, results = await relay.search(query)
-            if results is None:
-                failure = "provider_unavailable"
-        except ResponseLimitError:
-            failure = "response_limit"
-        except (TimeoutError, httpx.TimeoutException):
-            failure = "deadline"
-        except httpx.HTTPError:
-            failure = "transport"
-        except (ValueError, TypeError, AttributeError):
-            failure = "invalid_response"
-        delivered = results is not None
-        write_receipt(
-            ledger / f"{receipt}.json",
-            {
-                "upstream_status": status,
-                "delivered": delivered,
-                "results": len(results) if delivered else 0,
-                "failure_kind": failure,
-            },
-        )
-        budget.finish(window, receipt, delivered=delivered)
-        if not delivered:
-            return JSONResponse(
-                {"error": "Alternate search unavailable"}, 429 if status == 429 else 502
+        async with dispatch:
+            receipt = uuid4().hex
+            if not budget.reserve(window, receipt):
+                return JSONResponse(
+                    {"error": "Alternate search unavailable or exhausted"}, 429
+                )
+            write_receipt(
+                ledger / f"{receipt}.intent.json", {"endpoint": "exa-mcp-lite"}
             )
-        return {"results": results, "engines": [{"name": "exa", "results": len(results)}]}
+            fd = os.open(ledger, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            status, results, failure = None, None, None
+            try:
+                async with asyncio.timeout(12):
+                    status, results = await relay.search(query)
+                if results is None:
+                    failure = "provider_unavailable"
+            except ResponseLimitError:
+                failure = "response_limit"
+            except (TimeoutError, httpx.TimeoutException):
+                failure = "deadline"
+            except httpx.HTTPError:
+                failure = "transport"
+            except (ValueError, TypeError, AttributeError):
+                failure = "invalid_response"
+            delivered = results is not None
+            write_receipt(
+                ledger / f"{receipt}.json",
+                {
+                    "upstream_status": status,
+                    "delivered": delivered,
+                    "results": len(results) if delivered else 0,
+                    "failure_kind": failure,
+                },
+            )
+            budget.finish(window, receipt, delivered=delivered)
+            if not delivered:
+                return JSONResponse(
+                    {"error": "Alternate search unavailable"},
+                    429 if status == 429 else 502,
+                )
+            return {
+                "results": results,
+                "engines": [{"name": "exa", "results": len(results)}],
+            }
 
     return app

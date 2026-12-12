@@ -929,6 +929,13 @@ jobs:
           from test_followup_split_search_policy import test_followup_split_binds_44_alternate_pairs_and_eight_brave_attempts
           test_followup_split_binds_44_alternate_pairs_and_eight_brave_attempts()
           print("Follow-up envelope admits 44 alternate serving pairs and two paid pairs before spending")
+          import sys
+          import m13_exa_public_discovery
+          sys.modules["scripts.m13_exa_public_discovery"] = m13_exa_public_discovery
+          from test_exa_discovery import test_exact_ceiling_and_unknown_reservation, test_http_receipts_and_no_retry_after_throttle
+          test_exact_ceiling_and_unknown_reservation()
+          test_http_receipts_and_no_retry_after_throttle()
+          print("Alternate-search fixture verified durable ceilings and stopped after a mock throttle")
           PYCODE
       - name: Verify actual isolated worker volumes
         shell: bash
