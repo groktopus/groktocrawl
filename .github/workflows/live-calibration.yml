@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -854,6 +854,199 @@ jobs:
               assert attempts == 0, "Stopped successor run used Brave attempts"
               exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("successor46_resume",)).fetchone()
               assert exists is None, "Successor decision already admitted"
+          '
+      - name: Execute the sealed held-out pairs
+        shell: bash
+        env:
+          M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
+          M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
+          M13_MODEL_ALIAS: ${{ secrets.M13_PROBE_MODEL_ALIAS }}
+          M13_BRAVE_KEY: ${{ secrets.M13_PROBE_BRAVE_KEY }}
+          M13_VERIFIER_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
+          M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
+          M13_TRIAL_CAPSULE: ${{ secrets.M13_TRIAL_CAPSULE }}
+          M13_POLICY_JSON: ${{ secrets.M13_EXECUTION_POLICY }}
+          M13_RECEIPT_CERT: ${{ secrets.M13_RECEIPT_CERT }}
+          M13_LAUNCH_SHA: ${{ inputs.launch_digest }}
+          M13_POLICY_SHA: ${{ inputs.policy_digest }}
+          PYTHONPATH: qualification/.github/m13-calibration
+        run: |
+          set -euo pipefail
+          umask 077
+          inputs=$(mktemp -d "$RUNNER_TEMP/m13-inputs.XXXXXX")
+          trap 'rm -rf -- "$inputs"' EXIT
+          printf '%s' "$M13_POLICY_JSON" > "$inputs/policy.json"
+          printf '%s\n' "$M13_RECEIPT_CERT" > "$inputs/operator.crt"
+          mkdir -m 755 "$inputs/slopsearx"
+          docker run --rm --network none --entrypoint python \
+            ghcr.io/magnus919/slopsearx@sha256:0f89531014aa9692a555a8549d63f5e38a1f3d6fc56b6512f1af394574ba9c30 \
+            -c 'import json; from slopsearx.config import load_config; print(json.dumps({
+              "engines": {key: {"enabled": key == "brave"} for key in load_config().engines},
+              "default_engines": ["brave"], "enable_suggestions": False, "routing": {"enabled": False}}))' \
+            > "$inputs/slopsearx/config.yaml"
+          export M13_SEARCH_CONFIG="$inputs/slopsearx/config.yaml"
+          unset M13_POLICY_JSON M13_RECEIPT_CERT
+          python3 qualification/.github/m13-independent/m13_execute_work_order.py \
+            --root "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID" \
+            --policy "$inputs/policy.json" --policy-sha256 "$M13_POLICY_SHA" \
+            --launch-sha256 "$M13_LAUNCH_SHA" --certificate "$inputs/operator.crt" \
+            --encrypted-output "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+      - name: Retain encrypted private decision receipts
+        id: encrypted-decision-receipts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-encrypted-decision-receipts
+          path: ${{ runner.temp }}/m13-private-${{ github.run_id }}.cms
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Remove task-owned staging copies
+        if: always()
+        shell: bash
+        run: |
+          docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+          if docker volume inspect groktocrawl-m13-brave-budget >/dev/null 2>&1; then
+            printf '%s\n' 'The shared Brave ledger was retained.'
+          fi
+      - name: Remove the uploaded encrypted staging copy
+        if: always() && steps.encrypted-decision-receipts.outputs.artifact-id != ''
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/m13-private-$GITHUB_RUN_ID.cms"
+
+  separate-preparation-topology:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' && github.run_attempt == 1 && inputs.mode == 'separate_preparation_topology'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      M13_CANDIDATE_REVISION: 368b504b613eae320757168e777d3c7b3a59a78d
+      M13_CANDIDATE_IMAGE: m13-separate-preparation-topology:${{ github.run_id }}
+      M13_METER_IMAGE: m13-separate-preparation-topology-meter:${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 368b504b613eae320757168e777d3c7b3a59a78d
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Build exact candidate and relay images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b
+          base=ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build -t "$M13_CANDIDATE_IMAGE" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$base" --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
+              --build-arg M13_SOURCE_TREE=c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b -
+          container=$(docker create --entrypoint sleep "$M13_CANDIDATE_IMAGE" infinity)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp qualification/.github/m13-calibration/m13_bing_discovery.py "$container:/benchmark/scripts/"
+          docker commit "$container" "$M13_METER_IMAGE" >/dev/null
+      - name: Verify isolated alternate route
+        shell: bash
+        env:
+          PYTHONPATH: qualification/.github/m13-independent:qualification/.github/m13-calibration
+        run: |
+          set -euo pipefail
+          python3 qualification/.github/m13-independent/test-route-arm-live.py
+          python3 qualification/.github/m13-independent/rehearse_split_topology.py
+      - name: Retain route evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: m13-separate-preparation-topology
+          path: ${{ runner.temp }}/m13-split-route-receipt.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove task images
+        if: always()
+        run: docker image rm "$M13_METER_IMAGE" "$M13_CANDIDATE_IMAGE" >/dev/null 2>&1 || true
+
+  separate-preparation-held-out:
+    if: >-
+      github.repository == 'groktopus/groktocrawl' &&
+      github.ref == 'refs/heads/codex/m13-live-qualification' &&
+      github.actor == 'magnus919' &&
+      github.run_attempt == 1 && inputs.mode == 'separate_preparation_live'
+    runs-on: [self-hosted, saru, groktopus, docker]
+    concurrency:
+      group: groktocrawl-m13-qualification-${{ github.repository }}
+      cancel-in-progress: false
+    timeout-minutes: 345
+    environment: m13-benchmark-once
+    permissions:
+      contents: read
+    env:
+      M13_ADMITTED_PHASE: separate-preparation46
+      M13_CANDIDATE_REVISION: 368b504b613eae320757168e777d3c7b3a59a78d
+      M13_CANDIDATE_TREE: c33f7ebad5386c51b77ac292bd7ebd1f2f40b40b
+      M13_CANDIDATE_IMAGE: m13-capped-held-out:${{ github.run_id }}
+      M13_METER_IMAGE: m13-capped-meter:${{ github.run_id }}
+      BASE_IMAGE: ghcr.io/groktopus/groktocrawl-agent@sha256:351bc77585cbd65dc3ff91a1b9eabfbeac4b49c30acbd2bd0b85d34f96f9c50c
+    steps:
+      - name: Require the existing campaign runner
+        shell: bash
+        run: test "$RUNNER_NAME" = saru-groktopus-1 || test "$RUNNER_NAME" = saru-groktopus-2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 368b504b613eae320757168e777d3c7b3a59a78d
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          path: qualification
+          persist-credentials: false
+      - name: Build exact source and metered transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$M13_CANDIDATE_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$M13_CANDIDATE_TREE"
+          git diff --exit-code bdef54640566895c23c782d5826c03f56b88d771 HEAD -- pyproject.toml agent-svc/pyproject.toml uv.lock
+          git archive HEAD agent-svc/agent common scripts deploy/m13-benchmark/Dockerfile |
+            docker build --tag "$M13_CANDIDATE_IMAGE" -f deploy/m13-benchmark/Dockerfile \
+              --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
+              --build-arg "M13_SOURCE_TREE=$M13_CANDIDATE_TREE" -
+          container=$(docker create --entrypoint sleep "$M13_CANDIDATE_IMAGE" infinity)
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp qualification/.github/m13-calibration/m13_brave_meter.py "$container:/benchmark/scripts/"
+          docker cp qualification/.github/m13-calibration/m13_bing_discovery.py "$container:/benchmark/scripts/"
+          docker cp qualification/.github/m13-independent/m13_brave_budget.py "$container:/benchmark/scripts/"
+          docker commit "$container" "$M13_METER_IMAGE" >/dev/null
+      - name: Verify the original campaign ledger without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume=groktocrawl-m13-brave-budget
+          test "$(docker volume inspect --format '{{index .Labels "org.groktopus.m13.brave-budget"}}' "$volume")" = true
+          docker run --rm --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=volume,source=$volume,target=/milestone-budget,readonly" \
+            --entrypoint python "$M13_METER_IMAGE" -c '
+          import sqlite3
+          with sqlite3.connect("file:/milestone-budget/brave.sqlite3?mode=ro", uri=True) as ledger:
+              count = ledger.execute("SELECT COUNT(*), SUM(1-nonbillable) FROM dispatches").fetchone()
+              assert count == (399, 399), "Campaign ledger has changed"
+              prior = ledger.execute("SELECT prior_attempts, allowance FROM successor46_decision WHERE singleton=1").fetchone()
+              assert prior == (345, 148), "Stopped successor admission changed"
+              attempts = ledger.execute("SELECT COUNT(*) FROM dispatches WHERE split_launch=(SELECT launch_sha256 FROM successor46_decision WHERE singleton=1)").fetchone()[0]
+              assert attempts == 54, "Stopped successor usage changed"
+              resumed = ledger.execute("SELECT EXISTS(SELECT 1 FROM successor46_resume JOIN successor46_decision USING (launch_sha256))").fetchone()
+              assert resumed == (1,), "Stopped continuation binding changed"
+              exists = ledger.execute("SELECT 1 FROM sqlite_schema WHERE name = ?", ("separate_preparation_decision",)).fetchone()
+              assert exists is None, "Fresh decision already admitted"
           '
       - name: Execute the sealed held-out pairs
         shell: bash
