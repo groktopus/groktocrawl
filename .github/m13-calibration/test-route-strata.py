@@ -93,8 +93,16 @@ assert (
     and low["metrics"]["false"]["allocated_pairs"] == 9
     and low["metrics"]["false"]["control"] == 0
 )
+split = {key: ("exa-mcp-lite" if i < 44 else "brave") for i, key in enumerate(assign)}
+followup = report(f, d, split)
+assert followup["stratified_by"] == "combined_job_serving_engine"
+assert followup["component_acquisition_engine"] == "exa-mcp-lite"
+assert followup["strata"]["brave"]["matched_discovery"]["allocated_pairs"] == 2
+exa = followup["strata"]["exa-mcp-lite"]["combined_job"]
+assert exa["allocated_pairs"] == 44 and exa["gradable_pairs"] == 43
 for bad in (
     dict(list(ceilings.items())[:-1]),
+    split | {assign[-1]: "bing-rss"},
     dict(ceilings, **{"unassigned": "bing-rss"}),
 ):
     try:

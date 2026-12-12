@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from m13_reconcile_meter_route46 import reconcile
+from m13_route_strata import sealed_routes
 from test_search_policy import order
 
 from scripts.prepare_m13_work_order import materialize
@@ -37,6 +38,11 @@ def test_followup_serving_costs():
             ],
         }
         digest = write(launch / "launch.json", manifest)
+        assignments = sealed_routes(launch, digest, manifest["candidate_revision"])
+        assert [
+            assignments[trial["case_id"], trial["repetition"]]
+            for trial in manifest["trials"]
+        ] == ["exa-mcp-lite"] * 44 + ["brave"] * 2
         meters = root / "meters"
         meters.mkdir(mode=0o700)
         config = {

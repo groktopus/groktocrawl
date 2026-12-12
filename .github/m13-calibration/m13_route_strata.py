@@ -1,11 +1,12 @@
 """Describe paired outcomes by sealed per-pair serving search route, without deciding release."""
 
+import hashlib
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from statistics import mean
 
-from m13_capped_search_policy import validate_search_plan
+from m13_serving_routes import serving_route_overlay
 from scripts.analyze_m13_claim_challenge import (
     _answer,
     _cluster_interval,
@@ -16,16 +17,12 @@ from scripts.analyze_m13_claim_challenge import (
 
 
 def sealed_routes(launch, launch_sha, candidate_revision):
-    validate_search_plan(
-        launch,
-        launch_sha,
-        {"control": 2, "treatment": 2, "components": 2},
-        345,
-        require_reuse=True,
-        split_discovery=True,
-        paired_route=True,
-    )
-    manifest = json.loads((launch / "launch.json").read_bytes())
+    raw = (launch / "launch.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != launch_sha:
+        raise ValueError("The launch manifest changed")
+    manifest = json.loads(raw)
+    overlay = serving_route_overlay(launch, launch_sha, manifest)
+    alternate_paths = set(overlay["alternate_allocation_paths"])
     if manifest.get("candidate_revision") != candidate_revision:
         raise ValueError("Route manifest differs from the frozen candidate")
     result = {}
@@ -34,9 +31,8 @@ def sealed_routes(launch, launch_sha, candidate_revision):
         if key in result:
             raise ValueError("Duplicate pair in sealed launch")
         result[key] = (
-            "bing-rss"
-            if row["allocation_path"]
-            in manifest["qualification_route_overlay"]["alternate_allocation_paths"]
+            overlay["alternate_serving_engine"]
+            if row["allocation_path"] in alternate_paths
             else "brave"
         )
     return result
@@ -56,17 +52,20 @@ def report(freeze, dossier, routes):
         for rows in paired.values()
     ):
         raise ValueError("Comparisons do not share identical assigned pairs")
-    if set(routes) != expected or any(
-        v not in ("brave", "bing-rss") for v in routes.values()
-    ):
+    if set(routes) != expected:
         raise ValueError("Routes must bind each assigned pair exactly once")
-    if (
-        list(routes.values()).count("brave") != 37
-        or list(routes.values()).count("bing-rss") != 9
-    ):
+    counts = Counter(routes.values())
+    if counts == {"brave": 37, "bing-rss": 9}:
+        alternate_engine = "bing-rss"
+    elif counts == {"brave": 2, "exa-mcp-lite": 44}:
+        alternate_engine = "exa-mcp-lite"
+    else:
         raise ValueError("Route strata do not match the 46-pair plan")
     output = {"status": "descriptive-not-a-release-decision", "strata": {}}
-    for route in ("brave", "bing-rss"):
+    if alternate_engine == "exa-mcp-lite":
+        output["stratified_by"] = "combined_job_serving_engine"
+        output["component_acquisition_engine"] = "exa-mcp-lite"
+    for route in ("brave", alternate_engine):
         group = {}
         for name, values in paired.items():
             rows = [row for row in values if routes[(row[0].case_id, row[1])] == route]

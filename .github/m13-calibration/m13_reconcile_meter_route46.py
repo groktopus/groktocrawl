@@ -10,8 +10,8 @@ from pathlib import Path
 from m13_bing_cost import summarize_bing
 from m13_blind_review import optional, private_directory, read, sha, write
 from m13_brave_meter import summarize as summarize_search
-from m13_capped_search_policy import validate_search_plan
 from m13_model_quote import estimate as estimate_model
+from m13_serving_routes import serving_route_overlay
 
 from scripts.run_m13_provider_meter import summarize as summarize_model
 
@@ -116,30 +116,8 @@ def reconcile(launch_root, launch, launch_sha, meter_root, config):
     sealed_launch, sealed_sha = read(launch_root / "launch.json")
     if launch != sealed_launch or launch_sha != sealed_sha:
         raise ValueError("Billing manifest differs from the sealed launch")
-    overlay = launch["qualification_route_overlay"]
+    overlay = serving_route_overlay(launch_root, launch_sha, launch)
     alternate_engine = overlay["alternate_serving_engine"]
-    if alternate_engine == "exa-mcp-lite":
-        validate_search_plan(
-            launch_root,
-            launch_sha,
-            {"control": 2, "treatment": 2, "components": 3},
-            481,
-            split_discovery=True,
-            paired_route=True,
-            frozen_components=True,
-            separate_components=True,
-            followup_split=True,
-        )
-    else:
-        validate_search_plan(
-            launch_root,
-            launch_sha,
-            {"control": 2, "treatment": 2, "components": 2},
-            345,
-            require_reuse=True,
-            split_discovery=True,
-            paired_route=True,
-        )
     alternate_paths = set(overlay["alternate_allocation_paths"])
     rate = neutral_cost(config["search_unit_microusd"])
     alternate_rate = neutral_cost(config.get("alternate_search_unit_microusd"))
