@@ -203,6 +203,8 @@ if __name__ == "__main__":
         PROBE.replace("__M13_PUBLIC_CASE__", mode),
         os.environ["M13_VERIFIER_RESOLVED"],
         artifact,
+        public_verifier_alternate=route == "alternate"
+        and mode == "verifier_scope_routes",
     )
     # The route comparison retains negative verdicts for both arms.
     if mode != "verifier_scope_routes" and not all(

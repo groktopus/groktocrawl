@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, verifier_scope_routes, verifier_scope_alternate, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -400,7 +400,7 @@ jobs:
       github.actor == 'magnus919' &&
       github.run_attempt == 1 &&
       (inputs.mode == 'verifier_format_compatibility' || inputs.mode == 'verifier_retired_issue' ||
-      inputs.mode == 'verifier_scope_routes')
+      inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -444,6 +444,7 @@ jobs:
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
       - name: Check configured verifier applicability
+        if: inputs.mode != 'verifier_scope_alternate'
         env:
           M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
@@ -452,9 +453,9 @@ jobs:
           M13_VERIFIER_RESOLVED: ${{ secrets.M13_VERIFIER_RESOLVED }}
         run: python3 qualification/.github/m13-calibration/m13_verifier_format_probe.py
       - name: Check alternate verifier on the same public scope cases
-        if: inputs.mode == 'verifier_scope_routes'
+        if: inputs.mode == 'verifier_scope_routes' || inputs.mode == 'verifier_scope_alternate'
         env:
-          M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
+          M13_PUBLIC_VERIFIER_CASE: verifier_scope_routes
           M13_PUBLIC_VERIFIER_ROUTE: alternate
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}

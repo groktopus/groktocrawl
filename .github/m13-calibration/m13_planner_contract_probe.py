@@ -61,7 +61,13 @@ asyncio.run(run())
 """
 
 
-def run_model_probe(probe: str, expected_model: str, artifact: Path):
+def run_model_probe(
+    probe: str,
+    expected_model: str,
+    artifact: Path,
+    *,
+    public_verifier_alternate: bool = False,
+):
     image = os.environ["M13_CANDIDATE_IMAGE"]
     prefix = f"m13-contract-{os.environ['GITHUB_RUN_ID']}"
     module = "scripts.m13_quoted_calibration_meter"
@@ -96,6 +102,11 @@ def run_model_probe(probe: str, expected_model: str, artifact: Path):
                 model,
                 "--max-calls",
                 "2",
+                *(
+                    ("--public-verifier-alternate",)
+                    if public_verifier_alternate
+                    else ()
+                ),
             ),
             volume,
         )

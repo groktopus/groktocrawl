@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import stat
+import sys
 import time
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -16,6 +17,7 @@ import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+
 from scripts.run_m13_deep_pair import write_receipt
 
 _MAX_REQUEST_BYTES = 24_576
@@ -111,6 +113,8 @@ def create_meter(
     token: str,
     models: frozenset[str],
     max_calls: int,
+    *,
+    public_verifier_alternate: bool = False,
 ) -> FastAPI:
     _private(ledger)
     if not token or not models or max_calls < 1:
@@ -120,7 +124,9 @@ def create_meter(
     verifier_only = max_calls in (2, 6, 8, 9, 12, 14) and models == frozenset({"local"})
     priced_calibration = max_calls == 3 and len(models) == 2 and "local" in models
     planner_only = max_calls == 2 and models == frozenset({"general"})
-    if not (verifier_only or priced_calibration or planner_only):
+    regular_calibration = verifier_only or priced_calibration or planner_only
+    public_alternate = max_calls == 2 and models == frozenset({"cron"})
+    if not (public_alternate if public_verifier_alternate else regular_calibration):
         raise ValueError("Meter requires an admitted model calibration configuration")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -323,6 +329,7 @@ async def _serve(args: argparse.Namespace) -> None:
             meter_key,
             frozenset(args.model),
             args.max_calls,
+            public_verifier_alternate=args.public_verifier_alternate,
         )
         config = uvicorn.Config(
             app, host=args.bind_host, port=args.port, access_log=False
@@ -345,9 +352,10 @@ def main() -> int:
     )
     serve.add_argument("--max-calls", type=int, required=True)
     serve.add_argument("--model", action="append", required=True)
+    serve.add_argument("--public-verifier-alternate", action="store_true")
     args = parser.parse_args()
     if args.command == "summarize":
-        print(json.dumps(summarize(args.ledger), sort_keys=True))
+        sys.stdout.write(json.dumps(summarize(args.ledger), sort_keys=True) + "\n")
     else:
         if not 1 <= args.port <= 65535:
             serve.error("the meter requires a valid port")
