@@ -32,7 +32,7 @@ async def run():
         "Quill 2.0 admin guide: scheduled exports require the Enterprise plan "
         "and are disabled on shared trial tenants."
     )
-    client = LLMClient(settings["base"], settings["token"], settings["planner"])
+    client = LLMClient(settings["base"], settings["token"], settings["model"])
     rows = []
     try:
         for strict in (False, True):
@@ -49,7 +49,7 @@ async def run():
                 "input_tokens": result.input_tokens,
                 "output_tokens": result.output_tokens,
                 "model_identity_matches":
-                    result.resolved_model == settings["resolved_planner"],
+                    result.resolved_model == settings["expected_model"],
                 "elapsed_ms": round((time.monotonic() - started) * 1000),
             })
     finally:
@@ -61,14 +61,13 @@ asyncio.run(run())
 """
 
 
-def run():
+def run_model_probe(probe: str, expected_model: str, artifact: Path):
     image = os.environ["M13_CANDIDATE_IMAGE"]
     prefix = f"m13-contract-{os.environ['GITHUB_RUN_ID']}"
     module = "scripts.m13_quoted_calibration_meter"
-    planner = os.environ["M13_MODEL_ALIAS"]
-    resolved_planner = os.environ["M13_PLANNER_RESOLVED"]
-    if not planner or not resolved_planner:
-        raise ValueError("Planner route identity is required")
+    model = os.environ["M13_MODEL_ALIAS"]
+    if not model or not expected_model:
+        raise ValueError("Model route identity is required")
     result = {"runtime_status": "unavailable"}
     with (
         TemporaryDirectory(prefix="m13-contract-") as path,
@@ -94,7 +93,7 @@ def run():
                 "--port",
                 "19101",
                 "--model",
-                planner,
+                model,
                 "--max-calls",
                 "2",
             ),
@@ -131,13 +130,13 @@ def run():
                     "python",
                     image,
                     "-c",
-                    PROBE,
+                    probe,
                     stdin=json.dumps(
                         {
                             "base": f"http://{name}:19101/v1",
                             "token": window.model_key,
-                            "planner": planner,
-                            "resolved_planner": resolved_planner,
+                            "model": model,
+                            "expected_model": expected_model,
                         }
                     ).encode(),
                     timeout=100,
@@ -160,9 +159,7 @@ def run():
             "held_out_cases": 0,
         }
     )
-    Path("m13-model-contract-smoke.json").write_text(
-        json.dumps(result, sort_keys=True) + "\n"
-    )
+    artifact.write_text(json.dumps(result, sort_keys=True) + "\n")
     if result["runtime_status"] != "collected":
         raise RuntimeError(
             "The smoke process did not return a report; inspect the sealed meter summary"
@@ -174,4 +171,8 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    run_model_probe(
+        PROBE,
+        os.environ["M13_PLANNER_RESOLVED"],
+        Path("m13-model-contract-smoke.json"),
+    )
