@@ -52,7 +52,13 @@ def parse_feed(raw: bytes) -> list[dict[str, str]]:
     return results
 
 
-def create_app(upstream: httpx.AsyncClient, ledger: Path) -> FastAPI:
+def create_app(
+    upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int = 2
+) -> FastAPI:
+    if type(max_calls) is not int or not 1 <= max_calls <= 3:
+        raise ValueError(
+            "Discovery relay requires a call ceiling between one and three"
+        )
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/search")
@@ -67,7 +73,7 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path) -> FastAPI:
             or len(request.scope["query_string"]) > 4096
         ):
             return JSONResponse({"error": "Invalid discovery request"}, 400)
-        if len(list(ledger.glob("*.intent.json"))) >= 2:
+        if len(list(ledger.glob("*.intent.json"))) >= max_calls:
             return JSONResponse({"error": "Discovery search ceiling reached"}, 429)
         receipt_id = uuid4().hex
         write_receipt(ledger / f"{receipt_id}.intent.json", {"endpoint": "bing-rss"})
@@ -119,17 +125,18 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path) -> FastAPI:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ledger", required=True, type=Path)
+    parser.add_argument("--max-calls", type=int, choices=range(1, 4), default=2)
     args = parser.parse_args()
     if not args.ledger.is_dir() or any(args.ledger.iterdir()):
         raise ValueError("Discovery relay requires an empty attempt ledger")
-    asyncio.run(serve(args.ledger))
+    asyncio.run(serve(args.ledger, args.max_calls))
 
 
-async def serve(ledger: Path) -> None:
+async def serve(ledger: Path, max_calls: int) -> None:
     async with httpx.AsyncClient(
         trust_env=False, follow_redirects=False, timeout=12
     ) as upstream:
-        app = create_app(upstream, ledger)
+        app = create_app(upstream, ledger, max_calls=max_calls)
         server = uvicorn.Server(
             uvicorn.Config(
                 app, host="0.0.0.0", port=8080, access_log=False, log_level="warning"

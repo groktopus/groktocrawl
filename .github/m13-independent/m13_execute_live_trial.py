@@ -102,7 +102,7 @@ def open_arm(stack, options, leaf, terminal):
                 options["meter"],
                 "scripts.m13_bing_discovery",
                 {},
-                ("--ledger", "/proof"),
+                ("--ledger", "/proof", "--max-calls", str(options["search_max"][leaf])),
                 search_ledger,
             )
             verify_bing_relay(arm, search_leaf)

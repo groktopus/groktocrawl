@@ -897,6 +897,7 @@ jobs:
           container=$(docker create -i --network none -e PYTHONPATH=/tmp/fixture:/benchmark/agent-svc:/benchmark --entrypoint python "$image" - /tmp)
           docker cp qualification/.github/m13-calibration "$container:/tmp/fixture"
           docker cp qualification/.github/m13-independent/. "$container:/tmp/fixture/"
+          docker start -ai "$container" < qualification/.github/m13-calibration/rehearse_bing_discovery.py
           for probe in test_capsule.py test_search_policy.py test_budget.py test_entry.py test_separate_search_policy.py test_separate_budget.py test_separate_runner.py test_separate_identity.py test_separate_counts.py; do
             docker start -ai "$container" < "qualification/.github/m13-independent/$probe"
           done

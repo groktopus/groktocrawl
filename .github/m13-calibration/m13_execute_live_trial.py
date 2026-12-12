@@ -9,8 +9,8 @@ import re
 import shutil
 from pathlib import Path
 
-from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_capped_search_policy import validate_search_plan
+from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_rehearse_live_routes import READY
 from m13_trial_capsule import verified_entries
 
@@ -98,7 +98,7 @@ def open_arm(stack, options, leaf, terminal):
                 options["meter"],
                 "scripts.m13_bing_discovery",
                 {},
-                ("--ledger", "/proof"),
+                ("--ledger", "/proof", "--max-calls", str(options["search_max"][leaf])),
                 search_ledger,
             )
             verify_bing_relay(arm, search_leaf)
@@ -200,7 +200,7 @@ def seal_meter_windows(arm, target, model_keeper, search_keeper, search_leaf):
             receipt.chmod(0o600)
 
 
-class IsolationFailure(RuntimeError):
+class IsolationFailure(RuntimeError):  # noqa: N818
     """The benchmark must stop before dispatching another held-out case."""
 
 

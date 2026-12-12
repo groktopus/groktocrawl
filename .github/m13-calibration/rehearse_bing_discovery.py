@@ -17,7 +17,7 @@ FEED = b"""<rss><channel>
 </channel></rss>"""
 
 
-async def replay(directory: Path) -> None:
+async def replay(directory: Path, max_calls: int) -> None:
     requests = []
 
     async def provider(request: httpx.Request) -> httpx.Response:
@@ -28,7 +28,7 @@ async def replay(directory: Path) -> None:
         assert "x-subscription-token" not in request.headers
         assert request.url.params["format"] == "rss"
         assert request.url.params["mkt"] == "en-US"
-        if len(requests) == 1:
+        if len(requests) in (1, 3):
             return httpx.Response(
                 200, content=FEED, headers={"content-type": "text/xml; charset=utf-8"}
             )
@@ -39,7 +39,7 @@ async def replay(directory: Path) -> None:
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(provider), follow_redirects=True, trust_env=False
     ) as upstream:
-        app = create_app(upstream, directory)
+        app = create_app(upstream, directory, max_calls=max_calls)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(
             transport=transport, base_url="http://fixture"
@@ -62,13 +62,19 @@ async def replay(directory: Path) -> None:
             )
             assert interrupted.status_code == 502
             assert "location" not in interrupted.headers
+            if max_calls == 3:
+                followup = await probe.get(
+                    "/search",
+                    params={"q": "second follow-up fixture query", "format": "json"},
+                )
+                assert followup.status_code == 200
             exhausted = await probe.get(
                 "/search", params={"q": "extra", "format": "json"}
             )
             assert exhausted.status_code == 429
-    assert len(requests) == 2
+    assert len(requests) == max_calls
     receipts = [json.loads(path.read_bytes()) for path in directory.glob("*.json")]
-    assert receipts.count({"endpoint": "bing-rss"}) == 2
+    assert receipts.count({"endpoint": "bing-rss"}) == max_calls
     assert {"upstream_status": 200, "delivered": True, "results": 1} in receipts
     assert {"upstream_status": 302, "delivered": False, "results": 0} in receipts
     assert not any(
@@ -86,10 +92,11 @@ def main() -> None:
         except ValueError:
             continue
         raise AssertionError("Unsafe RSS declaration was accepted")
-    with TemporaryDirectory(dir=sys.argv[1]) as directory:
-        asyncio.run(replay(Path(directory)))
+    for max_calls in (2, 3):
+        with TemporaryDirectory(dir=sys.argv[1]) as directory:
+            asyncio.run(replay(Path(directory), max_calls))
     sys.stdout.write(
-        "Verified real search-client compatibility, a two-attempt cap, redacted receipts, and blocked redirects to Brave.\n"
+        "Verified real search-client compatibility, the two- and three-attempt caps, redacted receipts, and blocked redirects to Brave.\n"
     )
 
 
