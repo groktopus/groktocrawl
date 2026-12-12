@@ -493,8 +493,9 @@ async def test_receipt_rejects_nonprivate_store_or_changed_capture(
 
 
 @pytest.mark.parametrize("prepare_first", [False, True])
+@pytest.mark.parametrize("verifier_format", [None, "json_schema_passage_roles"])
 def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
-    job, tmp_path, monkeypatch, prepare_first
+    job, tmp_path, monkeypatch, prepare_first, verifier_format
 ):
     import os
     import subprocess
@@ -592,6 +593,21 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
                     "confidence": 91,
                     "reason": "The release note limits availability.",
                 }
+                if verifier_format:
+                    response_format = body["response_format"]
+                    schema = response_format["json_schema"]["schema"]["properties"]
+                    roles = {
+                        item["span_id"]: ("contrary" if item is passage else "unused")
+                        for item in content["evidence"]
+                    }
+                    assert response_format["type"] == "json_schema"
+                    assert schema["passage_roles"]["required"] == list(roles)
+                    output.pop("evidence_span_ids")
+                    output.pop("contradiction_span_ids")
+                    output.update(
+                        schema_version="claim-challenge-passage-verdict/1",
+                        passage_roles=roles,
+                    )
                 resolved = "verifier-actual"
             self.respond(
                 {
@@ -652,6 +668,14 @@ def test_shadow_command_uses_fixture_services_and_preserves_dispatch_custody(
             monkeypatch.setenv(f"GROKTOCRAWL_SHADOW_{name}", value)
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_KEY", "fixture")
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_PLANNER_KEY", "fixture")
+        if verifier_format is None:
+            monkeypatch.delenv(
+                "GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT", raising=False
+            )
+        else:
+            monkeypatch.setenv(
+                "GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT", verifier_format
+            )
         monkeypatch.setenv("GROKTOCRAWL_SHADOW_VERIFIER_KEY", "fixture")
         monkeypatch.setenv("NO_PROXY", "127.0.0.1")
         thread = threading.Thread(target=server.serve_forever, daemon=True)

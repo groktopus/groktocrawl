@@ -125,6 +125,12 @@ uv run --no-sync python scripts/run_m13_claim_shadow.py \
   --case approved-case.json --receipt-dir shadow-receipts
 ```
 
+To rehearse a strict verifier format that assigns one role to each admitted
+passage, set `GROKTOCRAWL_SHADOW_VERIFIER_RESPONSE_FORMAT=json_schema_passage_roles`.
+Use a disposable route that supports this schema. The verifier checks the full
+label set and converts valid responses to the existing evidence and contradiction
+references. Missing, unknown, or repeated labels fail validation.
+
 Use `--reuse-plan-from fixed_packet` to reuse that arm's completed plan for the
 same allocated case and first-pass input. The arm records retained bytes,
 offsets, receipts, budget reservations, and provider-reported token usage in
