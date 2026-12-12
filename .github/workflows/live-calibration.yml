@@ -947,6 +947,10 @@ jobs:
           test_all_pairs_use_the_pinned_free_route()
           test_yahoo_search_has_no_fallback()
           print("Free Yahoo fixture sealed all 46 pairs and refused fallback or retries")
+          from test_separate_runner import check
+          check(free_web=True)
+          check(free_web=True, fail_early=True)
+          print("Benchmark runner exercised all Yahoo windows and stopped early without a Brave ledger")
           from test_followup_route_arm import test_alternate_route_wiring
           test_alternate_route_wiring()
           print("Alternate serving and component arms selected their sealed shared budget")
@@ -972,6 +976,8 @@ jobs:
           '
           PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
             python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image" "$meter_image"
+          PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
+            python3 qualification/.github/m13-independent/test_free_web_topology.py "$image" "$free_meter"
       - name: Verify Saru-local follow-up staging
         shell: bash
         run: bash qualification/.github/m13-independent/test_followup_local_stage.sh

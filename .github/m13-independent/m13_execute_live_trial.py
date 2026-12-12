@@ -12,6 +12,8 @@ from pathlib import Path
 from m13_capped_search_policy import (
     BOUNDED_SPLIT_PRIOR,
     FOLLOWUP_SPLIT_PRIOR,
+    FREE_WEB_BACKEND_IMAGE,
+    FREE_WEB_ENGINE,
     SEPARATE_PREPARATION_PRIOR,
     validate_search_plan,
 )
@@ -58,7 +60,12 @@ def open_arm(stack, options, leaf, terminal):
         )
     bing = alternate == "bing-rss"
     exa = alternate == "exa-mcp-lite"
-    search_leaf = "exa" if exa else "bing" if bing else "brave-meter"
+    free_web = alternate == FREE_WEB_ENGINE
+    if options.get("free_web", False) is not free_web:
+        raise IsolationFailure("Yahoo search must match the sealed all-free launch")
+    search_leaf = (
+        "free-web" if free_web else "exa" if exa else "bing" if bing else "brave-meter"
+    )
     arm.broker(
         "model-meter",
         options["meter"],
@@ -85,7 +92,29 @@ def open_arm(stack, options, leaf, terminal):
         ),
         model_ledger,
     )
-    if exa:
+    if free_web:
+        backend = arm.start_yahoo(FREE_WEB_BACKEND_IMAGE)
+        wait_services(options["candidate"], arm.egress, {backend: 8080})
+        arm.broker(
+            search_leaf,
+            options["meter"],
+            "scripts.m13_free_web_search",
+            {},
+            (
+                "--ledger",
+                "/proof",
+                "--launch",
+                options["launch_sha"],
+                "--window",
+                f"{options['trial_id']}:{leaf}",
+                "--backend",
+                backend,
+            ),
+            search_ledger,
+            alternate_budget=options["alternate_budget_volume"],
+        )
+        verify_alternate_relay(arm, search_leaf, {"/proof", "/alternate-budget"})
+    elif exa:
         arm.broker(
             search_leaf,
             options["meter"],
@@ -144,7 +173,9 @@ def open_arm(stack, options, leaf, terminal):
         seal_meter_windows, arm, terminal, model_keeper, search_keeper, search_leaf
     )
     settings = (
-        arm.acquisition(options["search_config"], exa=True)
+        arm.acquisition(None, free_web=True)
+        if free_web
+        else arm.acquisition(options["search_config"], exa=True)
         if exa
         else arm.acquisition(options["search_config"], bing=bing)
     )
@@ -166,7 +197,7 @@ def open_arm(stack, options, leaf, terminal):
             arm.name("model-meter"): 19101,
             **(
                 {arm.name(search_leaf): 8080}
-                if alternate in {"bing-rss", "exa-mcp-lite"}
+                if alternate in {"bing-rss", "exa-mcp-lite", FREE_WEB_ENGINE}
                 else {arm.name("brave-meter"): 19102, arm.name("search"): 8080}
             ),
             arm.name("scraper"): 8001,
@@ -544,12 +575,17 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
         raise ValueError("Trial allocation changed")
     params = json.loads(raw)
     serving_engine = None
+    free_web = policy.get("free_web", False)
+    if free_web and not policy.get("paired_route"):
+        raise ValueError("A free launch requires matched serving pairs")
     if policy.get("paired_route"):
         separate_components = policy.get("separate_components", False)
         bounded_split = policy.get("bounded_split", False)
         followup_split = policy.get("followup_split", False)
         prior = (
-            FOLLOWUP_SPLIT_PRIOR
+            0
+            if free_web
+            else FOLLOWUP_SPLIT_PRIOR
             if followup_split
             else BOUNDED_SPLIT_PRIOR
             if bounded_split
@@ -569,10 +605,13 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
             separate_components=separate_components,
             bounded_split=bounded_split,
             followup_split=followup_split,
+            free_web=free_web,
         )
         overlay = json.loads(manifest_bytes)["qualification_route_overlay"]
         serving_engine = (
-            overlay["alternate_serving_engine"]
+            overlay["serving_engine"]
+            if free_web
+            else overlay["alternate_serving_engine"]
             if expected_path in overlay["alternate_allocation_paths"]
             else "brave"
         )
@@ -604,7 +643,7 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
         "incumbent": os.environ["M13_MODEL_ALIAS"],
         "verifier": os.environ["M13_VERIFIER_ALIAS"],
         "resolved_verifier": os.environ["M13_VERIFIER_RESOLVED"],
-        "brave_key": os.environ["M13_BRAVE_KEY"],
+        **({} if free_web else {"brave_key": os.environ["M13_BRAVE_KEY"]}),
         "calibration": json.loads(manifest_bytes)["purpose"] == "calibration",
         "launch_sha": digest,
         "trial_id": trial_id,

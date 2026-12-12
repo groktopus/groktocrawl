@@ -33,10 +33,15 @@ runpy.run_module(config["module"], run_name="__main__")
 def docker(*args, stdin=None, fixture_errors=(), timeout=120):
     # The inputs to this wrapper are never included in errors or logs.
     result = subprocess.run(
-        ["docker", *args], input=stdin, capture_output=True, timeout=timeout,
+        ["docker", *args],
+        input=stdin,
+        capture_output=True,
+        timeout=timeout,
     )
     if result.returncode:
-        diagnostic = next((line for line in fixture_errors if line.encode() in result.stderr), None)
+        diagnostic = next(
+            (line for line in fixture_errors if line.encode() in result.stderr), None
+        )
         raise RuntimeError(diagnostic or f"Docker {args[0]} failed")
     return result.stdout
 
@@ -60,8 +65,15 @@ class Window:
         try:
             for network, scope in ((self.private, "internal"), (self.egress, "egress")):
                 subprocess.run(
-                    [sys.executable, str(ROOT / "docker-benchmark-network.py"), network, scope],
-                    stdout=subprocess.DEVNULL, check=True, timeout=25,
+                    [
+                        sys.executable,
+                        str(ROOT / "docker-benchmark-network.py"),
+                        network,
+                        scope,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    check=True,
+                    timeout=25,
                 )
                 self.resources.callback(docker, "network", "rm", network)
         except BaseException:
@@ -83,7 +95,7 @@ class Window:
     def remove_if_present(name):
         matches = docker("ps", "-aq", "--filter", f"name=^/{name}$").strip()
         if matches:
-            docker("rm", "-f", name)
+            docker("rm", "-f", "-v", name)
 
     def seed_volume(self, leaf, image, *, inputs=()):
         volume = self.name(leaf)
@@ -91,20 +103,44 @@ class Window:
         self.resources.callback(docker, "volume", "rm", volume)
         keeper = self.reserve_container(f"{leaf}-keeper")
         docker(
-            "run", "-d", "--name", keeper, "--network", "none", "--user", "0:0",
-            "--mount", f"type=volume,source={volume},target=/proof",
-            "--entrypoint", "sleep", image, "infinity",
+            "run",
+            "-d",
+            "--name",
+            keeper,
+            "--network",
+            "none",
+            "--user",
+            "0:0",
+            "--mount",
+            f"type=volume,source={volume},target=/proof",
+            "--entrypoint",
+            "sleep",
+            image,
+            "infinity",
         )
         for source, target in inputs:
             docker("cp", str(source), f"{keeper}:/proof/{target}")
         docker("exec", keeper, "chmod", "0700", "/proof")
         return volume, keeper
 
-    def create_worker(self, leaf, image, settings, *, args=(), mounts=(), setup=None, hosts=(), user=None):
+    def create_worker(
+        self,
+        leaf,
+        image,
+        settings,
+        *,
+        args=(),
+        mounts=(),
+        setup=None,
+        hosts=(),
+        user=None,
+    ):
         name = self.reserve_container(leaf)
         # The worker receives only disposable service tokens and internal URLs.
         env_file = self.scratch / f"{name}.env"
-        with os.fdopen(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
+        with os.fdopen(
+            os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+        ) as handle:
             for key, value in sorted(settings.items()):
                 if "\n" in value or "\r" in value:
                     raise ValueError("invalid isolated worker setting")
@@ -114,9 +150,19 @@ class Window:
         user_args = ("--user", user) if user else ()
         try:
             docker(
-                "create", "--name", name, "--network", self.private,
-                *RESTRICTIONS, "--env-file", str(env_file), *mount_args, *host_args, *user_args,
-                image, *args,
+                "create",
+                "--name",
+                name,
+                "--network",
+                self.private,
+                *RESTRICTIONS,
+                "--env-file",
+                str(env_file),
+                *mount_args,
+                *host_args,
+                *user_args,
+                image,
+                *args,
             )
         finally:
             env_file.unlink()
@@ -125,45 +171,89 @@ class Window:
         docker("start", name)
         return name
 
-    def broker(self, leaf, image, module, settings, argv, ledger_volume, *, alternate_budget=None):
+    def broker(
+        self,
+        leaf,
+        image,
+        module,
+        settings,
+        argv,
+        ledger_volume,
+        *,
+        alternate_budget=None,
+    ):
         name = self.reserve_container(leaf)
         # Production credentials enter the broker over stdin. They never become
         # Docker configuration, shell arguments, receipt fields, or a host file.
-        alias = ("--network-alias", "m13-brave-meter.test") if leaf == "brave-meter" else ()
+        alias = (
+            ("--network-alias", "m13-brave-meter.test") if leaf == "brave-meter" else ()
+        )
         budget_mount = ()
         if module == "scripts.m13_brave_meter":
             docker("volume", "inspect", BRAVE_BUDGET_VOLUME)
             budget_mount = (
-                "--mount", f"type=volume,source={BRAVE_BUDGET_VOLUME},target=/milestone-budget",
+                "--mount",
+                f"type=volume,source={BRAVE_BUDGET_VOLUME},target=/milestone-budget",
             )
             argv = (*argv, "--milestone-budget", BRAVE_BUDGET_PATH)
-        if module == "scripts.m13_exa_discovery":
+        search_budgets = {
+            "scripts.m13_exa_discovery": "exa",
+            "scripts.m13_free_web_search": "yahoo",
+        }
+        route = search_budgets.get(module)
+        if route:
             if (
                 settings
                 or not isinstance(alternate_budget, str)
-                or re.fullmatch(r"m13-exa-budget-[0-9]+", alternate_budget) is None
+                or re.fullmatch(rf"m13-{route}-budget-[0-9]+", alternate_budget) is None
             ):
-                raise ValueError("Alternate search requires its disposable budget and no credentials")
+                raise ValueError(
+                    "Alternate search requires its disposable budget and no credentials"
+                )
             (volume,) = json.loads(docker("volume", "inspect", alternate_budget))
-            if (volume.get("Labels") or {}).get("org.groktopus.m13.exa-budget") != "true":
+            if (volume.get("Labels") or {}).get(
+                f"org.groktopus.m13.{route}-budget"
+            ) != "true":
                 raise ValueError("Unexpected alternate search budget volume")
             budget_mount = (
-                "--mount", f"type=volume,source={alternate_budget},target=/alternate-budget",
+                "--mount",
+                f"type=volume,source={alternate_budget},target=/alternate-budget",
             )
             argv = (*argv, "--budget", "/alternate-budget/search.sqlite3")
         elif alternate_budget is not None:
             raise ValueError("Unexpected alternate search volume for this broker")
         process = subprocess.Popen(
-            ["docker", "run", "-i", "--name", name, "--network", self.private, *alias,
-             "--user", "0:0", *RESTRICTIONS,
-             "--mount", f"type=volume,source={ledger_volume},target=/proof",
-             *budget_mount, "--entrypoint", "python", image, "-c", METER_BOOTSTRAP],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            [
+                "docker",
+                "run",
+                "-i",
+                "--name",
+                name,
+                "--network",
+                self.private,
+                *alias,
+                "--user",
+                "0:0",
+                *RESTRICTIONS,
+                "--mount",
+                f"type=volume,source={ledger_volume},target=/proof",
+                *budget_mount,
+                "--entrypoint",
+                "python",
+                image,
+                "-c",
+                METER_BOOTSTRAP,
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
         if process.stdin is None:
             raise RuntimeError("Credential stream unavailable")
         with process.stdin:
-            process.stdin.write(json.dumps({"env": settings, "module": module, "argv": argv}).encode())
+            process.stdin.write(
+                json.dumps({"env": settings, "module": module, "argv": argv}).encode()
+            )
         try:
             deadline = time.monotonic() + 20
             while not docker("ps", "-q", "--filter", f"name=^/{name}$").strip():
@@ -176,10 +266,53 @@ class Window:
             process.wait(timeout=15)
             raise
         if leaf == "brave-meter":
-            info, = json.loads(docker("inspect", name))
+            (info,) = json.loads(docker("inspect", name))
             address = info["NetworkSettings"]["Networks"][self.private]["IPAddress"]
-            self.brave_meter_url = f"http://{ipaddress.IPv4Address(address)}:19102/res/v1/web/search"
+            self.brave_meter_url = (
+                f"http://{ipaddress.IPv4Address(address)}:19102/res/v1/web/search"
+            )
         return process
+
+    def start_yahoo(self, image):
+        name = self.reserve_container("yahoo-backend")
+        config = self.scratch / f"{name}.settings.json"
+        try:
+            with config.open("x") as stream:
+                json.dump(
+                    {
+                        "use_default_settings": {"engines": {"keep_only": ["yahoo"]}},
+                        "search": {"formats": ["html", "json"]},
+                        "server": {"limiter": False, "image_proxy": False},
+                        "engines": [{"name": "yahoo", "disabled": False}],
+                    },
+                    stream,
+                )
+            config.chmod(0o644)
+            docker(
+                "create",
+                "--name",
+                name,
+                "--network",
+                self.egress,
+                "--security-opt",
+                "no-new-privileges",
+                "--tmpfs",
+                "/var/cache/searxng",
+                "-e",
+                "FORCE_OWNERSHIP=false",
+                "-e",
+                f"SEARXNG_SECRET={secrets.token_hex(32)}",
+                image,
+            )
+            docker("cp", str(config), f"{name}:/etc/searxng/settings.yml")
+        finally:
+            config.unlink(missing_ok=True)
+        docker("start", name)
+        (info,) = json.loads(docker("inspect", name))
+        networks = info["NetworkSettings"]["Networks"]
+        if set(networks) != {self.egress} or info["HostConfig"]["PortBindings"]:
+            raise RuntimeError("Yahoo backend is reachable outside its egress network")
+        return str(ipaddress.IPv4Address(networks[self.egress]["IPAddress"]))
 
     def _brave_search(self, config_file):
         engine_config = json.loads(config_file.read_text())
@@ -210,7 +343,7 @@ class Window:
         )
         return f"http://{self.name('search')}:8080"
 
-    def acquisition(self, config_file, *, bing=False, exa=False):
+    def acquisition(self, config_file, *, bing=False, exa=False, free_web=False):
         self.create_worker(
             "store",
             STORE,
@@ -218,11 +351,15 @@ class Window:
             args=("valkey-server", "--save", "", "--appendonly", "no", "--dir", "/tmp"),
             user="999:1000",
         )
-        if bing and exa:
+        if sum((bing, exa, free_web)) > 1:
             raise ValueError("A search window cannot use two alternate providers")
         search_url = (
-            f"http://{self.name('exa')}:8080" if exa
-            else f"http://{self.name('bing')}:8080" if bing
+            f"http://{self.name('free-web')}:8080"
+            if free_web
+            else f"http://{self.name('exa')}:8080"
+            if exa
+            else f"http://{self.name('bing')}:8080"
+            if bing
             else self._brave_search(config_file)
         )
         scraper = self.create_worker(

@@ -11,17 +11,33 @@ from unittest.mock import patch
 
 import m13_execute_live_trial as live
 import m13_execute_work_order as work
+from m13_capped_search_policy import FREE_WEB_BACKEND_IMAGE, FREE_WEB_ENGINE
 from test_search_policy import order
 
 from scripts.prepare_m13_work_order import materialize
 
 
-def check(*, resume=False, bounded_split=False, fail_early=False, followup_split=False):
+def check(
+    *,
+    resume=False,
+    bounded_split=False,
+    fail_early=False,
+    followup_split=False,
+    free_web=False,
+):
     assert not (resume and bounded_split)
-    assert not fail_early or bounded_split or followup_split
-    alternate_count = 44 if followup_split else 34 if bounded_split else 23
+    assert not fail_early or bounded_split or followup_split or free_web
+    alternate_count = (
+        46 if free_web else 44 if followup_split else 34 if bounded_split else 23
+    )
     prior = 481 if followup_split else 438 if bounded_split else 399
-    engine = "exa-mcp-lite" if followup_split else "bing-rss"
+    engine = (
+        FREE_WEB_ENGINE
+        if free_web
+        else "exa-mcp-lite"
+        if followup_split
+        else "bing-rss"
+    )
     prepared = {
         **order,
         "reuse_combined_first_pass": False,
@@ -40,6 +56,13 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
                 for trial in manifest["trials"][:alternate_count]
             ],
         }
+        if free_web:
+            manifest["qualification_route_overlay"] = {
+                "schema_version": "m13-single-route-overlay/1",
+                "serving_engine": FREE_WEB_ENGINE,
+                "component_engine": FREE_WEB_ENGINE,
+                "backend_image": FREE_WEB_BACKEND_IMAGE,
+            }
         body = json.dumps(manifest, sort_keys=True).encode()
         (launch / "launch.json").write_bytes(body)
         digest = hashlib.sha256(body).hexdigest()
@@ -63,7 +86,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
                 for name in ("incumbent", "verifier")
             },
         }
-        if bounded_split or followup_split:
+        if bounded_split or followup_split or free_web:
             policy.update(
                 bounded_split_previous_sha256="f" * 64,
                 planner_response_format="json_schema",
@@ -81,7 +104,9 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
             }
         events = []
         phase = (
-            "followup-split46"
+            "free-web46"
+            if free_web
+            else "followup-split46"
             if followup_split
             else "bounded-split46"
             if bounded_split
@@ -91,6 +116,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
         )
 
         def ledger(action, **kwargs):
+            assert not free_web, "The free runner touched the Brave campaign"
             if action == "status":
                 return {
                     "phase_allocations": {},
@@ -115,7 +141,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
             assert options["bounded_split"] is bounded_split
             if followup_split:
                 assert options["alternate_budget_volume"] == "m13-exa-budget-123"
-            if bounded_split or followup_split:
+            if bounded_split or followup_split or free_web:
                 settings = live.shadow_settings(
                     options,
                     SimpleNamespace(model_key="fixture"),
@@ -134,7 +160,11 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
                     == "json_schema_passage_roles"
                 )
             assert not options["reuse_combined_first_pass"]
-            assert events[0] == ("admitted", "admit")
+            if free_web:
+                assert "brave_key" not in options
+                assert options["alternate_budget_volume"] == "m13-yahoo-budget-123"
+            else:
+                assert events[0] == ("admitted", "admit")
             if resume:
                 retained = {
                     f"{row['case_id']}-{row['repetition']:02d}"
@@ -152,12 +182,13 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
         cleanup = []
 
         @contextmanager
-        def mock_alternate_campaign(actual_manifest, launch_sha):
-            assert followup_split
+        def mock_alternate_campaign(actual_manifest, launch_sha, **profile):
+            assert followup_split or free_web
+            assert profile == ({"free_web": True} if free_web else {})
             assert launch_sha == digest and actual_manifest == manifest
             assert not events
             try:
-                yield "m13-exa-budget-123"
+                yield "m13-yahoo-budget-123" if free_web else "m13-exa-budget-123"
             finally:
                 cleanup.append("closed")
 
@@ -178,6 +209,10 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
             "M13_BRAVE_KEY",
         ):
             environment[key] = "fixture"
+        if free_web:
+            for key in ("M13_SEARCH_CONFIG", "M13_BRAVE_KEY"):
+                environment.pop(key)
+            policy.pop("brave_price_sha256")
         output = root / "run"
         output.mkdir()
         with ExitStack() as patcher:
@@ -209,7 +244,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
             assert counts == {
                 "receipt_collected": 5 if fail_early else 36 if resume else 46
             }
-        assert cleanup == (["closed"] if followup_split else [])
+        assert cleanup == (["closed"] if followup_split or free_web else [])
         serving_engines = [provider for action, provider in events if action == "serve"]
         if fail_early:
             assert serving_engines == [engine] * 5
@@ -219,7 +254,7 @@ def check(*, resume=False, bounded_split=False, fail_early=False, followup_split
                 + ["brave"] * (46 - alternate_count)
             )
         assert events.count(("components", engine)) == len(serving_engines)
-        assert events.count(("admitted", "admit")) == 1
+        assert events.count(("admitted", "admit")) == (0 if free_web else 1)
     sys.stdout.write(
         f"Offline runner admitted once and kept the separate preparations on the selected route ({engine})."
         + "\n"
@@ -244,8 +279,9 @@ def check_alternate_campaign_custody():
     launch = "f" * 64
     name = "m13-exa-budget-123"
     for failure in (None, "initializer", "existing", "dispatch"):
+        events = []
 
-        def docker(*args, stdin=None):
+        def docker(*args, stdin=None, events=events, failure=failure):
             events.append(args[:2])
             if args[:2] == ("volume", "ls"):
                 return f"{name}\n".encode() if failure == "existing" else b""
@@ -269,7 +305,6 @@ def check_alternate_campaign_custody():
                     raise RuntimeError("Synthetic initializer failure")
             return b""
 
-        events = []
         with (
             patch.dict(
                 work.os.environ, {"GITHUB_RUN_ID": "123", "M13_METER_IMAGE": "fixture"}

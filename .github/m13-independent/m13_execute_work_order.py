@@ -16,6 +16,7 @@ from pathlib import Path
 from m13_capped_search_policy import (
     BOUNDED_SPLIT_PRIOR,
     FOLLOWUP_SPLIT_PRIOR,
+    FREE_WEB_ENGINE,
     SEPARATE_PREPARATION_PRIOR,
     validate_search_plan,
 )
@@ -441,15 +442,17 @@ def calibration_pairs_completed(root, manifest, statuses):
     return True
 
 
-EXA_BUDGET_INITIALIZER = """
+SEARCH_BUDGET_INITIALIZER = """
 import json
 import sys
 from pathlib import Path
 
-from scripts.m13_exa_discovery import ExaBudget
-
 configuration = json.load(sys.stdin)
-ExaBudget.initialize(
+if configuration.get("free_web"):
+    from scripts.m13_free_web_search import FreeWebBudget as Budget
+else:
+    from scripts.m13_exa_discovery import ExaBudget as Budget
+Budget.initialize(
     Path("/alternate-budget/search.sqlite3"),
     configuration["launch"],
     configuration["windows"],
@@ -458,11 +461,12 @@ ExaBudget.initialize(
 
 
 @contextmanager
-def alternate_campaign(manifest, launch_sha):
+def alternate_campaign(manifest, launch_sha, *, free_web=False):
     run_id = os.environ["GITHUB_RUN_ID"]
     if re.fullmatch(r"[0-9]+", run_id) is None:
         raise ValueError("Invalid alternate search run identity")
-    volume = f"m13-exa-budget-{run_id}"
+    route = "yahoo" if free_web else "exa"
+    volume = f"m13-{route}-budget-{run_id}"
     if (
         volume
         in docker("volume", "ls", "-q", "--filter", f"name={volume}")
@@ -470,8 +474,10 @@ def alternate_campaign(manifest, launch_sha):
         .splitlines()
     ):
         raise ValueError("Alternate search budget volume already exists")
-    alternate = set(
-        manifest["qualification_route_overlay"]["alternate_allocation_paths"]
+    alternate = (
+        {trial["allocation_path"] for trial in manifest["trials"]}
+        if free_web
+        else set(manifest["qualification_route_overlay"]["alternate_allocation_paths"])
     )
     windows = {}
     for trial in manifest["trials"]:
@@ -480,7 +486,9 @@ def alternate_campaign(manifest, launch_sha):
         if trial["allocation_path"] in alternate:
             windows[f"{trial_id}:control"] = 2
             windows[f"{trial_id}:treatment"] = 2
-    docker("volume", "create", "--label", "org.groktopus.m13.exa-budget=true", volume)
+    docker(
+        "volume", "create", "--label", f"org.groktopus.m13.{route}-budget=true", volume
+    )
     try:
         docker(
             "run",
@@ -497,8 +505,14 @@ def alternate_campaign(manifest, launch_sha):
             "python",
             os.environ["M13_METER_IMAGE"],
             "-c",
-            EXA_BUDGET_INITIALIZER,
-            stdin=json.dumps({"launch": launch_sha, "windows": windows}).encode(),
+            SEARCH_BUDGET_INITIALIZER,
+            stdin=json.dumps(
+                {
+                    "launch": launch_sha,
+                    "windows": windows,
+                    **({"free_web": True} if free_web else {}),
+                }
+            ).encode(),
         )
         yield volume
     finally:
@@ -515,14 +529,18 @@ def execute_batch(root, launch, launch_sha, policy):
     separate_resume = workflow_phase == "separate-preparation46-resume"
     bounded_split = workflow_phase == "bounded-split46"
     followup_split = workflow_phase == "followup-split46"
+    free_web = workflow_phase == "free-web46"
     separate_components = (
-        bounded_split
+        free_web
+        or bounded_split
         or followup_split
         or separate_resume
         or workflow_phase == "separate-preparation46"
     )
     separate_prior = (
-        FOLLOWUP_SPLIT_PRIOR
+        0
+        if free_web
+        else FOLLOWUP_SPLIT_PRIOR
         if followup_split
         else BOUNDED_SPLIT_PRIOR
         if bounded_split
@@ -540,7 +558,9 @@ def execute_batch(root, launch, launch_sha, policy):
             or len({row["case_id"] for row in manifest["trials"]}) != 36
         ):
             raise ValueError("Held-out allocation count changed")
-        checks = ("live_isolation_receipt_sha256", "brave_price_sha256")
+        checks = ("live_isolation_receipt_sha256",)
+        if not free_web:
+            checks += ("brave_price_sha256",)
         if any(not re.fullmatch(r"[a-f0-9]{64}", policy[name]) for name in checks):
             raise ValueError("Missing pre-dispatch qualification binding")
         if (
@@ -582,8 +602,10 @@ def execute_batch(root, launch, launch_sha, policy):
         observed.mkdir(mode=0o700)
         trials.mkdir(mode=0o700)
     policy["baseline_revision"] = manifest["baseline_revision"]
-    policy["search_config"] = Path(os.environ["M13_SEARCH_CONFIG"])
-    budget = campaign_ledger("status")
+    budget = None
+    if not free_web:
+        policy["search_config"] = Path(os.environ["M13_SEARCH_CONFIG"])
+        budget = campaign_ledger("status")
     phase = manifest["purpose"]
     original = policy.get("requalify_after")
     captured = policy.get("captured_replay")
@@ -602,9 +624,13 @@ def execute_batch(root, launch, launch_sha, policy):
         raise ValueError(
             "Captured qualification differs from the pinned decision candidate"
         )
-    prior = sum(
-        row.get("settled_attempts", row["ceiling"])
-        for row in budget["phase_allocations"].values()
+    prior = (
+        0
+        if free_web
+        else sum(
+            row.get("settled_attempts", row["ceiling"])
+            for row in budget["phase_allocations"].values()
+        )
     )
     retry = policy.get("decision_retry")
     continuation = policy.get("continuation")
@@ -623,11 +649,13 @@ def execute_batch(root, launch, launch_sha, policy):
         "separate-preparation46-resume",
         "bounded-split46",
         "followup-split46",
+        "free-web46",
     }
     policy["paired_route"] = route46
     policy["separate_components"] = separate_components
     policy["bounded_split"] = bounded_split
     policy["followup_split"] = followup_split
+    policy["free_web"] = free_web
     if policy.get("frozen_components", False) is not independent46:
         raise ValueError("Frozen components require their admitted phase")
     if route46:
@@ -636,7 +664,9 @@ def execute_batch(root, launch, launch_sha, policy):
             (os.environ["M13_MODEL_ALIAS"], os.environ["M13_VERIFIER_ALIAS"]),
         )
     expected_discovery = (
-        "exa-mcp-lite"
+        FREE_WEB_ENGINE
+        if free_web
+        else "exa-mcp-lite"
         if followup_split
         else "bing-rss"
         if policy["split_discovery"]
@@ -647,19 +677,19 @@ def execute_batch(root, launch, launch_sha, policy):
     if policy["split_discovery"]:
         response_format = (
             "json_schema_passage_roles"
-            if bounded_split or followup_split
+            if bounded_split or followup_split or free_web
             else "json_schema"
         )
         contract_digest = (
             "9b0a09f0eff1e835bc0b4f77c2126e1657f0b1fc33a7ede9d33cdf790561d180"
-            if bounded_split or followup_split
+            if bounded_split or followup_split or free_web
             else "e7902e9b8adb87a8787c2848d2e991ed79fc0918b195df251e1a33df635236ca"
         )
         if (
             policy.get("verifier_response_format") != response_format
             or policy.get("verifier_contract_sha256") != contract_digest
             or (
-                (bounded_split or followup_split)
+                (bounded_split or followup_split or free_web)
                 and policy.get("planner_response_format") != "json_schema"
             )
             or policy.get("verifier_confidence_scale_sha256")
@@ -679,8 +709,13 @@ def execute_batch(root, launch, launch_sha, policy):
             or original is not None
             or captured is not None
             or continuation is not None
-            or budget["retained_reservations"] != settled
-            or budget["attempted_requests"] != settled
+            or (
+                not free_web
+                and (
+                    budget["retained_reservations"] != settled
+                    or budget["attempted_requests"] != settled
+                )
+            )
         ):
             raise ValueError(
                 "Split discovery requires a fresh decision after the settled run"
@@ -743,7 +778,7 @@ def execute_batch(root, launch, launch_sha, policy):
             known_failures.update(prefix["ungradable"])
             pending = pending[prefix["completed"] :]
             retry = {"archive_sha256": prefix["archive_sha256"]}
-        elif route46:
+        elif route46 and not free_web:
             if followup_split:
                 previous_key = "followup_split_previous_sha256"
             elif bounded_split:
@@ -823,6 +858,7 @@ def execute_batch(root, launch, launch_sha, policy):
         separate_components=separate_components,
         bounded_split=bounded_split,
         followup_split=followup_split,
+        free_web=free_web,
     )
     if resuming:
         if projected != 180:
@@ -863,21 +899,28 @@ def execute_batch(root, launch, launch_sha, policy):
             ungradable_comparisons(retained_trial / "receipts", retained_case)
         )
         statuses["receipt_collected"] = 1
-    receipt_engine = {"engine": expected_discovery} if followup_split else {}
+    receipt_engine = (
+        {"engine": expected_discovery} if followup_split or free_web else {}
+    )
     with ExitStack() as stack:
-        if followup_split:
+        if free_web:
+            policy["alternate_budget_volume"] = stack.enter_context(
+                alternate_campaign(manifest, launch_sha, free_web=True)
+            )
+        elif followup_split:
             policy["alternate_budget_volume"] = stack.enter_context(
                 alternate_campaign(manifest, launch_sha)
             )
-        campaign_ledger(
-            "admit",
-            launch_sha=launch_sha,
-            phase=phase,
-            projected=projected,
-            original_calibration=original,
-            captured_replay=captured,
-            decision_retry=retry,
-        )
+        if not free_web:
+            campaign_ledger(
+                "admit",
+                launch_sha=launch_sha,
+                phase=phase,
+                projected=projected,
+                original_calibration=original,
+                captured_replay=captured,
+                decision_retry=retry,
+            )
         # Stop when a frozen release gate can no longer pass.
         required_pairs = (9 * len(entries) + 9) // 10
         for row in pending:
@@ -925,10 +968,13 @@ def execute_batch(root, launch, launch_sha, policy):
                     return statuses, "alternate_discovery_unavailable"
                 if (
                     route46
-                    and row["allocation_path"]
-                    in manifest["qualification_route_overlay"][
-                        "alternate_allocation_paths"
-                    ]
+                    and (
+                        free_web
+                        or row["allocation_path"]
+                        in manifest["qualification_route_overlay"][
+                            "alternate_allocation_paths"
+                        ]
+                    )
                     and alternate_serving_unavailable(trials / case, **receipt_engine)
                 ):
                     return statuses, "alternate_serving_unavailable"
@@ -990,7 +1036,7 @@ def main():
         )
     args.root.mkdir(mode=0o700, exist_ok=False)
     workflow_phase = os.environ.get("M13_ADMITTED_PHASE")
-    private_terminal = workflow_phase == "followup-split46"
+    private_terminal = workflow_phase in {"followup-split46", "free-web46"}
     try:
         policy = read_bound(args.policy, args.policy_sha256)
         launch = args.root / "launch"
@@ -1004,6 +1050,7 @@ def main():
             "separate-preparation46-resume",
             "bounded-split46",
             "followup-split46",
+            "free-web46",
         }:
             unpack_independent_capsule(capsule.encode(), launch, args.launch_sha256)
         else:
@@ -1026,6 +1073,7 @@ def main():
             "separate-preparation46-resume": "decision",
             "bounded-split46": "decision",
             "followup-split46": "decision",
+            "free-web46": "decision",
             "retained-plan-resume": "decision",
         }.get(workflow_phase, workflow_phase)
         if manifest["purpose"] != purpose:
@@ -1039,7 +1087,11 @@ def main():
             "launch_sha256": args.launch_sha256,
             "trial_outcomes": statuses,
             "stop_reason": stop_reason,
-            "brave_campaign": campaign_ledger("status"),
+            **(
+                {"brave_attempts": 0}
+                if workflow_phase == "free-web46"
+                else {"brave_campaign": campaign_ledger("status")}
+            ),
         }
     except Exception as error:
         if not private_terminal:
