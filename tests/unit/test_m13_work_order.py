@@ -560,6 +560,14 @@ def test_frozen_component_proposals_require_complete_independent_allocation(
     order["cases"][1]["component_proposal"] = proposal
     with pytest.raises(ValidationError, match="require all cases"):
         materialize(encoded(order), tmp_path / "no-first-pass")
+    separate = tmp_path / "separate-first-pass"
+    manifest = materialize(encoded(order | {"preparation_search_limit": 1}), separate)
+    for trial in manifest["trials"]:
+        allocation = BaselineAllocation.model_validate_json(
+            (separate / trial["allocation_path"]).read_bytes()
+        )
+        assert allocation.preparation_search_limit == 1
+        assert not allocation.reuse_combined_first_pass
     with pytest.raises(ValidationError, match="independent combined plan"):
         materialize(
             encoded(

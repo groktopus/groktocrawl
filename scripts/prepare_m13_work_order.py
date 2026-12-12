@@ -87,12 +87,15 @@ class WorkOrder(Record):
         component_inputs = [case.component_proposal is not None for case in self.cases]
         if any(component_inputs) and (
             not all(component_inputs)
-            or not self.reuse_combined_first_pass
+            or (
+                not self.reuse_combined_first_pass
+                and self.preparation_search_limit is None
+            )
             or self.reuse_combined_claim_plan
         ):
             raise ValueError(
-                "frozen component proposals require all cases, retained first pass, "
-                "and an independent combined plan"
+                "frozen component proposals require all cases, a retained or "
+                "separately budgeted first pass, and an independent combined plan"
             )
         if self.reuse_combined_claim_plan and not self.reuse_combined_first_pass:
             raise ValueError(
