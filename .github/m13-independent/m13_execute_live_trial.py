@@ -11,6 +11,7 @@ from pathlib import Path
 
 from m13_capped_search_policy import (
     BOUNDED_SPLIT_PRIOR,
+    FOLLOWUP_SPLIT_PRIOR,
     SEPARATE_PREPARATION_PRIOR,
     validate_search_plan,
 )
@@ -48,44 +49,87 @@ def open_arm(stack, options, leaf, terminal):
     arm = stack.enter_context(Window(options["prefix"], leaf, options["scratch"]))
     model_ledger, model_keeper = arm.seed_volume("model-ledger", options["meter"])
     search_ledger, search_keeper = arm.seed_volume("search-ledger", options["meter"])
-    bing = options.get("split_discovery") is True and (
-        leaf == "components"
-        or (
-            leaf in {"control", "treatment"}
-            and options.get("serving_engine") == "bing-rss"
+    alternate = None
+    if options.get("split_discovery") is True:
+        alternate = (
+            options.get("discovery_engine", "bing-rss")
+            if leaf == "components"
+            else options.get("serving_engine")
         )
-    )
-    search_leaf = "bing" if bing else "brave-meter"
-    for name, module, volume, port, settings, argv in (
+    bing = alternate == "bing-rss"
+    exa = alternate == "exa-mcp-lite"
+    search_leaf = "exa" if exa else "bing" if bing else "brave-meter"
+    arm.broker(
+        "model-meter",
+        options["meter"],
+        MODEL_METER,
+        {
+            "GROKTOCRAWL_M13_PROVIDER_URL": options["provider_url"],
+            "GROKTOCRAWL_M13_PROVIDER_KEY": options["provider_key"],
+            "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
+        },
         (
-            "model-meter",
-            MODEL_METER,
-            model_ledger,
+            "serve",
+            "--ledger",
+            "/proof",
+            "--bind-host",
+            "0.0.0.0",
+            "--port",
             "19101",
-            {
-                "GROKTOCRAWL_M13_PROVIDER_URL": options["provider_url"],
-                "GROKTOCRAWL_M13_PROVIDER_KEY": options["provider_key"],
-                "GROKTOCRAWL_M13_METER_KEY": arm.model_key,
-            },
-            (
-                "--model",
-                options["incumbent"],
-                "--model",
-                options["verifier"],
-                "--max-calls",
-                str(options["model_max"][leaf]),
-            ),
+            "--model",
+            options["incumbent"],
+            "--model",
+            options["verifier"],
+            "--max-calls",
+            str(options["model_max"][leaf]),
         ),
-        (
-            "brave-meter",
-            SEARCH_METER,
+        model_ledger,
+    )
+    if exa:
+        arm.broker(
+            search_leaf,
+            options["meter"],
+            "scripts.m13_exa_discovery",
+            {},
+            (
+                "--ledger",
+                "/proof",
+                "--launch",
+                options["launch_sha"],
+                "--window",
+                f"{options['trial_id']}:{leaf}",
+            ),
             search_ledger,
-            "19102",
+            alternate_budget=options["alternate_budget_volume"],
+        )
+        verify_alternate_relay(arm, search_leaf, {"/proof", "/alternate-budget"})
+    elif bing:
+        arm.broker(
+            search_leaf,
+            options["meter"],
+            "scripts.m13_bing_discovery",
+            {},
+            ("--ledger", "/proof", "--max-calls", str(options["search_max"][leaf])),
+            search_ledger,
+        )
+        verify_bing_relay(arm, search_leaf)
+    else:
+        arm.broker(
+            search_leaf,
+            options["meter"],
+            SEARCH_METER,
             {
                 "GROKTOCRAWL_M13_BRAVE_KEY": options["brave_key"],
                 "GROKTOCRAWL_M13_BRAVE_METER_KEY": arm.search_key,
             },
             (
+                "serve",
+                "--ledger",
+                "/proof",
+                "--bind-host",
+                "0.0.0.0",
+                "--port",
+                "19102",
                 "--max-calls",
                 str(options["search_max"][leaf]),
                 *(
@@ -94,40 +138,16 @@ def open_arm(stack, options, leaf, terminal):
                     else ()
                 ),
             ),
-        ),
-    ):
-        if bing and name == "brave-meter":
-            arm.broker(
-                search_leaf,
-                options["meter"],
-                "scripts.m13_bing_discovery",
-                {},
-                ("--ledger", "/proof", "--max-calls", str(options["search_max"][leaf])),
-                search_ledger,
-            )
-            verify_bing_relay(arm, search_leaf)
-            continue
-        arm.broker(
-            name,
-            options["meter"],
-            module,
-            settings,
-            (
-                "serve",
-                "--ledger",
-                "/proof",
-                "--bind-host",
-                "0.0.0.0",
-                "--port",
-                port,
-                *argv,
-            ),
-            volume,
+            search_ledger,
         )
     stack.callback(
         seal_meter_windows, arm, terminal, model_keeper, search_keeper, search_leaf
     )
-    settings = arm.acquisition(options["search_config"], bing=bing)
+    settings = (
+        arm.acquisition(options["search_config"], exa=True)
+        if exa
+        else arm.acquisition(options["search_config"], bing=bing)
+    )
     settings.update(
         {
             "LLM_MODEL": options["incumbent"],
@@ -146,7 +166,7 @@ def open_arm(stack, options, leaf, terminal):
             arm.name("model-meter"): 19101,
             **(
                 {arm.name(search_leaf): 8080}
-                if bing
+                if alternate in {"bing-rss", "exa-mcp-lite"}
                 else {arm.name("brave-meter"): 19102, arm.name("search"): 8080}
             ),
             arm.name("scraper"): 8001,
@@ -175,11 +195,15 @@ def wait_services(image, network, targets):
 
 
 def verify_bing_relay(arm, leaf):
+    verify_alternate_relay(arm, leaf, {"/proof"})
+
+
+def verify_alternate_relay(arm, leaf, destinations):
     (relay,) = json.loads(docker("inspect", arm.name(leaf)))
     if (
         set(relay["NetworkSettings"]["Networks"]) != {arm.private, arm.egress}
         or relay["HostConfig"]["PortBindings"]
-        or any(mount["Destination"] != "/proof" for mount in relay["Mounts"])
+        or {mount["Destination"] for mount in relay["Mounts"]} != destinations
         or any(
             "BRAVE" in setting.split("=", 1)[0] for setting in relay["Config"]["Env"]
         )
@@ -523,8 +547,11 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
     if policy.get("paired_route"):
         separate_components = policy.get("separate_components", False)
         bounded_split = policy.get("bounded_split", False)
+        followup_split = policy.get("followup_split", False)
         prior = (
-            BOUNDED_SPLIT_PRIOR
+            FOLLOWUP_SPLIT_PRIOR
+            if followup_split
+            else BOUNDED_SPLIT_PRIOR
             if bounded_split
             else SEPARATE_PREPARATION_PRIOR
             if separate_components
@@ -541,10 +568,11 @@ def execute(launch, digest, trial_id, root, policy, *, retained_preparation=None
             frozen_components=policy.get("frozen_components", False),
             separate_components=separate_components,
             bounded_split=bounded_split,
+            followup_split=followup_split,
         )
         overlay = json.loads(manifest_bytes)["qualification_route_overlay"]
         serving_engine = (
-            "bing-rss"
+            overlay["alternate_serving_engine"]
             if expected_path in overlay["alternate_allocation_paths"]
             else "brave"
         )

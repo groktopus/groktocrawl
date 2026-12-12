@@ -4,6 +4,7 @@ import contextlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -124,7 +125,7 @@ class Window:
         docker("start", name)
         return name
 
-    def broker(self, leaf, image, module, settings, argv, ledger_volume):
+    def broker(self, leaf, image, module, settings, argv, ledger_volume, *, alternate_budget=None):
         name = self.reserve_container(leaf)
         # Production credentials enter the broker over stdin. They never become
         # Docker configuration, shell arguments, receipt fields, or a host file.
@@ -136,6 +137,22 @@ class Window:
                 "--mount", f"type=volume,source={BRAVE_BUDGET_VOLUME},target=/milestone-budget",
             )
             argv = (*argv, "--milestone-budget", BRAVE_BUDGET_PATH)
+        if module == "scripts.m13_exa_discovery":
+            if (
+                settings
+                or not isinstance(alternate_budget, str)
+                or re.fullmatch(r"m13-exa-budget-[0-9]+", alternate_budget) is None
+            ):
+                raise ValueError("Alternate search requires its disposable budget and no credentials")
+            (volume,) = json.loads(docker("volume", "inspect", alternate_budget))
+            if (volume.get("Labels") or {}).get("org.groktopus.m13.exa-budget") != "true":
+                raise ValueError("Unexpected alternate search budget volume")
+            budget_mount = (
+                "--mount", f"type=volume,source={alternate_budget},target=/alternate-budget",
+            )
+            argv = (*argv, "--budget", "/alternate-budget/search.sqlite3")
+        elif alternate_budget is not None:
+            raise ValueError("Unexpected alternate search volume for this broker")
         process = subprocess.Popen(
             ["docker", "run", "-i", "--name", name, "--network", self.private, *alias,
              "--user", "0:0", *RESTRICTIONS,
@@ -193,7 +210,7 @@ class Window:
         )
         return f"http://{self.name('search')}:8080"
 
-    def acquisition(self, config_file, *, bing=False):
+    def acquisition(self, config_file, *, bing=False, exa=False):
         self.create_worker(
             "store",
             STORE,
@@ -201,9 +218,11 @@ class Window:
             args=("valkey-server", "--save", "", "--appendonly", "no", "--dir", "/tmp"),
             user="999:1000",
         )
+        if bing and exa:
+            raise ValueError("A search window cannot use two alternate providers")
         search_url = (
-            f"http://{self.name('bing')}:8080"
-            if bing
+            f"http://{self.name('exa')}:8080" if exa
+            else f"http://{self.name('bing')}:8080" if bing
             else self._brave_search(config_file)
         )
         scraper = self.create_worker(

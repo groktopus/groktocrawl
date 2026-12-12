@@ -936,6 +936,9 @@ jobs:
           test_exact_ceiling_and_unknown_reservation()
           test_http_receipts_and_no_retry_after_throttle()
           print("Alternate-search fixture verified durable ceilings and stopped after a mock throttle")
+          from test_followup_route_arm import test_alternate_route_wiring
+          test_alternate_route_wiring()
+          print("Alternate serving and component arms selected their sealed shared budget")
           PYCODE
           PYTHONPATH=qualification/.github/m13-independent:qualification/.github/m13-calibration \
             python3 qualification/.github/m13-independent/rehearse_exa_client.py "$image"

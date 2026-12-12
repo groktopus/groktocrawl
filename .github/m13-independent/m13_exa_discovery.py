@@ -1,5 +1,6 @@
 """Meter public-document search windows against one sealed benchmark launch."""
 
+import argparse
 import asyncio
 import os
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import httpx
+import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from scripts.m13_exa_public_discovery import ExaDiscovery, ResponseLimitError
@@ -210,3 +212,34 @@ def create_app(
             }
 
     return app
+
+
+async def serve_window(ledger: Path, path: Path, launch: str, window: str) -> None:
+    if not ledger.is_dir() or any(ledger.iterdir()):
+        raise ValueError("An alternate search window requires fresh receipt storage")
+    budget = ExaBudget(path, launch)
+    async with httpx.AsyncClient(
+        trust_env=False, follow_redirects=False, timeout=10
+    ) as upstream:
+        app = create_app(upstream, ledger, budget, window=window)
+        server = uvicorn.Server(
+            uvicorn.Config(app, host="0.0.0.0", port=8080, access_log=False)
+        )
+        try:
+            await server.serve()
+        finally:
+            await app.state.discovery.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ledger", required=True, type=Path)
+    parser.add_argument("--budget", required=True, type=Path)
+    parser.add_argument("--launch", required=True)
+    parser.add_argument("--window", required=True)
+    args = parser.parse_args()
+    asyncio.run(serve_window(args.ledger, args.budget, args.launch, args.window))
+
+
+if __name__ == "__main__":
+    main()
