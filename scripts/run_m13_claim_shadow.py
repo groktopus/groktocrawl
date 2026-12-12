@@ -188,9 +188,9 @@ async def _run(args: argparse.Namespace) -> str:
     else:
         job = TypeAdapter(ShadowJob).validate_json(raw)
     shared_plan = None
+    frozen_plan = None
     if (
         args.launch_dir is not None
-        and args.prepare_fixed
         and args.prepared_arm
         and not allocation.reuse_combined_claim_plan
     ):
@@ -203,10 +203,10 @@ async def _run(args: argparse.Namespace) -> str:
         if "component_proposal_path" in trial or "component_proposal_sha256" in trial:
             if (
                 not allocation.reuse_combined_first_pass
-                or allocation.reuse_combined_claim_plan
+                and allocation.preparation_search_limit is None
             ):
                 raise ValueError(
-                    "component proposal requires an independent retained first pass"
+                    "component proposal requires a budgeted first pass and an independent plan"
                 )
             proposal, digest = read_component_proposal(
                 args.launch_dir,
@@ -214,7 +214,9 @@ async def _run(args: argparse.Namespace) -> str:
                 candidate_revision=revision,
                 trial_id=args.trial,
             )
-            shared_plan = await bind_frozen_component_plan(job, proposal, digest)
+            frozen_plan = await bind_frozen_component_plan(job, proposal, digest)
+            if args.prepare_fixed:
+                shared_plan = frozen_plan
     if (
         args.prepare_fixed
         and args.prepared_arm
@@ -239,31 +241,12 @@ async def _run(args: argparse.Namespace) -> str:
             raise ValueError("selected receipt has no plan")
         shared_plan = shared.result.plan
 
-    # Only the separately sealed component input may declare a non-model author.
-    # Rebind it to this job's exact first pass before trusting a reused receipt.
-    frozen_plan = None
     if (
-        args.launch_dir is not None
-        and args.prepared_arm
-        and allocation.reuse_combined_first_pass
-        and not allocation.reuse_combined_claim_plan
+        frozen_plan is not None
+        and shared_plan is not None
+        and shared_plan != frozen_plan
     ):
-        launch = read_launch_manifest(args.launch_dir, args.launch_sha256)
-        trial = next(
-            row
-            for row in launch["trials"]
-            if f"{row['case_id']}-{row['repetition']:02d}" == args.trial
-        )
-        if "component_proposal_path" in trial:
-            proposal, digest = read_component_proposal(
-                args.launch_dir,
-                manifest_sha256=args.launch_sha256,
-                candidate_revision=revision,
-                trial_id=args.trial,
-            )
-            frozen_plan = await bind_frozen_component_plan(job, proposal, digest)
-            if shared_plan is not None and shared_plan != frozen_plan:
-                raise ValueError("reused plan differs from sealed component input")
+        raise ValueError("reused plan differs from sealed component input")
 
     async with open_shadow_adapters() as adapters:
         # An ambiguous dispatch keeps its reservation across retries.

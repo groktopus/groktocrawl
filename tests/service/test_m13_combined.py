@@ -710,8 +710,11 @@ async def test_combined_empty_plan_returns_ordinary_answer_as_unverified(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "separate_preparation", [False, True], ids=["retained", "separate-preparation"]
+)
 async def test_public_empty_plan_and_sealed_components_are_separate(
-    valkey_url, first_pass, monkeypatch, tmp_path
+    valkey_url, first_pass, monkeypatch, tmp_path, separate_preparation
 ):
     import hashlib
 
@@ -746,6 +749,9 @@ async def test_public_empty_plan_and_sealed_components_are_separate(
             }
         ],
     }
+    if separate_preparation:
+        del order["reuse_combined_first_pass"]
+        order["preparation_search_limit"] = 1
     launch = tmp_path / "launch"
     manifest = materialize(json.dumps(order).encode(), launch)
     launch_sha = hashlib.sha256((launch / "launch.json").read_bytes()).hexdigest()
@@ -786,8 +792,15 @@ async def test_public_empty_plan_and_sealed_components_are_separate(
         )
 
     async def ordinary(**kwargs):
-        await kwargs["first_pass_observer"](first_pass)
-        await kwargs["gap_plan_observer"](())
+        if separate_preparation:
+            await kwargs["first_pass_observer"](
+                FirstPassSnapshot(
+                    captures=(), search_attempts=1, fetch_attempts=0, credits_used=0
+                )
+            )
+        else:
+            await kwargs["first_pass_observer"](first_pass)
+            await kwargs["gap_plan_observer"](())
         return {
             "result": "The available evidence does not determine access.",
             "sources": [],
@@ -822,12 +835,19 @@ async def test_public_empty_plan_and_sealed_components_are_separate(
                     if status["status"] in ("completed", "failed"):
                         break
                     await asyncio.sleep(0.01)
-        assert status["status"] == "completed"
-        assert "No claims in this answer were verified" in status["data"]["result"]
-        assert planner.generate_with_provenance.await_count == 1
-        shutil.copytree(
-            receipt_dir / "component-baseline", launch / "receipts", dirs_exist_ok=True
-        )
+        if separate_preparation:
+            assert status["status"] == "failed"
+            assert not (receipt_dir / "component-baseline").exists()
+            assert planner.generate_with_provenance.await_count == 0
+        else:
+            assert status["status"] == "completed"
+            assert "No claims in this answer were verified" in status["data"]["result"]
+            assert planner.generate_with_provenance.await_count == 1
+            shutil.copytree(
+                receipt_dir / "component-baseline",
+                launch / "receipts",
+                dirs_exist_ok=True,
+            )
         args = Namespace(
             launch_dir=launch,
             launch_sha256=launch_sha,
@@ -837,6 +857,28 @@ async def test_public_empty_plan_and_sealed_components_are_separate(
             fixed_control=False,
             prepare_fixed=True,
         )
+        if separate_preparation:
+
+            async def prepare(_prompt, **kwargs):
+                assert kwargs["max_searches_per_request"] == 1
+                await kwargs["first_pass_observer"](first_pass)
+                await kwargs["gap_plan_observer"](())
+                return {
+                    "result": "Access is limited to invited tenants.",
+                    "sources": [],
+                }
+
+            monkeypatch.setattr("agent.research.claim_baseline.run_research", prepare)
+            monkeypatch.setenv(
+                "GROKTOCRAWL_SHADOW_BASELINE_URL", "https://model.test/v1"
+            )
+            monkeypatch.setenv("GROKTOCRAWL_SHADOW_BASELINE_MODEL", "fixture")
+            monkeypatch.setenv("GROKTOCRAWL_SHADOW_SEARCH_URL", "https://search.test")
+            monkeypatch.setenv("GROKTOCRAWL_SHADOW_SCRAPER_URL", "https://scraper.test")
+            baseline_args = Namespace(
+                **(vars(args) | {"step": 1, "prepare_fixed": False})
+            )
+            assert await run_m13_claim_shadow._run(baseline_args) == "complete"
         assert await run_m13_claim_shadow._run(args) == "complete"
         bundle = read_shadow_receipt(
             launch / "receipts",
@@ -847,10 +889,13 @@ async def test_public_empty_plan_and_sealed_components_are_separate(
         )
         assert bundle.result.used_shared_plan
         assert bundle.result.prepared_packets
-        assert planner.generate_with_provenance.await_count == 1
+        assert planner.generate_with_provenance.await_count == (
+            0 if separate_preparation else 1
+        )
+        expected_outcome = "failed" if separate_preparation else "unverified_no_claim"
         assert (
             json.loads((receipt_dir / "provider-calls.json").read_bytes())["outcome"]
-            == "unverified_no_claim"
+            == expected_outcome
         )
     finally:
         await app.state.task_tracker.shutdown()

@@ -155,11 +155,16 @@ Do not include verdicts, reference answers or grader annotations in these
 component inputs.
 
 The combined worker receives only its ordinary question and allocation. Keep
-the component claim outside its mounted inputs until that worker terminates;
-then deliver the sealed claim only to the disposable component worker. Bind it
-to the retained first-pass captures and use the same claim and input for both
-fixed-packet arms and both discovery arms. A missing or altered claim, capture,
-packet, budget or receipt remains unavailable and cannot pass its gate.
+the component claim outside its mounted inputs until that worker terminates.
+Deliver the sealed claim only to the disposable component worker. The work
+order may reuse the combined job's captured first pass or budget a separate
+preparation run with `preparation_search_limit`. Bind the claim to the
+retained captures and use the same claim and input for both fixed-packet arms
+and both discovery arms. When preparing separately, record those provider
+attempts and keep them outside the serving comparison's latency and recurring
+cost. The end-to-end pair still uses its own assigned acquisition. Missing or
+altered claims, captures, packets, budgets, and receipts remain unavailable.
+
 Continue to score the combined job separately, including empty plans, failed
 jobs and unverified output, against all allocated cases. Preserve all existing
 sample, reliability, safety, quality, cost, latency and confidence gates.
