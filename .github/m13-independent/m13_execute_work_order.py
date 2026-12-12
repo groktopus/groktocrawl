@@ -444,6 +444,7 @@ def calibration_pairs_completed(root, manifest, statuses):
 
 SEARCH_BUDGET_INITIALIZER = """
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -452,8 +453,10 @@ if configuration.get("free_web"):
     from scripts.m13_free_web_search import FreeWebBudget as Budget
 else:
     from scripts.m13_exa_discovery import ExaBudget as Budget
+directory = Path("/alternate-budget")
+os.chmod(directory, 0o700)
 Budget.initialize(
-    Path("/alternate-budget/search.sqlite3"),
+    directory / "search.sqlite3",
     configuration["launch"],
     configuration["windows"],
 )
@@ -475,7 +478,7 @@ def alternate_campaign(manifest, launch_sha, *, free_web=False):
     ):
         raise ValueError("Alternate search budget volume already exists")
     alternate = (
-        {trial["allocation_path"] for trial in manifest["trials"]}
+        set()
         if free_web
         else set(manifest["qualification_route_overlay"]["alternate_allocation_paths"])
     )
@@ -483,7 +486,7 @@ def alternate_campaign(manifest, launch_sha, *, free_web=False):
     for trial in manifest["trials"]:
         trial_id = f"{trial['case_id']}-{trial['repetition']:02d}"
         windows[f"{trial_id}:components"] = 3
-        if trial["allocation_path"] in alternate:
+        if free_web or trial["allocation_path"] in alternate:
             windows[f"{trial_id}:control"] = 2
             windows[f"{trial_id}:treatment"] = 2
     docker(
