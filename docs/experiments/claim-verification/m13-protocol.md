@@ -119,6 +119,12 @@ approved routes require credentials. Point `GROKTOCRAWL_SHADOW_SEARCH_URL` and
 `GROKTOCRAWL_SHADOW_SCRAPER_URL` at the isolated services. The command takes
 these addresses explicitly and has no default route or datastore.
 
+The isolated planner uses `json_object` by default. For a provider route that
+supports strict JSON Schema responses, set
+`GROKTOCRAWL_SHADOW_PLANNER_RESPONSE_FORMAT=json_schema`. Rehearse that route
+with synthetic inputs before using it for a decision run. Both modes validate
+the same planner record and use a single model attempt.
+
 ```bash
 mkdir -m 700 shadow-receipts
 uv run --no-sync python scripts/run_m13_claim_shadow.py \
