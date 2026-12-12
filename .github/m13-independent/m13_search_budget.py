@@ -122,7 +122,8 @@ class SearchBudget:
                 SELECT w.allowance,
                        (SELECT COUNT(*) FROM dispatches WHERE window=w.name),
                        (SELECT COUNT(*) FROM dispatches),
-                       EXISTS(SELECT 1 FROM dispatches WHERE delivered IS NOT 1)
+                       EXISTS(SELECT 1 FROM dispatches d JOIN windows z ON z.name=d.window
+                              WHERE d.delivered IS NULL OR (d.delivered=0 AND z.closed=0))
                 FROM windows w WHERE w.name=? AND w.closed=0
                 """,
                 (window,),
@@ -134,6 +135,34 @@ class SearchBudget:
                 return False
             db.execute("INSERT INTO dispatches VALUES (?,?,NULL)", (receipt, window))
             return True
+
+    def close_settled(self, evidence: dict[str, dict[str, bool]]) -> None:
+        """Retire a completed pair without clearing unsettled reservations."""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not any(
+                delivered is False
+                for rows in evidence.values()
+                for delivered in rows.values()
+            ):
+                raise ValueError("A settled unavailable receipt is required")
+            for window, expected in evidence.items():
+                stored = dict(
+                    db.execute(
+                        "SELECT receipt, delivered FROM dispatches WHERE window=?",
+                        (window,),
+                    )
+                )
+                if (
+                    any(value is None for value in stored.values())
+                    or stored != expected
+                ):
+                    raise ValueError("Search ledger differs from settled receipts")
+                changed = db.execute(
+                    "UPDATE windows SET closed=1 WHERE name=? AND closed=0", (window,)
+                ).rowcount
+                if changed != 1:
+                    raise ValueError("Search window is absent or already closed")
 
     def finish(self, window: str, receipt: str, *, delivered: bool) -> None:
         with closing(self.connect()) as db, db:

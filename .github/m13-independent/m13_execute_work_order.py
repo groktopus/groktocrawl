@@ -23,6 +23,7 @@ from m13_capped_search_policy import (
 from m13_continuation_prefix import validate_continuation
 from m13_execute_live_trial import IsolationFailure, execute
 from m13_free_web_resume import restore as restore_free_prefix
+from m13_free_web_resume import settled_pair_searches
 from m13_live_docker import BRAVE_BUDGET_PATH, BRAVE_BUDGET_VOLUME, RESTRICTIONS, docker
 from m13_local_model_route import load_free_provider_config
 from m13_model_quote import estimate as estimate_model
@@ -529,6 +530,35 @@ def alternate_campaign(manifest, launch_sha, *, free_web=False, closed_windows=(
         docker("volume", "rm", volume)
 
 
+def close_free_search_windows(volume, launch_sha, windows):
+    docker(
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        *RESTRICTIONS,
+        "--mount",
+        f"type=volume,source={volume},target=/alternate-budget",
+        "--entrypoint",
+        "python",
+        os.environ["M13_METER_IMAGE"],
+        "-c",
+        """
+import json
+import sys
+from pathlib import Path
+from scripts.m13_free_web_search import FreeWebBudget
+
+launch_sha, windows = json.load(sys.stdin)
+FreeWebBudget(Path("/alternate-budget/search.sqlite3"), launch_sha).close_settled(windows)
+""",
+        stdin=json.dumps([launch_sha, windows]).encode(),
+    )
+
+
 def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
     manifest_bytes = (launch / "launch.json").read_bytes()
     entries = verified_entries(manifest_bytes, launch_sha)
@@ -1013,11 +1043,13 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
             if recovering_components:
                 pending_result.replace(result_file)
             if manifest["purpose"] == "decision":
+                stop = None
+                settled = None
                 if policy["split_discovery"] and alternate_route_unavailable(
                     trials / case, **receipt_engine
                 ):
-                    return statuses, "alternate_discovery_unavailable"
-                if (
+                    stop = "alternate_discovery_unavailable"
+                elif (
                     route46
                     and (
                         free_web
@@ -1028,7 +1060,16 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
                     )
                     and alternate_serving_unavailable(trials / case, **receipt_engine)
                 ):
-                    return statuses, "alternate_serving_unavailable"
+                    stop = "alternate_serving_unavailable"
+                if stop:
+                    if not retained_free or status != "receipt_collected":
+                        return statuses, stop
+                    try:
+                        settled = settled_pair_searches(trials / case, case)
+                    except (OSError, ValueError, KeyError, TypeError):
+                        return statuses, stop
+                    if not any(False in rows.values() for rows in settled.values()):
+                        return statuses, stop
                 receipts = trials / case / "receipts"
                 if policy["split_discovery"] and not has_component_receipts(
                     receipts, case, row["research_id"]
@@ -1056,6 +1097,10 @@ def execute_batch(root, launch, launch_sha, policy, *, free_prefix=None):
                     trials / case, case, row["research_id"]
                 ):
                     return statuses, "combined_completion_counts_unavailable"
+                if settled is not None:
+                    close_free_search_windows(
+                        policy["alternate_budget_volume"], launch_sha, settled
+                    )
     if manifest["purpose"] == "calibration":
         if not calibration_pairs_completed(root, manifest, statuses):
             return statuses, "calibration_incomplete"

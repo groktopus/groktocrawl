@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import stat
 import tarfile
 from pathlib import Path, PurePosixPath
@@ -74,7 +75,12 @@ def restore_into(root, manifest, launch_sha, path, admitted):
                     or (
                         len(parts) == 2
                         and parts[0] == "trial-status"
-                        and parts[1] in journals
+                        and (
+                            parts[1] in journals
+                            or re.fullmatch(
+                                r"prior-terminal(?:-[0-9]{2})?\.private\.json", parts[1]
+                            )
+                        )
                     )
                 )
                 if (
@@ -128,45 +134,14 @@ def restore_into(root, manifest, launch_sha, path, admitted):
             receipts / "verified.json"
         ) != {"endpoint_revisions_verified": True}:
             raise ValueError("Retained endpoints do not match the launch")
-        windows = [
-            (trial / "component-meter" / "search", 3),
-            *(
-                (trial / "meter" / arm / "search", 2)
-                for arm in ("control", "treatment")
-            ),
-        ]
-        for directory, limit in windows:
-            names = {f.name for f in directory.iterdir() if f.is_file()}
-            startups = {
-                name.removesuffix(".intent.json")
-                for name in names
-                if name.endswith(".intent.json")
-            }
-            if (
-                names
-                != {
-                    f"{token}.{suffix}"
-                    for token in startups
-                    for suffix in ("intent.json", "json")
-                }
-                or len(startups) > limit
-            ):
-                raise ValueError(
-                    "Retained free-search requests are ambiguous or exceed the window"
-                )
-            for token in startups:
-                intent = load(directory / f"{token}.intent.json")
-                receipt = load(directory / f"{token}.json")
-                if (
-                    intent != {"endpoint": FREE_WEB_ENGINE}
-                    or type(receipt["delivered"]) is not bool
-                ):
-                    raise ValueError(
-                        "Retained search receipt does not match the authorized route"
-                    )
-                if not receipt["delivered"] and pair == trial_id(retained[-1]):
-                    unavailable = True
-            attempts += len(startups)
+        settled = settled_pair_searches(trial, pair)
+        attempts += sum(len(rows) for rows in settled.values())
+        if pair == trial_id(retained[-1]):
+            unavailable = any(
+                not delivered
+                for rows in settled.values()
+                for delivered in rows.values()
+            )
     if (
         not unavailable
         or attempts != admitted["settled_free_attempts"]
@@ -175,5 +150,64 @@ def restore_into(root, manifest, launch_sha, path, admitted):
         raise ValueError(
             "Retained usage does not match the admitted free-search budget"
         )
-    terminal_path.rename(observed / "prior-terminal.private.json")
+    historical = observed.glob("prior-terminal*.private.json")
+    for path in historical:
+        previous = load(path)
+        older = previous["trial_outcomes"].get("receipt_collected", 0)
+        if (
+            previous["launch_sha256"] != launch_sha
+            or previous["brave_attempts"] != 0
+            or not 0 < older < count
+        ):
+            raise ValueError("Retained stop history does not match the settled prefix")
+    terminal_path.rename(observed / f"prior-terminal-{count:02d}.private.json")
     return retained
+
+
+def settled_pair_searches(trial, pair):
+    windows = {
+        "components": (trial / "component-meter" / "search", 3),
+        **{
+            arm: (trial / "meter" / arm / "search", 2)
+            for arm in ("control", "treatment")
+        },
+    }
+    settled = {}
+    for arm, (directory, limit) in windows.items():
+        entries = list(directory.iterdir())
+        names = {f.name for f in entries}
+        tokens = {
+            name.removesuffix(".intent.json")
+            for name in names
+            if name.endswith(".intent.json")
+        }
+        if (
+            any(not f.is_file() or f.is_symlink() for f in entries)
+            or any(not re.fullmatch(r"[a-f0-9]{32}", token) for token in tokens)
+            or names
+            != {
+                f"{token}.{suffix}"
+                for token in tokens
+                for suffix in ("intent.json", "json")
+            }
+            or len(tokens) > limit
+        ):
+            raise ValueError("Free-search requests are ambiguous or exceed the window")
+        result = {}
+        for token in sorted(tokens):
+            intent = load(directory / f"{token}.intent.json")
+            receipt = load(directory / f"{token}.json")
+            delivered = receipt["delivered"]
+            if (
+                intent != {"endpoint": FREE_WEB_ENGINE}
+                or type(delivered) is not bool
+                or receipt["upstream_status"] != 200
+                or receipt["failure_kind"]
+                != (None if delivered else "provider_unavailable")
+            ):
+                raise ValueError(
+                    "Free-search receipt is not an explicit settled response"
+                )
+            result[token] = delivered
+        settled[f"{pair}:{arm}"] = result
+    return settled
