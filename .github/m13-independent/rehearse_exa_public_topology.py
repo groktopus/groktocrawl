@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from m13_exa_public_discovery import PUBLIC_LOOKUPS
 from m13_execute_live_trial import verify_bing_relay as verify_discovery_isolation
 from m13_execute_live_trial import wait_services
 from m13_live_docker import RESTRICTIONS, Window, docker
@@ -31,18 +32,26 @@ async def main():
                 "/search", params={"q": "unallocated rehearsal input", "format": "json"}
             )
             assert denied.status_code == 400
-        for query, official in PUBLIC_LOOKUPS.items():
+        for case, arm, query, reference in PUBLIC_LOOKUPS:
             records, health = await client.search(query)
+            exact_rank = None
+            for rank, row in enumerate(records, start=1):
+                url = urlsplit(row["url"])
+                host = (url.hostname or "").removeprefix("www.")
+                if (host, url.path.rstrip("/")) == reference:
+                    exact_rank = rank
+                    break
             outcomes.append({
+                "case": case,
+                "arm": arm,
                 "results": len(records),
                 "engine_responded": health.engines_responding == 1,
-                "found_official_host": any(
-                    urlsplit(row["url"]).hostname == official for row in records
-                ),
+                "exact_page_rank": exact_rank,
+                "within_fetch_ceiling": exact_rank is not None and exact_rank <= 3,
             })
         async with httpx.AsyncClient(base_url=address, trust_env=False) as transport:
             exhausted = await transport.get(
-                "/search", params={"q": next(iter(PUBLIC_LOOKUPS)), "format": "json"}
+                "/search", params={"q": PUBLIC_LOOKUPS[0][2], "format": "json"}
             )
             assert exhausted.status_code == 429
     finally:
@@ -59,6 +68,7 @@ def main() -> None:
         raise ValueError("Unexpected public Exa rehearsal runner")
     if {"M13_BRAVE_KEY", "M13_MODEL_KEY", "M13_TRIAL_CAPSULE"} & set(os.environ):
         raise ValueError("Public Exa rehearsal received live benchmark inputs")
+    max_calls = len(PUBLIC_LOOKUPS)
     runner_image = os.environ["M13_METER_IMAGE"]
     owner = f"m13-exa-public-{os.environ['GITHUB_RUN_ID']}"
     with (
@@ -72,7 +82,7 @@ def main() -> None:
             runner_image,
             "scripts.m13_exa_public_discovery",
             {},
-            ("--ledger", "/proof", "--max-calls", "3"),
+            ("--ledger", "/proof", "--max-calls", str(max_calls)),
             volume,
         )
         verify_discovery_isolation(window, leaf)
@@ -97,7 +107,7 @@ def main() -> None:
         process.wait(timeout=20)
         entries = docker("exec", keeper, "ls", "-A", "/proof").decode().splitlines()
         intents = [name for name in entries if name.endswith(".intent.json")]
-        assert len(entries) == 6 and len(intents) == 3
+        assert len(entries) == 2 * max_calls and len(intents) == max_calls
         for name in intents:
             data = json.loads(docker("exec", keeper, "cat", f"/proof/{name}"))
             assert data == {"endpoint": "exa-mcp-lite"}
@@ -115,15 +125,15 @@ def main() -> None:
         "engine": "exa-mcp-lite",
         "public_cases": rows,
         "component_receipts": receipts,
-        "search_attempt_ceiling": 3,
+        "search_attempt_ceiling": max_calls,
         "brave_attempts": 0,
         "model_attempts": 0,
         "held_out_cases": 0,
     }
     target = Path(os.environ["RUNNER_TEMP"]) / f"{owner}.json"
     target.write_text(json.dumps(result, sort_keys=True) + "\n")
-    if not all(row["engine_responded"] and row["found_official_host"] for row in rows):
-        raise RuntimeError("One or more public Exa probes missed its official host")
+    if not all(row["engine_responded"] for row in rows):
+        raise RuntimeError("One or more public Exa searches failed")
 
 
 if __name__ == "__main__":

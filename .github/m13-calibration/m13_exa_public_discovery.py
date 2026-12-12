@@ -22,11 +22,33 @@ _PROTOCOL = "2025-03-26"
 _MAX_RESPONSE_BYTES = 1_000_000
 _MAX_RESULTS = 8
 _MAX_SNIPPET_CHARS = 768
-PUBLIC_LOOKUPS = {
-    "git worktree prune git-scm documentation": "git-scm.com",
-    "Python 3.12 contextlib suppress BaseExceptionGroup docs.python.org": "docs.python.org",
-    "Kubernetes CronJob startingDeadlineSeconds official Kubernetes documentation": "kubernetes.io",
-}
+PUBLIC_LOOKUPS = (
+    (
+        "sqlite-foreign-keys",
+        "ordinary",
+        "How does SQLite validate foreign key constraints?",
+        ("sqlite.org", "/foreignkeys.html"),
+    ),
+    (
+        "sqlite-foreign-keys",
+        "targeted",
+        "SQLite foreign key enforcement defaults PRAGMA per database connection official manual",
+        ("sqlite.org", "/foreignkeys.html"),
+    ),
+    (
+        "git-shallow-clone",
+        "targeted",
+        "git clone shallow depth single branch default remote tracking official manual",
+        ("git-scm.com", "/docs/git-clone"),
+    ),
+    (
+        "git-shallow-clone",
+        "ordinary",
+        "How does Git clone save disk space on a large repository?",
+        ("git-scm.com", "/docs/git-clone"),
+    ),
+)
+_PUBLIC_QUERIES = frozenset(lookup[2] for lookup in PUBLIC_LOOKUPS)
 
 
 class ResponseLimitError(ValueError):
@@ -191,8 +213,8 @@ class ExaDiscovery:
 
 
 def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> FastAPI:
-    if type(max_calls) is not int or not 1 <= max_calls <= len(PUBLIC_LOOKUPS):
-        raise ValueError("Exa rehearsal needs a one-to-three-call allowance")
+    if type(max_calls) is not int or not 1 <= max_calls <= len(_PUBLIC_QUERIES):
+        raise ValueError("Exa rehearsal allowance exceeds its public query set")
     route = ExaDiscovery(upstream)
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.state.discovery = route
@@ -203,7 +225,7 @@ def create_app(upstream: httpx.AsyncClient, ledger: Path, *, max_calls: int) -> 
         if (
             len(request.scope["query_string"]) > 4096
             or len(queries) != 1
-            or queries[0] not in PUBLIC_LOOKUPS
+            or queries[0] not in _PUBLIC_QUERIES
             or request.query_params.get("format") != "json"
             or request.query_params.get("engines") not in (None, "exa")
         ):
