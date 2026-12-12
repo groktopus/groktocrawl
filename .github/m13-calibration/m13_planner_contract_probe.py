@@ -1,4 +1,4 @@
-"""Smoke-test one planner and one verifier call on synthetic data."""
+"""Compare the planner response formats on one synthetic packet."""
 
 import json
 import os
@@ -9,16 +9,66 @@ from tempfile import TemporaryDirectory
 from m13_live_docker import RESTRICTIONS, Window, docker
 from m13_rehearse_live_routes import READY, summarize
 
-PROBE = '"""Compare two planner output modes on newly written synthetic material only."""\nimport asyncio,json,sys,time\nimport httpx\nfrom agent.experimental.canonical import admit_canonical_json\nfrom agent.research.claim_planner import _PlannerReply,_SYSTEM_PROMPT\n\nTEXT={\'type\':\'string\'}\nobligation={k:TEXT for k in (\'authority\',\'temporal_scope\',\'applicability\',\'independence\')}\nprops={\'claim\':TEXT,\'relevance\':TEXT,\'alternatives\':{\'type\':\'array\',\'items\':TEXT},\'disconfirming_or_narrowing_evidence\':TEXT,\'obligation\':{\'type\':\'object\',\'properties\':obligation,\'required\':list(obligation),\'additionalProperties\':False}}\nstrict={\'type\':\'object\',\'properties\':{\'schema_version\':{\'type\':\'string\',\'enum\':[\'claim-challenge-proposals/1\']},\'proposals\':{\'type\':\'array\',\'items\':{\'type\':\'object\',\'properties\':props,\'required\':list(props),\'additionalProperties\':False}}},\'required\':[\'schema_version\',\'proposals\'],\'additionalProperties\':False}\ncases=[(\'empty\',\'Can a local orchard use rainwater collected in a barrel?\',\'\'),(\'simple\',\'Does the synthetic library Quill 2.0 sort values by default?\',\'Quill 2.0 documentation: sort defaults to false. A sample uses sort=true.\'),(\'conflicting\',\'Does a synthetic city levy a permit fee for urban gardens?\',\'A 2021 notice says a fee applies. A 2025 council notice waives it for community plots; no current private garden policy is provided.\')]\nasync def main():\n p=json.load(sys.stdin);rows=[]\n async with httpx.AsyncClient(timeout=55,follow_redirects=False) as client:\n  for i,(name,query,evidence) in enumerate(cases):\n   for arm in ((\'generic\',\'strict\') if i%2==0 else (\'strict\',\'generic\')):\n    schema=_PlannerReply.model_json_schema() if arm==\'generic\' else strict\n    payload={\'task\':\'Identify candidate claims raised by these sources.\' if evidence else \'Identify working premises whose truth could change the answer.\',\'query\':query,\'evidence\':evidence}\n    response_format={\'type\':\'json_object\'} if arm==\'generic\' else {\'type\':\'json_schema\',\'json_schema\':{\'name\':\'claim_planner\',\'strict\':True,\'schema\':schema}}\n    body={\'model\':p[\'planner\'],\'messages\':[{\'role\':\'system\',\'content\':_SYSTEM_PROMPT+\'\\n\\nYou MUST respond with valid JSON matching this schema:\\n\'+json.dumps(schema,indent=2)},{\'role\':\'user\',\'content\':json.dumps(payload)}],\'temperature\':0.3,\'max_tokens\':4096,\'response_format\':response_format}\n    row={\'case\':name,\'arm\':arm};start=time.monotonic()\n    try:\n     resp=await client.post(p[\'base\']+\'/chat/completions\',headers={\'Authorization\':\'Bearer \'+p[\'token\']},json=body);row[\'http_status\']=resp.status_code\n     if resp.status_code==200:\n      data=resp.json();row[\'resolved_model_match\']=data.get(\'model\')==p[\'resolved_planner\'];row[\'usage\']=data.get(\'usage\');content=data[\'choices\'][0][\'message\'][\'content\'];doc=admit_canonical_json(content.encode(),schema_version=\'claim-challenge-proposals/1\');obj=_PlannerReply.model_validate_json(doc.data);row.update(admitted=True,proposals=len(obj.proposals))\n    except Exception as e:row.update(admitted=False,error=type(e).__name__)\n    row[\'elapsed_ms\']=round((time.monotonic()-start)*1000);rows.append(row)\n print(json.dumps({\'rows\':rows},sort_keys=True))\nasyncio.run(main())\n'
+PROBE = """
+import asyncio
+import json
+import sys
+import time
+
+from agent.llm import LLMClient
+from agent.research.claim_challenge import ChallengeBudget
+from agent.research.claim_planner import propose_challenges
+
+
+async def run():
+    settings = json.load(sys.stdin)
+    budget = ChallengeBudget(
+        search_queries=0, fetch_attempts=0, scrape_credits=0,
+        model_attempts=1, elapsed_ms=40000,
+    )
+    query = "Can every tenant of the fictional Quill 2.0 service schedule exports?"
+    evidence = (
+        "Quill 2.0 feature overview: scheduled exports are generally available. "
+        "Quill 2.0 admin guide: scheduled exports require the Enterprise plan "
+        "and are disabled on shared trial tenants."
+    )
+    client = LLMClient(settings["base"], settings["token"], settings["planner"])
+    rows = []
+    try:
+        for strict in (False, True):
+            started = time.monotonic()
+            result = await propose_challenges(
+                client, query=query, first_pass_evidence=evidence,
+                budget=budget, strict_schema=strict,
+            )
+            rows.append({
+                "format": "json_schema" if strict else "json_object",
+                "status": result.status,
+                "validation_stage": result.invalid_output_stage,
+                "proposals": len(result.proposals),
+                "input_tokens": result.input_tokens,
+                "output_tokens": result.output_tokens,
+                "model_identity_matches":
+                    result.resolved_model == settings["resolved_planner"],
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+            })
+    finally:
+        await client.close()
+    print(json.dumps({"rows": rows}, sort_keys=True))
+
+
+asyncio.run(run())
+"""
+
 
 def run():
     image = os.environ["M13_CANDIDATE_IMAGE"]
     prefix = f"m13-contract-{os.environ['GITHUB_RUN_ID']}"
     module = "scripts.m13_quoted_calibration_meter"
     planner = os.environ["M13_MODEL_ALIAS"]
-    verifier = os.environ["M13_VERIFIER_ALIAS"]
-    if not planner or not verifier or planner == verifier:
-        raise ValueError("Smoke test requires distinct configured model routes")
+    resolved_planner = os.environ["M13_PLANNER_RESOLVED"]
+    if not planner or not resolved_planner:
+        raise ValueError("Planner route identity is required")
     result = {"runtime_status": "unavailable"}
     with (
         TemporaryDirectory(prefix="m13-contract-") as path,
@@ -46,7 +96,7 @@ def run():
                 "--model",
                 planner,
                 "--max-calls",
-                "6",
+                "2",
             ),
             volume,
         )
@@ -74,7 +124,7 @@ def run():
                     window.private,
                     *RESTRICTIONS,
                     "-e",
-                    "LLM_MAX_TOKENS=4096",
+                    "LLM_MAX_TOKENS=2048",
                     "-e",
                     "LLM_TOKEN_PARAMETER=max_tokens",
                     "--entrypoint",
@@ -87,10 +137,10 @@ def run():
                             "base": f"http://{name}:19101/v1",
                             "token": window.model_key,
                             "planner": planner,
-                            "resolved_planner": os.environ["M13_VERIFIER_RESOLVED"],
+                            "resolved_planner": resolved_planner,
                         }
                     ).encode(),
-                    timeout=330,
+                    timeout=100,
                 )
             )
         except (RuntimeError, TimeoutExpired, ValueError):
@@ -100,7 +150,7 @@ def run():
         finally:
             docker("stop", "--time", "12", name)
             accounting = summarize(image, module, volume)
-    if accounting["attempted_calls"] > 6:
+    if accounting["attempted_calls"] > 2:
         raise ValueError("Model smoke exceeded its bound")
     result.update(
         {
@@ -117,9 +167,9 @@ def run():
         raise RuntimeError(
             "The smoke process did not return a report; inspect the sealed meter summary"
         )
-    if not 2 <= accounting["attempted_calls"] <= 6:
+    if accounting["attempted_calls"] != 2:
         raise RuntimeError("Model response probe did not meter both formats")
-    if len(result.get("rows", [])) != 6:
+    if len(result.get("rows", [])) != 2:
         raise RuntimeError("Model response probe returned an incomplete summary")
 
 
