@@ -159,12 +159,21 @@ class SearchBudget:
                 ):
                     raise ValueError("Search ledger differs from settled receipts")
                 changed = db.execute(
-                    "UPDATE windows SET closed=1 WHERE name=? AND closed=0", (window,)
+                    "UPDATE windows SET closed=1 WHERE name=?", (window,)
                 ).rowcount
                 if changed != 1:
-                    raise ValueError("Search window is absent or already closed")
+                    raise ValueError("Search window is absent")
 
-    def finish(self, window: str, receipt: str, *, delivered: bool) -> None:
+    def finish(
+        self,
+        window: str,
+        receipt: str,
+        *,
+        delivered: bool,
+        close_unavailable_window: bool = False,
+    ) -> None:
+        if delivered and close_unavailable_window:
+            raise ValueError("Only a settled unavailable window may be closed")
         with closing(self.connect()) as db, db:
             updated = db.execute(
                 "UPDATE dispatches SET delivered=? "
@@ -173,3 +182,10 @@ class SearchBudget:
             ).rowcount
             if updated != 1:
                 raise ValueError("Search receipt is absent or already settled")
+            if close_unavailable_window:
+                closed = db.execute(
+                    "UPDATE windows SET closed=1 WHERE name=? AND closed=0",
+                    (window,),
+                ).rowcount
+                if closed != 1:
+                    raise ValueError("Search window is absent or already closed")

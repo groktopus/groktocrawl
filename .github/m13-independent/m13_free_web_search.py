@@ -105,7 +105,13 @@ def create_app(upstream, ledger: Path, budget: FreeWebBudget, *, backend, window
                     "failure_kind": failure,
                 },
             )
-            budget.finish(window, receipt, delivered=delivered)
+            budget.finish(
+                window,
+                receipt,
+                delivered=delivered,
+                close_unavailable_window=status == 200
+                and failure == "provider_unavailable",
+            )
             if not delivered:
                 return JSONResponse(
                     {"error": "Free search unavailable"}, 429 if status == 429 else 502

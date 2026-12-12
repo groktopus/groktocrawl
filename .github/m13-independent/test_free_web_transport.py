@@ -13,17 +13,23 @@ from m13_free_web_search import ENGINE, FreeWebBudget, create_app
 def test_yahoo_search_has_no_fallback():
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        asyncio.run(exercise(root))
+        asyncio.run(exercise(root, known_unavailable=True))
 
 
-async def exercise(root):
+def test_ambiguous_yahoo_response_stops_dispatch_globally():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        asyncio.run(exercise(root, known_unavailable=False))
+
+
+async def exercise(root, *, known_unavailable):
     launch = "a" * 64
     windows = {
         f"m13-{index:012x}-01:{arm}": 3 if arm == "components" else 2
         for index in range(46)
         for arm in ("control", "treatment", "components")
     }
-    window, following = list(windows)[:2]
+    window, _, components = list(windows)[:3]
     path = root / "budget.sqlite3"
     budget = FreeWebBudget.initialize(path, launch, windows)
     with closing(budget.connect()) as db:
@@ -45,6 +51,8 @@ async def exercise(root):
         )
         calls.append(request.url)
         if len(calls) == 2:
+            if not known_unavailable:
+                raise httpx.ReadTimeout("fixture timeout", request=request)
             return httpx.Response(
                 200, json={"unresponsive_engines": [["yahoo", "access denied"]]}
             )
@@ -75,8 +83,32 @@ async def exercise(root):
                 await client.get("/search?q=public+fixture&format=json")
             ).status_code == 502
         reopened = FreeWebBudget(path, launch)
-        assert not reopened.reserve(following, "should-not-dispatch")
-    assert len(calls) == 2
+        assert not reopened.reserve(window, "same-window-retry")
+        if known_unavailable:
+            closed_receipts = {
+                path.stem: json.loads(path.read_bytes())["delivered"]
+                for path in ledger.glob("*.json")
+                if not path.name.endswith(".intent.json")
+            }
+            reopened.close_settled({window: closed_receipts})
+            component_ledger = root / "component-receipts"
+            component_ledger.mkdir()
+            component = create_app(
+                mock,
+                component_ledger,
+                reopened,
+                backend="172.30.0.5",
+                window=components,
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=component), base_url="http://test"
+            ) as client:
+                reply = await client.get("/search?q=public+fixture&format=json")
+                assert reply.status_code == 200
+            assert len(calls) == 3
+        else:
+            assert not reopened.reserve(components, "blocked-after-ambiguous-result")
+            assert len(calls) == 2
     records = sorted(
         json.loads(file.read_bytes()).get("endpoint", "")
         for file in ledger.glob("*.intent.json")
