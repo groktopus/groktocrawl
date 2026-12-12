@@ -200,6 +200,7 @@ async def verify_challenge(
     *,
     route: VerifierRoute,
     generator_models: frozenset[str],
+    non_model_generator: bool = False,
 ) -> VerifierAttempt:
     """Review one packet with one bounded attempt and trusted route configuration."""
     started = time.monotonic()
@@ -230,7 +231,9 @@ async def verify_challenge(
 
     if not packet.budget.model_attempts or not packet.budget.elapsed_ms:
         return receipt("skipped_budget")
-    if not generator_models or route.expected_model in generator_models:
+    if (
+        not generator_models and not non_model_generator
+    ) or route.expected_model in generator_models:
         return receipt("not_independent")
 
     payload, passage_ids = assessment_payload(packet)

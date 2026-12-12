@@ -101,6 +101,7 @@ async def run_shadow_challenge(
     shared_plan: ClaimPlanResult | None = None,
     prepare_only: bool = False,
     parallel_verification: bool = False,
+    non_model_generator: bool = False,
 ) -> ShadowRun:
     """Compose all shadow stages under one absolute deadline and call allowance.
 
@@ -132,6 +133,7 @@ async def run_shadow_challenge(
             packet,
             route=adapters.verifier_route,
             generator_models=generators,
+            non_model_generator=non_model_generator,
         )
         return ShadowAssessment(packet, attempt, assess_claim(packet, attempt))
 
@@ -271,7 +273,11 @@ async def run_shadow_challenge(
 
 
 async def assess_prepared_fixed_packets(
-    job: ShadowJob, prepared: ShadowRun, adapters: ShadowAdapters
+    job: ShadowJob,
+    prepared: ShadowRun,
+    adapters: ShadowAdapters,
+    *,
+    non_model_generator: bool = False,
 ) -> ShadowRun:
     """Assess the sealed inputs without recomputing the plan or passages."""
     if (
@@ -304,6 +310,7 @@ async def assess_prepared_fixed_packets(
                     packet,
                     route=adapters.verifier_route,
                     generator_models=generators,
+                    non_model_generator=non_model_generator,
                 )
                 result.assessments.append(
                     ShadowAssessment(packet, attempt, assess_claim(packet, attempt))
