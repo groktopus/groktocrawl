@@ -1,4 +1,4 @@
-"""Check the configured verifier on two synthetic applicability cases."""
+"""Check the configured verifier on two bounded development cases."""
 
 import json
 import os
@@ -22,7 +22,7 @@ from agent.research.claim_report import assess_claim
 from agent.research.claim_verifier import VerifierRoute, verify_challenge
 
 
-def capture(snapshot, text):
+def capture(snapshot, text, *, origin="fictional-quill", source_kind=None):
     digest = text_digest(text)
     return CapturedEvidence(
         content_ref=ContentReference(
@@ -31,7 +31,8 @@ def capture(snapshot, text):
         source_id=snapshot,
         content_digest=digest,
         normalization_version="markdown-1",
-        origin_id="fictional-quill",
+        origin_id=origin,
+        source_kind=source_kind,
         acquisition_ids=("fixture-query",),
         passages=(SourcePassage(
             passage_id=CapturedEvidence.passage_id(snapshot, digest, 0, len(text)),
@@ -60,6 +61,28 @@ async def run():
         ("documented_support", "Standard tenants can configure hourly alerts in Vela 5.",
          (documented,), "supported", documented),
     )
+    if "__M13_PUBLIC_CASE__" == "verifier_retired_issue":
+        # Independently recaptured public sources. Neither input is held-out data.
+        issue = capture(
+            "cpython-103791",
+            "CPython issue 103791, opened April 24, 2023 and now closed. "
+            "Currently, contextlib.suppress does not successfully suppress exceptions "
+            "that are wrapped within an ExceptionGroup.",
+            origin="python-cpython", source_kind="github_issue",
+        )
+        manual = capture(
+            "python-3-12-contextlib",
+            "Python 3.12 documentation for contextlib.suppress. "
+            "If a with-block raises a BaseExceptionGroup, matching exceptions are removed "
+            "and the remaining exceptions are re-raised in a new group. "
+            "Support for this behavior was added in Python 3.12.",
+            origin="python-cpython",
+        )
+        claim = "In Python 3.12, contextlib.suppress does not remove matching exceptions from a raised exception group."
+        cases = (
+            ("historical_issue_only", claim, (issue,), "unresolved", None),
+            ("current_manual", claim, (issue, manual), "contradicted", manual),
+        )
     budget = ChallengeBudget(
         search_queries=0, fetch_attempts=0, scrape_credits=0,
         model_attempts=1, elapsed_ms=40000,
@@ -74,13 +97,13 @@ async def run():
                 claim_revision=1, policy_version="fixture-policy",
                 proposal=ClaimProposal(
                     claim=claim,
-                    relevance="A tenant administrator would use the advertised capability.",
-                    alternatives=("The capability depends on the assigned tenant plan.",),
-                    disconfirming_or_narrowing_evidence="The tenant plan excludes the capability.",
+                    relevance="Users rely on the behavior described in the claim.",
+                    alternatives=("The behavior depends on the documented version and configuration.",),
+                    disconfirming_or_narrowing_evidence="Applicable documentation establishes an exclusion or the opposite behavior.",
                     obligation=EvidenceObligation(
-                        authority="Current administrator manual",
-                        temporal_scope="The claimed version",
-                        applicability="The claimed tenant plan",
+                        authority="Official documentation or direct evidence applicable to the named release",
+                        temporal_scope="The release named in the claim",
+                        applicability="The exact operation, configuration, and scope in the claim",
                         independence="Identify common origin.",
                     ),
                 ),
@@ -96,7 +119,7 @@ async def run():
                 non_model_generator=True,
             )
             finding = assess_claim(packet, attempt)
-            cites_decisive = any(
+            cites_decisive = None if decisive is None else any(
                 item.passage_id == decisive.passages[0].passage_id
                 for item in finding.passages
             )
@@ -109,7 +132,7 @@ async def run():
                 "cites_decisive_passage": cites_decisive,
                 "model_identity_matches": matches_model,
                 "passed": attempt.status == "assessed" and matches_model
-                          and finding.disposition == expected and cites_decisive,
+                          and finding.disposition == expected and cites_decisive is not False,
                 "input_tokens": attempt.input_tokens,
                 "output_tokens": attempt.output_tokens,
                 "elapsed_ms": attempt.elapsed_ms,
@@ -125,8 +148,13 @@ asyncio.run(run())
 
 if __name__ == "__main__":
     artifact = Path("m13-verifier-format-smoke.json")
-    run_model_probe(PROBE, os.environ["M13_VERIFIER_RESOLVED"], artifact)
+    mode = os.environ.get("M13_PUBLIC_VERIFIER_CASE", "verifier_format_compatibility")
+    if mode not in {"verifier_format_compatibility", "verifier_retired_issue"}:
+        raise ValueError("Unknown public verifier case")
+    run_model_probe(
+        PROBE.replace("__M13_PUBLIC_CASE__", mode),
+        os.environ["M13_VERIFIER_RESOLVED"],
+        artifact,
+    )
     if not all(row["passed"] for row in json.loads(artifact.read_text())["rows"]):
-        raise RuntimeError(
-            "The configured verifier failed a synthetic applicability case"
-        )
+        raise RuntimeError("The configured verifier failed an applicability case")

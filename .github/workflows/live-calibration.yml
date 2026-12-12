@@ -8,7 +8,7 @@ on:
         required: true
         default: scope
         type: choice
-        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live]
+        options: [scope, model_inventory, offline_fixture, priced_model_contract, planner_format_compatibility, verifier_format_compatibility, verifier_retired_issue, brave_budget_fixture, frozen_source_replay, budgeted_split_decision, budgeted_route46, budgeted_fresh46, independent_offline, independent_topology, budgeted_successor_resume, separate_preparation_offline, separate_preparation_topology, separate_preparation_live, separate_preparation_resume_preflight, separate_preparation_resume_live, bounded_split_offline, bounded_split_topology, bounded_split_live]
       sentinel_digest:
         description: SHA-256 of the disposable scope-check value
         required: false
@@ -398,7 +398,8 @@ jobs:
       github.repository == 'groktopus/groktocrawl' &&
       github.ref == 'refs/heads/codex/m13-live-qualification' &&
       github.actor == 'magnus919' &&
-      github.run_attempt == 1 && inputs.mode == 'verifier_format_compatibility'
+      github.run_attempt == 1 &&
+      (inputs.mode == 'verifier_format_compatibility' || inputs.mode == 'verifier_retired_issue')
     runs-on: [self-hosted, saru, groktopus, docker]
     concurrency:
       group: groktocrawl-m13-qualification-${{ github.repository }}
@@ -441,8 +442,9 @@ jobs:
             --build-arg "M13_REVISION=$M13_CANDIDATE_REVISION" \
             --build-arg "M13_SOURCE_TREE=$tree" \
             --file "$scratch/deploy/m13-benchmark/Dockerfile" "$scratch"
-      - name: Check verifier support and explicit exclusions on synthetic evidence
+      - name: Check configured verifier applicability
         env:
+          M13_PUBLIC_VERIFIER_CASE: ${{ inputs.mode }}
           M13_MODEL_KEY: ${{ secrets.M13_PROBE_MODEL_KEY }}
           M13_MODEL_BASE: ${{ secrets.M13_PROBE_MODEL_BASE }}
           M13_MODEL_ALIAS: ${{ secrets.M13_VERIFIER_ALIAS }}
