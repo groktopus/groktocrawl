@@ -291,6 +291,7 @@ def test_docker_runtime_uses_isolated_agent_images_and_restarts_after_source_cop
     )
     assert 'docker image rm "groktocrawl-ci/agent:${run_tag}"' in teardown
     assert '"groktocrawl-ci/agent-fixture:${run_tag}"' in teardown
+    assert "--rmi local" in teardown
     teardown_profiles = set(re.findall(r"--profile ([a-z-]+)", teardown))
     started_profiles = set()
     for name in ("Start the Docker stack", "Start test fixtures"):
