@@ -533,6 +533,9 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
         step for step in job["steps"] if step.get("name") == "Run Droid Auto Review"
     )
     assert action_step["env"]["NOUS_API_KEY"] == "${{ secrets.NOUS_API_KEY }}"
+    assert action_step["with"]["github_token"] == "${{ github.token }}"
+    assert "id-token" not in job["permissions"]
+    assert job["permissions"]["contents"] == "read"
     assert "NOUS_API_KEY" not in job.get("env", {})
     cleanup = next(
         step for step in job["steps"] if step.get("name") == "Remove Droid runner state"

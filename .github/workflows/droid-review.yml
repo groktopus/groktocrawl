@@ -61,13 +61,13 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      id-token: write
       actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Checkout pinned Droid action
         uses: actions/checkout@v7
         with:
@@ -146,6 +146,8 @@ jobs:
         uses: ./.github/actions/droid-action
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          # Scoped to this review job; avoids the unavailable App token exchange.
+          github_token: ${{ github.token }}
           automatic_review: true
           review_depth: ${{ needs.assess-depth.outputs.depth }}
           review_model: custom:Nous-GPT-6-Luna-0
