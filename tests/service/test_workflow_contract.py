@@ -559,6 +559,12 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
         runs:
           using: composite
           steps:
+            - name: Prepare validator
+              run: prepare-validator
+              env:
+                GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
+            - name: Run Droid Exec (validator)
+              run: run-model
             - name: Post review
               run: publish
             - name: Update comment with job link
@@ -620,6 +626,11 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
     assert "name: Update comment with job link" in result
     assert "Collect .factory debug files" not in result
     assert "Upload debug artifacts" not in result
+    steps = yaml.safe_load(result)["runs"]["steps"]
+    prepare = next(step for step in steps if step["name"] == "Prepare validator")
+    validator = next(step for step in steps if step["name"] == "Run Droid Exec (validator)")
+    assert prepare["env"]["OVERRIDE_GITHUB_TOKEN"] == prepare["env"]["GITHUB_TOKEN"]
+    assert not validator.get("env")
     assert "actions/upload-artifact" not in result
 
 
