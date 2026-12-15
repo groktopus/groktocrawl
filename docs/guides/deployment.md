@@ -55,6 +55,23 @@ GroktoCrawl `mcp-svc` does not need this key.
 
 Only expose or override internal service URLs when deliberately splitting the compose deployment. Persist Valkey and Qdrant volumes in production; the embedding model cache volume avoids repeated model downloads.
 
+### Portal with an authenticated agent API
+
+For a portal behind an authenticated reverse proxy, keep its container port private
+and mount the agent API credential as a read-only secret into `portal-svc`. Set
+`PORTAL_AGENT_API_KEY_FILE` in that container to the secret's path and
+`PORTAL_PUBLIC_ORIGIN` to the browser-facing origin (for example,
+`https://research.example.com`). The portal uses this credential only for Ask and
+Deep Research. Workspace requests still require the caller's own credential.
+Browser submissions from a different origin are rejected. An unreadable or empty
+configured secret fails closed; omitting the file setting preserves local setups
+that run without API authentication.
+
+Do not enable the shared credential on a publicly reachable portal without
+authentication: anyone who can submit a portal request could run research under
+that credential. The agent API still requires its key; reverse-proxy login does
+not replace API authentication.
+
 ### Direct SlopSearX MCP grants
 
 `slopsearx-mcp` is an opt-in companion started with `docker compose --profile mcp up`. It requires a non-empty

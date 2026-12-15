@@ -345,27 +345,54 @@
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let eventName = '';
+    let data = [];
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
-        const raw = line.slice(6).trim();
-        if (raw === '[DONE]') continue;
-
+    function consumeLine(line) {
+      if (line === '') {
+        const raw = data.join('\n');
+        const name = eventName;
+        data = [];
+        eventName = '';
+        if (!raw || raw === '[DONE]') return false;
+        let event;
         try {
-          const event = JSON.parse(raw);
-          handleEvent(event);
-        } catch (e) {
-          buffer = line + '\n' + buffer;
+          event = JSON.parse(raw);
+        } catch {
+          if (name !== 'error') return false;
+        }
+        if (name === 'error' || event?.type === 'error') {
+          const detail = event?.content ?? event?.error ?? event?.detail ?? raw;
+          showError(typeof detail === 'string' ? detail : 'Research failed.');
+          return true;
+        }
+        if (!event || typeof event !== 'object') return false;
+        handleEvent(event);
+        return event.type === 'done';
+      }
+      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
+      return false;
+    }
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop();
+        for (const line of lines) {
+          if (consumeLine(line.replace(/\r$/, ''))) return;
+        }
+        if (done) {
+          if (buffer) consumeLine(buffer.replace(/\r$/, ''));
+          if (consumeLine('')) return;
+          throw new Error('The research stream ended before a result arrived.');
         }
       }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
     }
   }
 
@@ -404,9 +431,6 @@
         break;
       case 'done':
         finishAnswer(event);
-        break;
-      case 'error':
-        showError(event.content);
         break;
     }
   }
@@ -477,7 +501,11 @@
   }
 
   function showError(content) {
-    answerArea.innerHTML = `<span style="color: #f44336;">Error: ${content}</span>`;
+    const message = document.createElement('span');
+    message.style.color = '#f44336';
+    message.textContent = `Error: ${content}`;
+    answerArea.replaceChildren(message);
+    phaseIndicator.style.display = 'none';
     setLoading(false);
   }
 
@@ -526,9 +554,14 @@
         showError(`Server returned ${response.status}`);
         return;
       }
+      if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        throw new Error('Unexpected research response. Reload and sign in again.');
+      }
       await handleStream(response);
     } catch (err) {
       showError(err.message);
+    } finally {
+      setLoading(false);
     }
   }
 
