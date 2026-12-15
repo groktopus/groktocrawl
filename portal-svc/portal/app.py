@@ -71,14 +71,14 @@ def _research_options(request: Request) -> dict[str, dict[str, str]]:
     expected_origin = os.getenv("PORTAL_PUBLIC_ORIGIN", "").rstrip("/") or str(
         request.base_url
     ).rstrip("/")
+    key_file = os.getenv("PORTAL_AGENT_API_KEY_FILE")
     origin = request.headers.get("origin")
     fetch_site = request.headers.get("sec-fetch-site")
-    if (origin is not None and origin != expected_origin) or (
+    if ((key_file or origin is not None) and origin != expected_origin) or (
         fetch_site is not None and fetch_site != "same-origin"
     ):
         raise HTTPException(status_code=403, detail="Foreign research origin")
 
-    key_file = os.getenv("PORTAL_AGENT_API_KEY_FILE")
     if not key_file:
         return {}
     try:

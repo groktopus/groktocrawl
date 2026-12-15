@@ -519,7 +519,20 @@ def test_research_rejects_foreign_origin_before_dispatch(monkeypatch, path):
 def test_research_with_missing_configured_key_fails_closed(monkeypatch, tmp_path, path):
     monkeypatch.setenv("PORTAL_AGENT_API_KEY_FILE", str(tmp_path / "missing"))
     with patch.object(httpx, "AsyncClient") as async_client:
-        response = client.post(path, data={"query": "hello"})
+        response = client.post(
+            path, data={"query": "hello"}, headers={"Origin": "http://testserver"}
+        )
     assert response.status_code == 503
     assert str(tmp_path) not in response.text
+    async_client.assert_not_called()
+
+
+@pytest.mark.parametrize("path", ["/ask", "/ask/deep"])
+def test_research_requires_origin_with_shared_key(monkeypatch, tmp_path, path):
+    key = tmp_path / "portal-token"
+    key.write_text("fixture-server-key\n")
+    monkeypatch.setenv("PORTAL_AGENT_API_KEY_FILE", str(key))
+    with patch.object(httpx, "AsyncClient") as async_client:
+        result = client.post(path, data={"query": "hello"})
+    assert result.status_code == 403
     async_client.assert_not_called()

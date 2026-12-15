@@ -63,7 +63,8 @@ and mount the agent API credential as a read-only secret into `portal-svc`. Set
 `PORTAL_PUBLIC_ORIGIN` to the browser-facing origin (for example,
 `https://research.example.com`). The portal uses this credential only for Ask and
 Deep Research. Workspace requests still require the caller's own credential.
-Browser submissions from a different origin are rejected. An unreadable or empty
+With a shared credential configured, submissions must include a matching Origin
+header. An unreadable or empty
 configured secret fails closed; omitting the file setting preserves local setups
 that run without API authentication.
 

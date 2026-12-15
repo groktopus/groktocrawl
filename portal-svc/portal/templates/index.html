@@ -354,7 +354,12 @@
         const name = eventName;
         data = [];
         eventName = '';
-        if (!raw || raw === '[DONE]') return false;
+        if (!raw) return false;
+        if (raw === '[DONE]') {
+          if (!fullAnswerText.trim()) return false;
+          finishAnswer({});
+          return true;
+        }
         let event;
         try {
           event = JSON.parse(raw);

@@ -35,10 +35,11 @@ def test_query_submission_without_navigation(browser_name, entry):
                     {"type": "token", "content": "Research result"},
                     {"type": "done", "result": "Research result", "sources": []},
                 ]
-                route.fulfill(
-                    content_type="text/event-stream",
-                    body="".join(f"data: {json.dumps(event)}\n\n" for event in events),
-                )
+                # A token-only stream followed by the protocol sentinel is also terminal.
+                stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+                if entry == "recent":
+                    stream = f"data: {json.dumps(events[0])}\n\ndata: [DONE]\n\n"
+                route.fulfill(content_type="text/event-stream", body=stream)
             elif "marked" in request.url:
                 route.fulfill(
                     content_type="application/javascript",
