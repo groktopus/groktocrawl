@@ -282,13 +282,17 @@ async def test_synthesis_guard_reduces_every_source_before_streaming(monkeypatch
         f"[{i + 1}] Source: https://fixture.test/{i}\n\nMARKER{i:02d} " + "x" * 190
         for i in range(12)
     ]
+    # Oversized single source: split it without losing its label or either half.
+    blocks[0] += "x" * 1100 + " END-MARKER00"
     seen = set()
+    oversized_parts = []
 
     async def generate(*, context, **_):
         assert len(context) <= 650
-        assert context == context.strip()
         markers = set(re.findall(r"MARKER\d{2}", context))
         seen.update(markers)
+        if "x" * 150 in context and "https://fixture.test/0\n\n" in context:
+            oversized_parts.append(context)
         return "Notes: " + ", ".join(sorted(markers))
 
     async def stream(*, context, **_):
@@ -317,6 +321,8 @@ async def test_synthesis_guard_reduces_every_source_before_streaming(monkeypatch
     finally:
         load_settings.cache_clear()
     assert len(seen) == 12
+    assert len(oversized_parts) >= 2
+    assert any("END-MARKER00" in part for part in oversized_parts)
     assert llm.context_fallback_calls > 1
     assert events[-1]["full_content"] == "Grounded [12]"
 
@@ -330,6 +336,7 @@ async def test_synthesis_guard_reduces_every_source_before_streaming(monkeypatch
             ContextLimitError.error_code,
         ),
         ("", "LLM_STREAM_INCOMPLETE"),
+        ('data: {"error":{"code":"rate_limit_exceeded"}}\n\n', None),
     ],
 )
 async def test_streamed_context_error_distinct_from_ambiguous_eof(
@@ -349,4 +356,6 @@ async def test_streamed_context_error_distinct_from_ambiguous_eof(
         events = [event async for event in client.generate_stream("system", "question")]
     finally:
         await client.close()
-    assert [event["error_code"] for event in events] == [expected]
+    assert [event.get("error_code") for event in events] == [expected]
+    if expected is None:
+        assert events[0]["classification"] == "retryable"

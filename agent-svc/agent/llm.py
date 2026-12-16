@@ -430,7 +430,22 @@ class LLMClient:
                                     "content": ContextLimitError.detail,
                                 }
                                 return
-                            if chunk.get("error") is not None:
+                            error = chunk.get("error")
+                            if isinstance(error, dict) and (
+                                error.get("code") in (429, "429", "rate_limit_exceeded")
+                                or error.get("type") == "rate_limit_error"
+                            ):
+                                outcome = "rate_limited"
+                                yield {
+                                    "type": "error",
+                                    "classification": "retryable",
+                                    "retry_after_seconds": _parse_retry_after(
+                                        resp.headers.get("Retry-After")
+                                    ),
+                                    "content": "LLM provider rate limit exceeded",
+                                }
+                                return
+                            if error is not None:
                                 outcome = "provider_error"
                                 yield {
                                     "type": "error",
