@@ -201,6 +201,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - LLM_API_KEY
 - LLM_BASE_URL
 - LLM_CALL_TIMEOUT
+- LLM_RESEARCH_CONTEXT_CHARS
 - LLM_ENABLE_THINKING
 - LLM_GATEWAY_PRIVATE_HOSTS
 - LLM_HEALTH_TOKEN_BUDGET
