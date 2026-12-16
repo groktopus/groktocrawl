@@ -38,6 +38,8 @@ When the server has no `API_KEY`, it intentionally accepts unauthenticated reque
 
 The checked [CLI inventory](../reference/public-surface.md#cli-commands) tracks top-level command additions. Use `./groktocrawl <command> --help` for authoritative flags and subcommand requirements.
 
+Agent streams keep the connection timeout but do not impose a CLI read timeout. Use `agent --sync --no-poll` to submit a background job and get its ID without waiting.
+
 ## Examples
 
 ```bash
