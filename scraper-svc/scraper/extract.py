@@ -353,7 +353,7 @@ def _check_block_page(
         if pattern.pattern in _HTTP_STATUS_PATTERNS and not short_content:
             # For a long error template, plain or Markdown headings (and the
             # optional 500 prefix) still identify the page itself as an error.
-            candidates = (lead_line, page_title)
+            candidates: tuple[str, ...] = (lead_line, page_title)
             candidates = tuple(value.removeprefix("http ") for value in candidates)
             if pattern.pattern == "internal server error":
                 candidates = tuple(value.removeprefix("500 ") for value in candidates)
