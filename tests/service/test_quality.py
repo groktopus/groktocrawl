@@ -8,6 +8,8 @@ import os
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scraper-svc"))
 
 from scraper.extract import (
@@ -112,6 +114,67 @@ def test_block_page_normal_content():
     score, status = _check_block_page(content)
     assert status == "pass"
     assert score == 1.0
+
+
+@pytest.mark.parametrize(
+    "status_heading",
+    ["403 Forbidden", "404 Not Found", "500 Error", "500 Internal Server Error"],
+)
+def test_block_page_http_status_is_contextual(status_heading):
+    article = "HTTP Semantics describes request and response semantics. " * 80
+    assert _check_block_page(
+        f"# HTTP Semantics\n\n{article}\n\n## {status_heading}"
+    ) == (1.0, "pass")
+    # An error can still render with a long footer or boilerplate.
+    assert _check_block_page(f"\n# {status_heading}\n\n{article}")[1] != "pass"
+    assert _check_block_page(f"{status_heading}\nPlease try again.")[1] != "pass"
+
+
+def test_block_page_status_in_extracted_title():
+    article = "The origin could not complete your request. " * 80
+    quality = assess_quality(article, title="HTTP 500 Internal Server Error")
+    assert quality["checks"]["block_detected"] != "pass"
+
+
+def test_block_page_status_in_first_sentence_of_documentation():
+    article = "404 Not Found is a standard HTTP response. " * 80
+    assert _check_block_page(article) == (1.0, "pass")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_blocked", "variants"),
+    [
+        (False, "## 403 Forbidden\n## 404 Not Found\n## 500 Internal Server Error"),
+        (True, "Cloudflare: Please verify you are a human. Checking your browser."),
+    ],
+)
+async def test_maybe_degrade_rfc_like_article_and_challenge(is_blocked, variants):
+    from scraper.fetch import _maybe_degrade
+
+    paragraphs = "\n\n".join(
+        f"Section {i}: HTTP Semantics describes the properties and meaning of messages. "
+        "Status codes describe the result of a request to the origin server. " * 5
+        for i in range(5)
+    )
+    markdown = f"# HTTP Semantics\n\n{paragraphs}\n\n{variants}"
+    best_effort = []
+    result = await _maybe_degrade(
+        {
+            "markdown": markdown,
+            "title": "HTTP Semantics",
+            "url": "https://example.com/http",
+        },
+        "tier2-http",
+        best_effort,
+    )
+    if is_blocked:
+        assert result is None
+        assert best_effort == []
+    else:
+        assert result is not None
+        assert result["markdown"] == markdown
+        assert result["quality"]["checks"]["block_detected"] == "pass"
 
 
 def test_block_page_cloudflare():

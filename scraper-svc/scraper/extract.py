@@ -83,6 +83,18 @@ BLOCK_PAGE_PATTERNS: list[re.Pattern] = [
 ]
 
 
+# These generic status names are also ordinary prose in technical references.
+# For substantial bodies they are only evidence in the page title or lead line.
+_HTTP_STATUS_PATTERNS = frozenset(
+    {
+        "404 not found",
+        "403 forbidden",
+        "500 error",
+        "internal server error",
+    }
+)
+
+
 @dataclass
 class QualityGateResult:
     """Result of running all quality gates on extracted content.
@@ -305,7 +317,7 @@ def _missing_repeated_content_blocks(markdown: str, html: str) -> list[str]:
 
 
 def _check_block_page(
-    markdown: str, url: str = "", *, captcha_resolved: bool = False
+    markdown: str, url: str = "", *, title: str = "", captcha_resolved: bool = False
 ) -> tuple[float, str]:
     """Detect block pages, error pages, and other non-content responses.
 
@@ -316,6 +328,7 @@ def _check_block_page(
     Args:
         markdown: Extracted markdown content.
         url: Source URL (for context, not currently used in pattern matching).
+        title: Extracted page title, if available.
         captcha_resolved: Browser-verified solve with cleared widget DOM;
             suppress only neutral CAPTCHA names, never other barrier phrases.
 
@@ -326,7 +339,10 @@ def _check_block_page(
     if not markdown or not markdown.strip():
         return 0.0, "fail"
 
-    content_lower = markdown.lower()
+    content_lower = markdown.strip().lower()
+    short_content = len(content_lower) < MIN_CONTENT_CHARS
+    lead_line = re.split(r"[\r\n]", content_lower, maxsplit=1)[0].strip(" #*_`")
+    page_title = title.strip().lower()
     matched_patterns = []
 
     for pattern in BLOCK_PAGE_PATTERNS:
@@ -334,7 +350,17 @@ def _check_block_page(
         # article mentioning CAPTCHA. All other interstitial markers still apply.
         if captcha_resolved and pattern.pattern in {"hcaptcha", "recaptcha", "captcha"}:
             continue
-        if pattern.search(content_lower):
+        if pattern.pattern in _HTTP_STATUS_PATTERNS and not short_content:
+            # For a long error template, plain or Markdown headings (and the
+            # optional 500 prefix) still identify the page itself as an error.
+            candidates = (lead_line, page_title)
+            candidates = tuple(value.removeprefix("http ") for value in candidates)
+            if pattern.pattern == "internal server error":
+                candidates = tuple(value.removeprefix("500 ") for value in candidates)
+            matched = any(pattern.fullmatch(value) for value in candidates)
+        else:
+            matched = pattern.search(content_lower) is not None
+        if matched:
             matched_patterns.append(pattern.pattern)
 
     if matched_patterns:
@@ -347,7 +373,7 @@ def _check_block_page(
             return 0.3, "warn"
 
     # Short content with error keywords
-    if len(markdown.strip()) < MIN_CONTENT_CHARS:
+    if short_content:
         error_words = [
             "error",
             "not found",
@@ -426,7 +452,7 @@ def assess_quality(
     boilerplate_score, boilerplate_status = _check_boilerplate(markdown)
     completeness_score, completeness_status = _check_completeness(markdown, title, html)
     block_score, block_status = _check_block_page(
-        markdown, url, captcha_resolved=captcha_resolved
+        markdown, url, title=title, captcha_resolved=captcha_resolved
     )
 
     # Volume gate: pass when no source-size information is available or
