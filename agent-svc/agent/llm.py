@@ -47,6 +47,10 @@ def _is_context_limit_response(resp: httpx.Response) -> bool:
         payload = resp.json()
     except (ValueError, json.JSONDecodeError):
         return False
+    return _is_context_limit_payload(payload)
+
+
+def _is_context_limit_payload(payload: object) -> bool:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
         return False
@@ -417,6 +421,23 @@ class LLMClient:
                             chunk = json.loads(data_str)
                             if not isinstance(chunk, dict):
                                 raise ValueError("SSE payload is not an object")
+                            if _is_context_limit_payload(chunk):
+                                outcome = "context_limit"
+                                yield {
+                                    "type": "error",
+                                    "classification": "non_retryable",
+                                    "error_code": ContextLimitError.error_code,
+                                    "content": ContextLimitError.detail,
+                                }
+                                return
+                            if chunk.get("error") is not None:
+                                outcome = "provider_error"
+                                yield {
+                                    "type": "error",
+                                    "classification": "non_retryable",
+                                    "content": "LLM provider reported a streaming error",
+                                }
+                                return
                             if isinstance(chunk.get("usage"), dict):
                                 provider_usage = chunk["usage"]
                             choices = chunk.get("choices", [{}])
