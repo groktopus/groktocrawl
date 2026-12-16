@@ -1144,7 +1144,7 @@ class Client:
         path: str,
         json_data: dict[str, Any],
         operation: str,
-        timeout: int = 300,
+        timeout: int | tuple[int, int | None] = 300,
     ) -> Any:
         """POST *json_data* expecting an SSE stream, retrying rate-limited 429s.
 
@@ -1555,7 +1555,9 @@ class Client:
             data["include_images"] = True
         if include_source_content:
             data["include_source_content"] = True
-        resp = self._post_stream_with_retry("/agent", data, "agent", timeout=300)
+        # Synthesis can remain quiet for minutes. Bound connection setup only;
+        # the client must not abandon a healthy stream for missing progress.
+        resp = self._post_stream_with_retry("/agent", data, "agent", timeout=(300, None))
         return {"_stream": resp}
 
     def agent_status(self, job_id: str) -> dict[str, Any]:

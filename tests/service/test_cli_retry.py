@@ -326,6 +326,12 @@ class TestStreamingRetry:
             result = client.create_agent_stream(prompt="p", retry=True)
         assert result["_stream"] is ok
         assert post.call_count == 2
+        # Both the first request and the rate-limit retry retain the connect
+        # timeout without imposing a deadline on reads from Agent streams.
+        assert [call.kwargs["timeout"] for call in post.call_args_list] == [
+            (300, None),
+            (300, None),
+        ]
 
     def test_stream_exhaustion_raises_structured_error(self, client, monkeypatch):
         import requests as requests_module
