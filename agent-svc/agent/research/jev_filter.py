@@ -14,7 +14,7 @@ from .sources import SourceArtifact
 
 logger = logging.getLogger(__name__)
 
-PINNED_JEV_MODEL = "jev-1.13.0"
+PINNED_JEV_MODEL = "jev-1.14.0"
 
 _QUESTION = (
     "Does the scraped page contain at least one concrete, source-grounded fact, "
