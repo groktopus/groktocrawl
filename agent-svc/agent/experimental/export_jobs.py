@@ -292,9 +292,27 @@ async def collect_exports(db: Exports, target: PrivateDownload) -> None:
     """Reclaim only files in this dedicated store, after checking committed roots."""
     async with db._transaction() as conn:
         await db._check_extension(conn)
+        # Acquisition ends within five minutes. Publication holds the root lock.
+        stale = await (
+            await conn.execute("""SELECT DISTINCT scope_id,research_id
+            FROM research_staging.offline_captures WHERE snapshot_id IS NULL
+            AND staged_at < now()-interval '1 hour' LIMIT 128""")
+        ).fetchall()
+        for row in stale:
+            pair = row["scope_id"], row["research_id"]
+            if await (
+                await conn.execute(
+                    "SELECT 1 WHERE pg_try_advisory_xact_lock(%s)", (db._key(*pair),)
+                )
+            ).fetchone():
+                await conn.execute(
+                    """DELETE FROM research_staging.offline_captures
+                    WHERE scope_id=%s AND research_id=%s AND snapshot_id IS NULL
+                    AND staged_at < now()-interval '1 hour'""",
+                    pair,
+                )
         await conn.execute("""DELETE FROM research_staging.offline_captures c
-            WHERE (snapshot_id IS NULL AND staged_at < now()-interval '1 hour')
-            OR EXISTS (SELECT 1 FROM research_staging.research_artifact_sets s
+            WHERE EXISTS (SELECT 1 FROM research_staging.research_artifact_sets s
             WHERE s.scope_id=c.scope_id AND s.research_id=c.research_id
             AND (s.deleted OR s.expires_at<=now()))""")
         await conn.execute("""DELETE FROM research_staging.offline_exports e USING research_staging.research_artifact_sets s

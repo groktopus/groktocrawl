@@ -12,13 +12,18 @@ from .source_store import SourceStore, StorageConflictError
 
 class OfflineStorage(SourceStore):
     @staticmethod
-    async def _lock_execution(conn, scope: UUID, research: UUID) -> None:
-        key = int.from_bytes(
+    def _key(scope: UUID, research: UUID) -> int:
+        return int.from_bytes(
             hashlib.sha256(f"{scope}:{research}".encode()).digest()[:8],
             "big",
             signed=True,
         )
-        await conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+
+    @classmethod
+    async def _lock_execution(cls, conn, scope: UUID, research: UUID) -> None:
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(%s)", (cls._key(scope, research),)
+        )
 
     async def install_offline(self) -> None:
         async with self._transaction() as conn:
