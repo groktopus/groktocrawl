@@ -2263,21 +2263,27 @@ def cmd_audit(client: Client, args: argparse.Namespace) -> None:
         ) as response:
             if response.status_code != 200:
                 die(f"Audit unavailable (HTTP {response.status_code})")
-            content = bytearray()
-            for chunk in response.iter_content(65536):
-                content.extend(chunk)
-                if len(content) > 4194304:
-                    die("Audit exceeds 4 MiB")
-        if args.output:
-            with tempfile.NamedTemporaryFile(
-                dir=os.path.dirname(os.path.abspath(args.output))
-            ) as tmp:
-                tmp.write(content)
+            import hashlib
+            import shutil
+
+            expected = response.headers.get("X-Audit-Sha256")
+            digest = hashlib.sha256()
+            directory = (
+                os.path.dirname(os.path.abspath(args.output)) if args.output else None
+            )
+            with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+                for chunk in response.iter_content(65536):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                if digest.hexdigest() != expected:
+                    die("Audit integrity check failed")
                 tmp.flush()
-                os.fsync(tmp.fileno())
-                os.link(tmp.name, args.output)
-        else:
-            sys.stdout.buffer.write(content)
+                if args.output:
+                    os.fsync(tmp.fileno())
+                    os.link(tmp.name, args.output)
+                else:
+                    tmp.seek(0)
+                    shutil.copyfileobj(tmp, sys.stdout.buffer)
     except (ValueError, OSError, requests.RequestException) as exc:
         die(f"Cannot retrieve or save audit ({type(exc).__name__})")
 

@@ -39,7 +39,7 @@ router = APIRouter()
 def get_crawl_audit(
     request: Request, job_id: str, format: Literal["markdown", "json"] = "markdown"
 ) -> Response:
-    """Generate a bounded report from retained crawl evidence."""
+    """Generate a whole-crawl report from retained crawl evidence."""
     return read_audit(request, job_id, format)
 
 

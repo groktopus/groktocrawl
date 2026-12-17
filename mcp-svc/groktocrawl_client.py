@@ -1134,7 +1134,7 @@ class GroktocrawlClient:
 
     # ── status / cancellation / activity tools ──────────────────
 
-    async def crawl_audit(self, job_id: str, format: str) -> str:
+    async def crawl_audit(self, job_id: str, format: str, offset: int) -> dict:
         from uuid import UUID
 
         client = await self._client_ctx()
@@ -1146,12 +1146,32 @@ class GroktocrawlClient:
         ) as response:
             if response.status_code != 200:
                 raise ValueError(f"Audit unavailable (HTTP {response.status_code})")
-            body = bytearray()
+            import codecs
+            import hashlib
+
+            digest = hashlib.sha256()
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            position = 0
+            end = offset + 8192
+            parts = []
             async for chunk in response.aiter_bytes(65536):
-                body.extend(chunk)
-                if len(body) > 4194304:
-                    raise ValueError("Audit exceeds 4 MiB")
-            return body.decode("utf-8")
+                digest.update(chunk)
+                text = decoder.decode(chunk)
+                if position < end and position + len(text) > offset:
+                    parts.append(text[max(0, offset - position) : end - position])
+                position += len(text)
+            decoder.decode(b"", final=True)
+            if not 0 <= offset < position:
+                raise ValueError("Offset outside report")
+            if response.headers.get("X-Audit-Sha256") != digest.hexdigest():
+                raise ValueError("Audit integrity check failed")
+            return {
+                "format": format,
+                "offset": offset,
+                "content": "".join(parts),
+                "next_offset": end if end < position else None,
+                "sha256": digest.hexdigest(),
+            }
 
     async def get_crawl_status(self, job_id: str, offset: int = 0) -> dict:
         """Get the current status of a crawl job.

@@ -29,7 +29,13 @@ async def test_private_mcp_transport(monkeypatch):
     def backend(request):
         requests.append(request)
         if request.url.path.endswith("/audit"):
-            return httpx.Response(200, text="😀" * 8300)
+            return httpx.Response(
+                200,
+                text="😀" * 8300,
+                headers={
+                    "X-Audit-Sha256": hashlib.sha256(("😀" * 8300).encode()).hexdigest()
+                },
+            )
         if request.url.path.endswith("/download"):
             return httpx.Response(200, content=body)
         if request.method == "POST":

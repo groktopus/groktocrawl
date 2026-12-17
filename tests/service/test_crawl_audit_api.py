@@ -151,12 +151,14 @@ async def test_read_guards(audit_app):
         assert store.complete_job(job, {"pages": [{"url": ROOT}]})
         report = (await client.get(path + "?format=json")).json()
         assert "observations_unavailable" in report["coverage"]["omissions"]
-        store.redis.set(f"job:{job}:audit", json.dumps({"version": "future"}))
+        store.redis.rpush(f"job:{job}:audit", json.dumps({"version": "future"}))
         assert (await client.get(path)).status_code == 409
-        for key, limit in (("audit", 1048576), ("data", 8388608), ("meta", 262144)):
-            store.redis.set(f"job:{job}:{key}", "x" * (limit + 1))
-            assert (await client.get(path)).status_code == 413
-            store.redis.delete(f"job:{job}:{key}")
+        store.redis.delete(f"job:{job}:audit")
+        store.redis.set(
+            f"job:{job}:data",
+            json.dumps({"pages": [{"url": ROOT, "markdown": "x" * 8388609}]}),
+        )
+        assert (await client.get(path)).status_code == 200
 
 
 @pytest.mark.asyncio
@@ -178,5 +180,5 @@ async def test_audit_reads_beyond_status_page(audit_app):
         assert status["next"] and last not in json.dumps(status)
         report = (await client.get(path + "/audit?format=json")).json()
         assert report["pages"][0]["url"] == last
-        assert "url_limit" in report["coverage"]["omissions"]
+        assert len(report["pages"]) == 1025
         assert report["coverage"]["partial"]

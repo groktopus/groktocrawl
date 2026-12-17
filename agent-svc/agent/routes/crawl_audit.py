@@ -1,91 +1,106 @@
-"""Bounded, read-only crawl report retrieval."""
+"""Read committed evidence in a worker thread and stream a complete report."""
 
+import hashlib
 import json
+import tempfile
 from threading import BoundedSemaphore
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
-from ..crawl_audit import (
-    MAX_PROJECTION,
-    AuditLimitError,
-    Evidence,
-    analyze,
-    historical,
-    render,
-)
+from ..crawl_audit import Evidence, analyze, historical, render_chunks
 
 _SLOTS = BoundedSemaphore(4)
-_META_LIMIT = 256 * 1024
-_DATA_LIMIT = 8 * 1024 * 1024
 
-# Read one consistent snapshot without decoding or transferring unbounded data.
-# Return original bytes so Lua cjson cannot turn empty arrays into objects.
-_READ = """
-if redis.call('STRLEN',KEYS[1]) > tonumber(ARGV[2]) then return {413} end
-local raw = redis.call('GET',KEYS[1])
-if not raw then return {404} end
-local ok,meta = pcall(cjson.decode,raw)
-if not ok or type(meta) ~= 'table' or meta.kind ~= 'crawl' or meta.id ~= ARGV[1] then return {404} end
-if meta.status ~= 'completed' then return {409} end
-local source = 2
-if redis.call('EXISTS',KEYS[2]) == 0 then source = 3 end
-if redis.call('STRLEN',KEYS[source]) > tonumber(ARGV[source+1]) then return {413} end
-local body = redis.call('GET',KEYS[source])
-if not body then return {404} end
-return {200,raw,body,source}
-"""
+
+class _ReportStream(StreamingResponse):
+    """Release the private spool on normal delivery and client disconnect."""
+
+    def __init__(self, file: Any, digest: str, media_type: str):
+        self.file = file
+        size = file.tell()
+        file.seek(0)
+        super().__init__(
+            iter(lambda: file.read(65536), b""),
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Length": str(size),
+                "X-Audit-Sha256": digest,
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.file.close()
+
+
+def _snapshot(redis: Any, job_id: str) -> tuple[dict, Evidence, bool]:
+    parent = f"job:{job_id}:meta"
+    key = f"job:{job_id}:audit"
+    raw = redis.get(parent)
+    if not raw:
+        raise HTTPException(404, "Crawl unavailable")
+    meta = json.loads(raw)
+    if meta.get("kind") != "crawl" or meta.get("id") != job_id:
+        raise HTTPException(404, "Crawl unavailable")
+    if meta.get("status") != "completed":
+        raise HTTPException(409, "Crawl must be completed")
+    # Completed observations are immutable. Never fetch ordinary page bodies
+    # when a projection exists. Each list item is at most 256K characters.
+    count = redis.llen(key)
+    if count:
+        parts = []
+        for start in range(0, count, 4):
+            parts.extend(redis.lrange(key, start, start + 3))
+        if len(parts) != count:
+            raise HTTPException(404, "Crawl expired")
+        evidence = Evidence.model_validate_json("".join(parts))
+    else:
+        data = redis.get(f"job:{job_id}:data")
+        if not data:
+            raise HTTPException(404, "Crawl unavailable")
+        evidence = historical(json.loads(data))
+        if (meta.get("payload") or {}).get("audit"):
+            evidence.omissions.append("observations_unavailable")
+    return meta, evidence, not count
 
 
 def get_crawl_audit(
     request: Request, job_id: str, format: Literal["markdown", "json"] = "markdown"
 ) -> Response:
-    """Render retained evidence without running another crawl or extending its lifetime."""
+    """Refuse excess concurrent work before reading data. Never sample a crawl."""
     if not _SLOTS.acquire(blocking=False):
         raise HTTPException(503, "Audit capacity busy", headers={"Retry-After": "1"})
     try:
-        result = request.app.state.job_store.redis.eval(
-            _READ,
-            3,
-            f"job:{job_id}:meta",
-            f"job:{job_id}:audit",
-            f"job:{job_id}:data",
-            job_id,
-            _META_LIMIT,
-            MAX_PROJECTION,
-            _DATA_LIMIT,
-        )
-        if result[0] != 200:
-            raise HTTPException(
-                result[0],
-                {
-                    404: "Crawl unavailable",
-                    409: "Crawl must be completed",
-                    413: "Crawl exceeds audit read limits",
-                }[result[0]],
+        redis = request.app.state.job_store.redis
+        meta, evidence, legacy = _snapshot(redis, job_id)
+        report = analyze(meta, evidence, legacy=legacy)
+        del evidence
+        digest = hashlib.sha256()
+        file = tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b")  # noqa: SIM115 - response owns the file until disconnect
+        try:
+            for chunk in render_chunks(report, format):
+                file.write(chunk)
+                digest.update(chunk)
+            if not redis.exists(f"job:{job_id}:meta"):
+                raise HTTPException(404, "Crawl expired")
+            return _ReportStream(
+                file,
+                digest.hexdigest(),
+                "application/json" if format == "json" else "text/markdown",
             )
-        _, raw, body, source = result
-        meta = json.loads(raw)
-        legacy = source == 3
-        evidence = (
-            historical(json.loads(body))
-            if legacy
-            else Evidence.model_validate_json(body)
-        )
-        if legacy and (meta.get("payload") or {}).get("audit"):
-            evidence.omissions.append("observations_unavailable")
-        content = render(analyze(meta, evidence, legacy=legacy), format)
-        return Response(
-            content,
-            media_type="application/json" if format == "json" else "text/markdown",
-            headers={
-                "Cache-Control": "private, no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
-    except AuditLimitError as exc:
-        raise HTTPException(413, str(exc)) from exc
+        except BaseException:
+            file.close()
+            raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(409, "Unsupported or malformed crawl evidence") from exc
+    except OSError as exc:
+        raise HTTPException(507, "Report storage unavailable") from exc
     finally:
         _SLOTS.release()

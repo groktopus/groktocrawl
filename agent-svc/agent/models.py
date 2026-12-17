@@ -667,7 +667,7 @@ class CrawlRequest(BaseModel):
     audit: bool = Field(
         default=False,
         strict=True,
-        description="Capture bounded crawl observations for audit reports",
+        description="Capture crawl observations for audit reports",
     )
     verbose: bool = False
     webhook: dict[str, Any] | None = None

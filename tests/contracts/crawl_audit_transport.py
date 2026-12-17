@@ -137,5 +137,48 @@ async def test_all_interfaces(audit_app, monkeypatch, tmp_path):
                     print(
                         md.decode().split("## Findings")[1].split("## Pages")[0][:800]
                     )
+                await verify_large_report(state, session, api, url, token)
                 assert not await cli(url, "wrong", old, ok=False)
     await state.task_tracker.shutdown()
+
+
+async def verify_large_report(state, session, api, url, token):
+    from agent.crawl_observations import CrawlObservations
+    from agent.crawler import CrawlOptions
+    from agent.store import _EXECUTION_CONTEXT
+
+    seed = "https://migration.test/"
+    store = state.job_store
+    job = store.create_job("crawl", {"url": seed, "audit": True})
+    capture = CrawlObservations(seed, CrawlOptions(crawl_entire_domain=True))
+    for i in range(135):
+        location = seed + f"page{i:03}"
+        html = f"<title>Page {i}</title>"
+        if i == 134:
+            html += "".join(f'<a href="/page{j:03}">ok</a>' for j in range(64))
+            html += '<a href="/z-gone">Broken</a>'
+        await capture.response(
+            location,
+            httpx.Response(200, request=httpx.Request("GET", location), text=html),
+        )
+    capture.failure(seed + "z-gone", {"http_status": 410})
+    owner, fence = state.job_executor.claim(job)
+    context = _EXECUTION_CONTEXT.set((job, owner, fence))
+    try:
+        assert store.complete_job(
+            job, {"_crawl_observations": capture.finish([], [], [], {}, False)}
+        )
+    finally:
+        _EXECUTION_CONTEXT.reset(context)
+    for fmt in ("json", "markdown"):
+        raw = (await api.get(f"/v2/crawl/{job}/audit?format={fmt}")).content
+        assert len(raw) > 8192
+        if fmt == "json":
+            report = json.loads(raw)
+            assert len(report["pages"]) == 136
+            assert report["summary"]["broken_link"] == 1
+            assert report["findings"][0]["urls"] == [seed + "page134"]
+        else:
+            assert b"ERROR" in raw and b"broken link" in raw and b"page134" in raw
+        assert await cli(url, token, job, "--format", fmt) == raw
+        await collect(session, job, fmt, raw)
