@@ -216,6 +216,7 @@ class ScrapeRequest(BaseModel):
     robots_user_agent: str | None = None
     scrape_options: dict | None = None
     include_output_markdown: bool = False
+    preserve_html: bool = False
 
 
 class DownloadData(BaseModel):
@@ -374,6 +375,10 @@ async def scrape(request: ScrapeRequest):
         formats = scrape_opts.get("formats", [])
         needs_images = "images" in formats
 
+        from .fetch_tiers import preservation
+
+        captured: dict[str, str] = {}
+        token = preservation.set(captured if request.preserve_html else None)
         scrape_started = time.monotonic()
         try:
             result = await smart_scrape(
@@ -401,6 +406,8 @@ async def scrape(request: ScrapeRequest):
                 {"tier": "unknown", "outcome": "error"},
             )
             raise
+        finally:
+            preservation.reset(token)
         # Bounded tier/outcome telemetry (tier is an enum-like source string).
         tier = result.get("source", "unknown")
         if result.get("error"):
@@ -559,6 +566,13 @@ async def scrape(request: ScrapeRequest):
         }
         if extras_data:
             data["extras"] = extras_data
+        if (
+            captured
+            and outcome == "success"
+            and captured["markdown"] == output_markdown
+        ):
+            data["preserved_html"] = captured["html"]
+            data["preserved_url"] = captured["final_url"]
         if request.include_output_markdown:
             data["output_markdown"] = output_markdown
         if result.get("download"):

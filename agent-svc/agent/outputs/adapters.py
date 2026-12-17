@@ -37,6 +37,11 @@ class LightRAG:
         self.api_key_env = api_key_env
 
     async def submit(self, client: httpx.AsyncClient, document: Document) -> Outcome:
+        if not isinstance(document, Document) or document.kind not in {
+            "source",
+            "synthesis",
+        }:
+            return "failed"
         key = os.environ.get(self.api_key_env, "").strip()
         if not key:
             return "failed"

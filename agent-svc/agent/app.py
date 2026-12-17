@@ -204,7 +204,7 @@ def create_app() -> FastAPI:
         from .outputs.service import OutputRoutingMiddleware, OutputService
 
         output_service = OutputService(redis_url, output_config)
-        if output_service.destinations:
+        if output_service.destinations or output_service.artifact_destination:
             app.state.output_service = output_service
             app.add_middleware(OutputRoutingMiddleware, service=output_service)
     app.state.job_store = store
@@ -412,6 +412,15 @@ def create_app() -> FastAPI:
             app.state.task_tracker.create_background_task(
                 app.state.output_service.run(app.state.task_tracker.shutdown_event)
             )
+
+            target = app.state.output_service.artifact_destination
+            dsn = os.environ.get("DURABLE_RESEARCH_POSTGRES_DSN")
+            if target and dsn:
+                from .experimental.export_jobs import sweep_exports
+
+                app.state.task_tracker.create_background_task(
+                    sweep_exports(dsn, target, app.state.task_tracker.shutdown_event)
+                )
 
         if is_enabled("experimental_research_runs") and is_enabled(
             "experimental_research_durable"

@@ -362,6 +362,10 @@ class JobExecutionCoordinator:
         kind = record.get("kind")
         payload = record.get("payload") or {}
         webhook = payload.get("webhook")
+        if kind == "offline_export":
+            from .experimental.export_jobs import process_export
+
+            return process_export(self.app, job_id, payload)
         if kind == "crawl":
             return worker._process_crawl_async(
                 job_id=job_id,

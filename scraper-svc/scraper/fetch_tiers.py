@@ -251,6 +251,9 @@ async def _is_private_url(url: str) -> tuple[bool, str]:
 
 
 # asyncio inherits this request flag across proxy retries and lifecycle tasks.
+preservation: ContextVar[dict[str, str] | None] = ContextVar(
+    "preservation", default=None
+)
 capture_images = ContextVar("capture_images", default=False)
 
 # Capture the DOM and browser choices together. No DOM mutation, new context,
@@ -901,7 +904,13 @@ async def fetch_via_content_negotiation(
                         # Stored as a native int — consumers read it directly.
                         "source_html_size": len(resp.text),
                     }
-                    # Pass through ETag/Last-Modified for intelligent caching
+                    capture = preservation.get()
+                    if capture is not None and len(resp.text.encode()) <= 524288:
+                        capture.update(
+                            markdown=markdown,
+                            html=resp.text,
+                            final_url=str(getattr(resp, "url", None) or url),
+                        )
                     etag = resp.headers.get("etag")
                     lm = resp.headers.get("last-modified")
                     if etag:

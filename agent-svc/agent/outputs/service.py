@@ -69,6 +69,8 @@ def _count(name: str, state: str) -> None:
 class OutputService:
     def __init__(self, redis_url: str, raw_config: str) -> None:
         self.config, self.destinations = load_configuration(raw_config)
+        download = self.config.artifact_destination
+        self.artifact_destination = download.adapter() if download else None
         self.redis: Redis = Redis.from_url(
             redis_url, decode_responses=True, socket_timeout=2, socket_connect_timeout=2
         )
@@ -108,7 +110,9 @@ class OutputService:
         ]
         if kind == "source":
             return [item for item in selected if item.content.sources]
-        return [item for item in selected if item.content.synthesis]
+        if kind == "synthesis":
+            return [item for item in selected if item.content.synthesis]
+        raise ValueError("unsupported text output kind")
 
     async def enqueue(self, document: Document, targets: Sequence[Destination]) -> None:
         await asyncio.gather(*(self._admit(document, target) for target in targets))

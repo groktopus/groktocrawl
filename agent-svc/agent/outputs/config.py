@@ -6,10 +6,13 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .adapters import ADAPTERS, Adapter, normalize_url
+from .artifacts import PrivateDownload
 
 
 class ContentSelection(BaseModel):
@@ -27,8 +30,20 @@ class DestinationSettings(BaseModel):
     content: ContentSelection = Field(default_factory=ContentSelection)
 
 
+class DownloadSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+    type: Literal["private_download"]
+    directory: str = Field(min_length=1, max_length=1024)
+    quota_bytes: int = Field(default=536870912, ge=1, le=1099511627776)
+
+    def adapter(self) -> PrivateDownload:
+        return PrivateDownload(self.name, Path(self.directory), self.quota_bytes)
+
+
 class OutputSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    artifact_destination: DownloadSettings | None = None
     default_destinations: list[str] = Field(default_factory=list)
     destinations: list[DestinationSettings] = Field(default_factory=list, max_length=32)
     admission_timeout_seconds: float = Field(default=0.1, gt=0, le=1)
@@ -80,6 +95,10 @@ def load_configuration(raw: str) -> tuple[OutputSettings, dict[str, Destination]
             name, revision, settings.content, adapter_type(url, settings.api_key_env)
         )
 
+    if config.artifact_destination is not None:
+        if config.artifact_destination.name in destinations:
+            raise ValueError("duplicate artifact and text destination")
+        config.artifact_destination.adapter()
     defaults = config.default_destinations
     if len(set(defaults)) != len(defaults) or not set(defaults) <= destinations.keys():
         raise ValueError("default_destinations contains duplicate or unknown names")
