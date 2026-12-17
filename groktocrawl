@@ -2242,6 +2242,46 @@ def cmd_map(client: Client, args: argparse.Namespace) -> None:
     print()
 
 
+def cmd_audit(client: Client, args: argparse.Namespace) -> None:
+    """Print a complete server report or publish a new private file atomically."""
+    from uuid import UUID
+
+    import requests
+
+    if client.dry_run:
+        return
+    try:
+        path = f"/crawl/{UUID(args.job_id)}/audit"
+        key = os.getenv("GROKTOCRAWL_API_KEY") or os.getenv("API_KEY")
+        with requests.get(
+            client._url(path),
+            params={"format": args.format},
+            headers={"Authorization": f"Bearer {key}"} if key else {},
+            timeout=120,
+            stream=True,
+            allow_redirects=False,
+        ) as response:
+            if response.status_code != 200:
+                die(f"Audit unavailable (HTTP {response.status_code})")
+            content = bytearray()
+            for chunk in response.iter_content(65536):
+                content.extend(chunk)
+                if len(content) > 4194304:
+                    die("Audit exceeds 4 MiB")
+        if args.output:
+            with tempfile.NamedTemporaryFile(
+                dir=os.path.dirname(os.path.abspath(args.output))
+            ) as tmp:
+                tmp.write(content)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name, args.output)
+        else:
+            sys.stdout.buffer.write(content)
+    except (ValueError, OSError, requests.RequestException) as exc:
+        die(f"Cannot retrieve or save audit ({type(exc).__name__})")
+
+
 def cmd_crawl(client: Client, args: argparse.Namespace) -> None:
     if client.dry_run:
         emit(
@@ -2251,6 +2291,8 @@ def cmd_crawl(client: Client, args: argparse.Namespace) -> None:
 
     try:
         extra: dict[str, Any] = {}
+        if getattr(args, "audit", False):
+            extra["audit"] = True
         crawl_format = getattr(args, "format", None)
         if isinstance(crawl_format, list) and crawl_format:
             extra["scrape_options"] = {"formats": crawl_format}
@@ -4204,7 +4246,14 @@ def make_parser() -> argparse.ArgumentParser:
     )
     p_map.add_argument("--search", "-s", help="Filter mapped URLs by search term")
 
+    p_audit = subparsers.add_parser("audit", help="Read a completed crawl report")
+    p_audit.add_argument("job_id")
+    p_audit.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p_audit.add_argument("--output", help="Save to a new file without overwriting")
     p_crawl = subparsers.add_parser("crawl", help="Crawl a website")
+    p_crawl.add_argument(
+        "--audit", action="store_true", help="Capture observations for audit"
+    )
     p_crawl.add_argument("url", help="Site URL to crawl")
     p_crawl.add_argument(
         "--limit",
@@ -4772,6 +4821,7 @@ def main() -> None:
         "search": cmd_search,
         "map": cmd_map,
         "crawl": cmd_crawl,
+        "audit": cmd_audit,
         "agent": cmd_agent,
         "research": cmd_research,
         "document": cmd_document,

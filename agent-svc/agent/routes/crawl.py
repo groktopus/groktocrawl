@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import datetime as _dt
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
@@ -24,10 +24,23 @@ from ..models import (
 )
 from ..store import JobStore
 from ._helpers import _get_client_ip
+from .crawl_audit import get_crawl_audit as read_audit
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+
+@router.get(
+    "/v2/crawl/{job_id}/audit",
+    response_class=Response,
+    responses={200: {"content": {"text/markdown": {}, "application/json": {}}}},
+)
+def get_crawl_audit(
+    request: Request, job_id: str, format: Literal["markdown", "json"] = "markdown"
+) -> Response:
+    """Generate a bounded report from retained crawl evidence."""
+    return read_audit(request, job_id, format)
 
 
 def _resolve_effective_max_pages(max_pages: int, limit: int | None) -> int:
@@ -160,6 +173,8 @@ async def create_crawl(
     # Persist the normalized values so a queued-but-not-started crawl can be
     # reconstructed without another NL-to-params model call.
     job_payload = body.model_dump()
+    if not body.audit:
+        job_payload.pop("audit", None)
     job_payload.update(
         {
             "include_paths": include_paths,
@@ -192,6 +207,7 @@ async def create_crawl(
                 exclude_paths=exclude_paths,
                 regex_on_full_url=body.regex_on_full_url,
                 verbose=body.verbose,
+                audit=body.audit,
                 sitemap_mode=body.sitemap,
                 crawl_entire_domain=body.crawl_entire_domain,
                 allow_subdomains=body.allow_subdomains,
@@ -247,6 +263,7 @@ async def create_crawl(
             exclude_paths=exclude_paths,
             regex_on_full_url=body.regex_on_full_url,
             verbose=body.verbose,
+            audit=body.audit,
             sitemap_mode=body.sitemap,
             crawl_entire_domain=body.crawl_entire_domain,
             allow_subdomains=body.allow_subdomains,

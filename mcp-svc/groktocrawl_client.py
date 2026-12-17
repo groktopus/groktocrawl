@@ -784,6 +784,7 @@ class GroktocrawlClient:
         allow_subdomains: bool = False,
         allow_external_links: bool = False,
         prompt: str | None = None,
+        audit: bool = False,
     ) -> dict:
         """Create a crawl job without polling for completion.
 
@@ -791,6 +792,8 @@ class GroktocrawlClient:
         Use :meth:`get_crawl_status` to poll for results.
         """
         body: dict[str, Any] = {"url": url}
+        if audit:
+            body["audit"] = True
         if max_pages is not None:
             body["max_pages"] = max_pages
         if max_depth is not None:
@@ -1130,6 +1133,25 @@ class GroktocrawlClient:
         return self._error_result("Generate LLMs.txt timed out after 120s")
 
     # ── status / cancellation / activity tools ──────────────────
+
+    async def crawl_audit(self, job_id: str, format: str) -> str:
+        from uuid import UUID
+
+        client = await self._client_ctx()
+        async with client.stream(
+            "GET",
+            f"/v2/crawl/{UUID(job_id)}/audit",
+            params={"format": format},
+            follow_redirects=False,
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError(f"Audit unavailable (HTTP {response.status_code})")
+            body = bytearray()
+            async for chunk in response.aiter_bytes(65536):
+                body.extend(chunk)
+                if len(body) > 4194304:
+                    raise ValueError("Audit exceeds 4 MiB")
+            return body.decode("utf-8")
 
     async def get_crawl_status(self, job_id: str, offset: int = 0) -> dict:
         """Get the current status of a crawl job.

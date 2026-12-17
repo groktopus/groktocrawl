@@ -42,6 +42,10 @@ curl http://localhost:8080/health
 
 **Expected success output:** `curl http://localhost:8080/health` returns `{"status":"ok", "checks":{...}}`, and `./groktocrawl scrape https://example.com` prints example.com as markdown. Set `API_KEY` before exposing the API outside a trusted network.
 
+For a migration review, [request a crawl audit](docs/guides/crawl-audit.md).
+Use `crawl --audit` to capture additional evidence and `audit JOB_ID` to
+read a retained crawl as Markdown or JSON. HTTP and MCP support both formats.
+
 ### End-to-end example: an async crawl with a webhook and SSE
 
 This exercises the async job path end to end and shows why the durability boundary matters. The CLI `crawl` command is documented in the [CLI guide](docs/guides/cli.md); the `curl` forms below show the underlying API.
