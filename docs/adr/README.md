@@ -125,3 +125,5 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full ADR workflow: when to 
 | 0085 | [Add opt-in output destination adapters](0085-add-opt-in-output-destination-adapters.md) | proposed |
 | 0086 | [Package retained evidence for offline review](0086-package-retained-evidence-offline.md) | proposed |
 | 0087 | [Automate reviewed additive database migrations](0087-automatic-additive-migrations.md) | accepted |
+| 0088 | [Retain bounded audit observations with the crawl](0088-retain-crawl-observations.md) | proposed |
+| 0089 | [Render crawl audits from a single versioned model](0089-render-versioned-crawl-audits.md) | proposed |
