@@ -95,6 +95,14 @@ contract](specs/pagewise-pdf-extraction.md) and [rollout runbook](runbooks/pagew
 These are target contracts until the implementation and production verification
 are recorded; the current synchronous parse route alone is not resumable.
 
+## Database upgrades
+
+[ADR-0087](adr/0087-automatic-additive-migrations.md) requires every persistent
+schema change to include a versioned upgrade and read-only verification path.
+The agent uses `experimental/migration_runner.py` at startup for registered
+additions. Offline evidence v1 is the first step. See the
+[upgrade and rollback guide](guides/offline-evidence.md#upgrading-an-existing-installation).
+
 ## Output destinations
 
 [ADR-0085](adr/0085-add-opt-in-output-destination-adapters.md) proposes an opt-in

@@ -20,6 +20,7 @@ from common.url import (
 )
 
 from .. import auth
+from ..exceptions import OfflineSchemaUnavailableError
 from ..experimental.export_jobs import (
     ExportConflictError,
     Exports,
@@ -63,6 +64,8 @@ def context(request: Request) -> tuple[Exports, UUID, PrivateDownload]:
     dsn = getattr(request.app.state, "research_postgres_dsn", None) or os.environ.get(
         "DURABLE_RESEARCH_POSTGRES_DSN"
     )
+    if target and getattr(request.app.state, "offline_ready", None) is False:
+        raise OfflineSchemaUnavailableError()
     if not research._artifact_authority_enabled() or not target or not dsn:
         raise HTTPException(404, "Offline exports unavailable")
     return Exports(dsn), research._scope_uuid(research._scope_id(request)), target

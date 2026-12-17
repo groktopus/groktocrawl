@@ -321,6 +321,11 @@ class JobExecutionCoordinator:
                 )
                 continue
             if execution.get("state") == "queued":
+                if record.get("kind") == "offline_export" and not getattr(
+                    self.app.state, "offline_ready", False
+                ):
+                    # The ordinary recovery scan revisits this unclaimed job.
+                    continue
                 try:
                     coro = self._rebuild(record)
                 except (KeyError, TypeError, ValueError) as exc:

@@ -199,6 +199,7 @@ def create_app() -> FastAPI:
     # ── App state ───────────────────────────────────────────────
     app.state.redis = conn
     output_config = os.environ.get("GROKTOCRAWL_OUTPUTS_JSON", "")
+    app.state.offline_ready = False
     app.state.output_service = None
     if output_config:
         from .outputs.service import OutputRoutingMiddleware, OutputService
@@ -285,6 +286,14 @@ def create_app() -> FastAPI:
                 }
                 result["status"] = "degraded"
             result.setdefault("checks", {})["slopsearx_provenance"] = provenance_health
+        if hasattr(app.state, "offline_detail"):
+            ready = app.state.offline_ready
+            result.setdefault("checks", {})["offline_schema"] = {
+                "status": "ok" if ready else "degraded",
+                "detail": app.state.offline_detail,
+            }
+            if not ready and result["status"] == "ok":
+                result["status"] = "degraded"
         # Record health check outcomes as metrics
         dh_gauge = METRICS.gauge(
             "dependency_health",
@@ -414,13 +423,10 @@ def create_app() -> FastAPI:
             )
 
             target = app.state.output_service.artifact_destination
-            dsn = os.environ.get("DURABLE_RESEARCH_POSTGRES_DSN")
-            if target and dsn:
-                from .experimental.export_jobs import sweep_exports
+            if target:
+                from .experimental.offline_startup import start_offline
 
-                app.state.task_tracker.create_background_task(
-                    sweep_exports(dsn, target, app.state.task_tracker.shutdown_event)
-                )
+                await start_offline(app, target)
 
         if is_enabled("experimental_research_runs") and is_enabled(
             "experimental_research_durable"

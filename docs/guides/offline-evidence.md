@@ -15,13 +15,51 @@ volume together. Configure a strong API_KEY for agent-svc and use the same key
 as GROKTOCRAWL_API_KEY for clients over a private, encrypted connection. Every
 holder of that key represents the same principal. Anonymous exports are disabled.
 
-Install the additive offline extension explicitly. The command requires schema
-16, can be repeated and does not advance the core version. Run it in an agent
-container built from this revision with the database credentials configured.
+## Upgrading an existing installation
+
+With the updated Compose file and agent image, enabling private downloads on
+the bundled database installs offline v1 at agent startup. Existing manual
+installations are verified in place. Core schema 16 stays unchanged. A fresh
+bundled database first runs the normal initialization scripts. Keep your
+durable-research profile and credentials enabled during upgrades.
+
+| GROKTOCRAWL_MIGRATIONS | Behavior |
+|---|---|
+| unset | Automatic for the bundled Compose default. Verification for an explicit DURABLE_RESEARCH_POSTGRES_DSN or standalone agent. |
+| auto | Allow the agent to install the reviewed offline v1 addition. Requires DDL privileges for initial setup. |
+| verify | Read-only schema checks. Use this before upgrading if a DBA manages changes. |
+
+An explicit DSN in .env selects verification even if it matches the bundled
+default. Use an explicit mode in custom Compose overrides. A deployment
+without an artifact destination skips this check. Migration never enables a
+destination, acquisition, or MCP access.
+
+For a DBA-managed installation, run the first command with authorized
+credentials once. The second command checks the schema without writes.
+These explicit commands are independent of startup mode.
 
 ```sh
 docker compose exec -T agent-svc python -m agent.experimental.offline_storage
+docker compose exec -T agent-svc python -m agent.experimental.offline_storage --verify
+docker compose restart agent-svc
 ```
+
+After startup check `checks.offline_schema` on `/health` and run
+`groktocrawl research capabilities` with authentication. A degraded component
+pauses cleanup, preservation and queued exports. Authorized offline requests
+return HTTP 503 with `OFFLINE_SCHEMA_UNAVAILABLE`. Text delivery and unrelated
+work continue. Job expiry and research deadlines still apply while waiting.
+
+Each preflight has a 30-second budget. Transient failures retry with backoff
+up to five minutes. For permanent errors inspect the runtime grants and
+verify core 16 and the v1 tables before restarting. Never repair partial
+schemas by changing the version row. Recover a consistent backup or have
+the DBA reconcile the schema. During a mixed rollout route export work only
+to compatible agents, and drain older workers before sharing the job queue.
+For application rollback set verify, drain work and retain the additive
+tables. See [ADR-0087](../adr/0087-automatic-additive-migrations.md).
+
+## Configure a private destination
 
 In .env set the following, or add the artifact_destination member to the
 existing GROKTOCRAWL_OUTPUTS_JSON object to keep text delivery intact.

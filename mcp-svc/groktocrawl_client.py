@@ -1383,6 +1383,10 @@ class GroktocrawlClient:
         from uuid import UUID
 
         status = await self.offline_status(export_id)
+        if status.get("status_code") == 503:
+            raise ValueError(
+                "Offline storage unavailable. Check offline_schema in /health."
+            )
         if status.get("delivery") != "available" or not 0 < status["size"] <= limit:
             raise ValueError(
                 "Resource unavailable or too large. Use authenticated CLI download."

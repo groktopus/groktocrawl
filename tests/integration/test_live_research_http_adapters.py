@@ -1335,6 +1335,64 @@ async def test_output_limit_is_retained_through_http_status_and_restart(
         )
 
 
+async def _verify_offline_upgrade(db):
+    """Exercise the actual component on the isolated schema-16 acceptance database."""
+    from dataclasses import replace
+
+    from agent.experimental.migration_runner import migrate
+    from agent.experimental.offline_schema import OFFLINE_V1
+    from agent.experimental.source_store import StorageConflictError
+
+    async with db._transaction(read=True) as conn:
+        initial = await OFFLINE_V1.inspect(conn)
+        roots = await (
+            await conn.execute(
+                "SELECT research_id, scope_id FROM research_staging.research_artifact_sets"
+            )
+        ).fetchall()
+    if initial == 0:
+        with pytest.raises(StorageConflictError):
+            await migrate(db, OFFLINE_V1, auto=False)
+
+        async def interrupted(conn):
+            await OFFLINE_V1.apply(conn)
+            raise TimeoutError("lost before commit")
+
+        with pytest.raises(TimeoutError):
+            await migrate(db, replace(OFFLINE_V1, apply=interrupted), auto=True)
+        async with db._transaction(read=True) as conn:
+            assert await OFFLINE_V1.inspect(conn) == 0
+
+    results = await asyncio.gather(
+        migrate(db, OFFLINE_V1, auto=True),
+        migrate(db, OFFLINE_V1, auto=True),
+    )
+    assert sum(results) == 1 - initial
+    await db.install_offline()
+    assert not await migrate(db, OFFLINE_V1, auto=False)
+    async with db._transaction(read=True) as conn:
+        retained = await (
+            await conn.execute(
+                "SELECT research_id, scope_id FROM research_staging.research_artifact_sets"
+            )
+        ).fetchall()
+        assert {(r["scope_id"], r["research_id"]) for r in roots} <= {
+            (r["scope_id"], r["research_id"]) for r in retained
+        }
+    # Inject drift inside rollback-only transactions. No fixture data is removed.
+    for statement in (
+        "ALTER TABLE research_staging.offline_requests RENAME TO offline_incomplete",
+        "ALTER TABLE research_staging.offline_exports ALTER COLUMN generation DROP NOT NULL",
+        "ALTER TABLE research_staging.offline_version RENAME COLUMN version TO wrong_version",
+        "ALTER TABLE research_staging.offline_exports ALTER COLUMN omissions DROP DEFAULT",
+    ):
+        with pytest.raises(StorageConflictError):
+            async with db._transaction() as conn, conn.transaction(force_rollback=True):
+                await conn.execute(statement)
+                await OFFLINE_V1.inspect(conn)
+    assert not await migrate(db, OFFLINE_V1, auto=True)
+
+
 @pytest.mark.asyncio
 async def test_offline_export_uses_retained_capture_and_retries_only_publication(
     durable_apps, provider_twin, monkeypatch, tmp_path
@@ -1357,8 +1415,7 @@ async def test_offline_export_uses_retained_capture_and_retries_only_publication
     monkeypatch.setattr(auth, "API_KEY", key)
     headers = {"Authorization": f"Bearer {key}"}
     db = Exports(app.state.research_postgres_dsn)
-    await db.install_offline()
-    await db.install_offline()
+    await _verify_offline_upgrade(db)
     app.include_router(offline_exports.router)
     app.state.output_service = OutputService(
         app.state.valkey_url,
@@ -1410,6 +1467,11 @@ async def test_offline_export_uses_retained_capture_and_retries_only_publication
         raise AssertionError("export worker did not terminate")
 
     try:
+        from agent.experimental.offline_startup import start_offline
+
+        monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "verify")
+        await start_offline(app, target)
+        assert app.state.offline_ready
         await check_sweep()
         async with (
             local_http_api(app) as url,

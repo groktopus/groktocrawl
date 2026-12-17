@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import hashlib
-from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from .migration_runner import migrate
+from .offline_schema import OFFLINE_V1
 from .source_store import SourceStore, StorageConflictError
 
 
@@ -26,30 +27,7 @@ class OfflineStorage(SourceStore):
         )
 
     async def install_offline(self) -> None:
-        async with self._transaction() as conn:
-            await conn.execute(
-                "LOCK TABLE research_staging.schema_version IN SHARE ROW EXCLUSIVE MODE"
-            )
-            versions = await (
-                await conn.execute(
-                    "SELECT version FROM research_staging.schema_version"
-                )
-            ).fetchall()
-            if versions != [{"version": 16}]:
-                raise StorageConflictError("schema 16 required")
-            row = await (
-                await conn.execute(
-                    "SELECT to_regclass('research_staging.offline_version') AS installed"
-                )
-            ).fetchone()
-            if not row or not row["installed"]:
-                sql = (
-                    Path(__file__)
-                    .with_name("migrations")
-                    .joinpath("optional", "offline_v1.sql")
-                )
-                await conn.execute(sql.read_text(), prepare=False)
-            await self._check_extension(conn)
+        await migrate(self, OFFLINE_V1, auto=True)
 
     @staticmethod
     async def _check_extension(conn: Any) -> None:
@@ -135,9 +113,17 @@ class OfflineStorage(SourceStore):
 
 
 if __name__ == "__main__":
+    import argparse
     import asyncio
     import os
 
-    asyncio.run(
-        OfflineStorage(os.environ["DURABLE_RESEARCH_POSTGRES_DSN"]).install_offline()
+    parser = argparse.ArgumentParser(
+        description="Install or verify offline evidence v1"
     )
+    parser.add_argument(
+        "--verify", action="store_true", help="Perform read-only checks"
+    )
+    args = parser.parse_args()
+    db = OfflineStorage(os.environ["DURABLE_RESEARCH_POSTGRES_DSN"])
+    installed = asyncio.run(migrate(db, OFFLINE_V1, auto=not args.verify))
+    print("Offline v1 installed" if installed else "Offline v1 verified")  # noqa: T201
