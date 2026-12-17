@@ -46,3 +46,10 @@ target under five seconds per read, under 250 ms event-loop delay and under
 256 MiB incremental peak memory for the bounded fixture. These are fixture
 acceptance thresholds, not production guarantees. Revisit before exposure
 if measurement fails. No incremental network requests are permitted.
+
+## Versioned artifacts
+
+- [JSON Schema](crawl-audit/v1.schema.json)
+- Historical job examples in [Markdown](crawl-audit/legacy.md) and
+  [JSON](crawl-audit/legacy.json). A zero count over zero measured pages
+  means there is no supporting evidence. Consult coverage and per-page nulls.

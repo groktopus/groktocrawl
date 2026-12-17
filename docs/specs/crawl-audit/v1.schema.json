@@ -1,0 +1,646 @@
+{
+  "$defs": {
+    "Coverage": {
+      "additionalProperties": false,
+      "properties": {
+        "counts": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Counts",
+          "type": "object"
+        },
+        "limits": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Limits",
+          "type": "object"
+        },
+        "omissions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "partial": {
+          "title": "Partial",
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Reason"
+        },
+        "source": {
+          "enum": [
+            "legacy",
+            "observed"
+          ],
+          "title": "Source",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "partial",
+        "reason",
+        "counts",
+        "omissions",
+        "limits"
+      ],
+      "title": "Coverage",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "title": "Count",
+          "type": "integer"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "rule": {
+          "enum": [
+            "duplicate_title",
+            "broken_link",
+            "broken_canonical",
+            "missing_alt"
+          ],
+          "title": "Rule",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "error",
+            "warning"
+          ],
+          "title": "Severity",
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target"
+        },
+        "urls": {
+          "items": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "title": "Urls",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "rule",
+        "severity",
+        "urls",
+        "target",
+        "count"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "Heading": {
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "maximum": 6,
+          "minimum": 1,
+          "title": "Level",
+          "type": "integer"
+        },
+        "text": {
+          "maxLength": 256,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "text"
+      ],
+      "title": "Heading",
+      "type": "object"
+    },
+    "ImageCounts": {
+      "additionalProperties": false,
+      "properties": {
+        "empty": {
+          "title": "Empty",
+          "type": "integer"
+        },
+        "missing": {
+          "title": "Missing",
+          "type": "integer"
+        },
+        "present": {
+          "title": "Present",
+          "type": "integer"
+        },
+        "whitespace": {
+          "title": "Whitespace",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "missing",
+        "empty",
+        "whitespace",
+        "present"
+      ],
+      "title": "ImageCounts",
+      "type": "object"
+    },
+    "Link": {
+      "additionalProperties": false,
+      "properties": {
+        "outcome": {
+          "enum": [
+            "visited",
+            "broken",
+            "unvisited",
+            "excluded",
+            "unknown",
+            "failed",
+            "robots_blocked",
+            "timeout",
+            "ambiguous"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "relation": {
+          "enum": [
+            "internal",
+            "subdomain",
+            "external"
+          ],
+          "title": "Relation",
+          "type": "string"
+        },
+        "url": {
+          "maxLength": 1024,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "relation",
+        "outcome"
+      ],
+      "title": "Link",
+      "type": "object"
+    },
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Canonical"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Description"
+        },
+        "final_url": {
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Final Url"
+        },
+        "headings": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Heading"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Headings"
+        },
+        "images": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImageCounts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "links": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Link"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Links"
+        },
+        "metadata_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "discovery",
+                "legacy"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Metadata Source"
+        },
+        "omissions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Omissions",
+          "type": "array"
+        },
+        "outcome": {
+          "enum": [
+            "retained",
+            "duplicate_content",
+            "duplicate_canonical",
+            "robots_blocked",
+            "timeout",
+            "dns_error",
+            "connection_error",
+            "http_error",
+            "cache_miss",
+            "barrier_detected",
+            "captcha_unresolved",
+            "scrape_error",
+            "filtered",
+            "unknown"
+          ],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "redirects": {
+          "anyOf": [
+            {
+              "items": {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Redirects"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Status"
+        },
+        "status_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "discovery",
+                "origin_error"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Status Source"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Title"
+        },
+        "url": {
+          "maxLength": 1024,
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "outcome",
+        "status",
+        "status_source",
+        "final_url",
+        "redirects",
+        "canonical",
+        "title",
+        "description",
+        "metadata_source",
+        "headings",
+        "images",
+        "links",
+        "omissions"
+      ],
+      "title": "Observation",
+      "type": "object"
+    },
+    "Scope": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_external_links": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Allow External Links"
+        },
+        "allow_subdomains": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Allow Subdomains"
+        },
+        "crawl_entire_domain": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Crawl Entire Domain"
+        },
+        "exclude_paths": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Exclude Paths"
+        },
+        "filter_digest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Filter Digest"
+        },
+        "ignore_query_parameters": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ignore Query Parameters"
+        },
+        "ignore_robots_txt": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ignore Robots Txt"
+        },
+        "include_paths": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Include Paths"
+        },
+        "max_depth": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Depth"
+        },
+        "max_pages": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Max Pages"
+        },
+        "regex_on_full_url": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Regex On Full Url"
+        },
+        "seed": {
+          "maxLength": 1024,
+          "title": "Seed",
+          "type": "string"
+        },
+        "sitemap": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Sitemap"
+        }
+      },
+      "required": [
+        "seed",
+        "max_depth",
+        "max_pages",
+        "sitemap",
+        "ignore_query_parameters",
+        "allow_subdomains",
+        "allow_external_links",
+        "crawl_entire_domain",
+        "ignore_robots_txt",
+        "regex_on_full_url",
+        "include_paths",
+        "exclude_paths",
+        "filter_digest"
+      ],
+      "title": "Scope",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "completed_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Completed At"
+    },
+    "coverage": {
+      "$ref": "#/$defs/Coverage"
+    },
+    "created_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Created At"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "job_id": {
+      "title": "Job Id",
+      "type": "string"
+    },
+    "pages": {
+      "items": {
+        "$ref": "#/$defs/Observation"
+      },
+      "title": "Pages",
+      "type": "array"
+    },
+    "scope": {
+      "$ref": "#/$defs/Scope"
+    },
+    "summary": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Summary",
+      "type": "object"
+    },
+    "version": {
+      "const": "crawl-audit/1",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "job_id",
+    "created_at",
+    "completed_at",
+    "scope",
+    "coverage",
+    "summary",
+    "findings",
+    "pages"
+  ],
+  "title": "CrawlAuditV1",
+  "type": "object"
+}
