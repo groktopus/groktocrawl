@@ -32,6 +32,7 @@ from .cancel import raise_if_cancelled
 from .crawl_cache import CrawlCache
 from .dedup import DedupManager
 from .link_extractor import classify_links, extract_links, filter_links
+from .models import ScrapeOptions
 from .scraper_client import ScraperClient
 from .sitemap_parser import SitemapParser
 from .store import JobStore
@@ -493,6 +494,20 @@ class CrawlEngine:
         self.store = store
         self.options = options or CrawlOptions()
         self.crawl_cache = crawl_cache
+        self._image_cache_prefix = ""
+        opts = self.options.scrape_options or {}
+        if "images" in opts.get("formats", []) and any(
+            opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
+        ):
+            # Queued recovery stores snake_case and live requests use camelCase.
+            # Hash the same projection for both, independently of the age policy.
+            projection = ScrapeOptions.model_validate(opts).model_dump(
+                mode="json", exclude={"max_age", "min_age"}
+            )
+            digest = hashlib.sha256(
+                json.dumps(projection, sort_keys=True).encode()
+            ).hexdigest()
+            self._image_cache_prefix = f"images-v1:{digest}:"
 
         # Resolve effective concurrency: delay forces sequential
         self._effective_concurrency = self._resolve_concurrency()
@@ -930,18 +945,8 @@ class CrawlEngine:
             cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
             wants_images = "images" in opts.get("formats", [])
             cache_url = url
-            if wants_images and (cache_max_age_ms or cache_min_age_ms):
-                # Legacy URL-only entries cannot establish image coverage. Keep
-                # age policy out of the identity so minAge can read maxAge writes.
-                projection = {
-                    k: v
-                    for k, v in opts.items()
-                    if k not in ("maxAge", "minAge", "max_age", "min_age")
-                }
-                digest = hashlib.sha256(
-                    json.dumps(projection, sort_keys=True).encode()
-                ).hexdigest()
-                cache_url = f"images-v1:{digest}:{url}"
+            if self._image_cache_prefix:
+                cache_url = self._image_cache_prefix + url
 
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (
@@ -953,6 +958,8 @@ class CrawlEngine:
                     min_age_ms=cache_min_age_ms,
                 )
                 if cache_err:
+                    # Keep internal cache namespaces out of public error messages.
+                    cache_err = cache_err.replace(cache_url, url)
                     # minAge cache miss → record error, skip scrape
                     self._errors.append(
                         {

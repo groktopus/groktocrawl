@@ -57,3 +57,13 @@ def test_fallback_and_art_direction():
     assert first["url"] == "hero.png"
     assert [v["media"] for v in first["variants"]] == ["print", "screen"]
     assert second["url"] == "small.jpg"
+
+
+def test_transparent_spacer_and_oversized_set():
+    spacer = (
+        "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    )
+    html = f'<img src="{spacer}" srcset="garden 1x"><img src="ordinary" srcset="{"a" * 65537}">'
+    first, second = extract_images(html)
+    assert first["url"] == "garden"
+    assert second["url"] == "ordinary" and "variants" not in second

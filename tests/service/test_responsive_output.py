@@ -144,8 +144,8 @@ async def test_cache_isolation_and_replay():
         return_value={"success": True, "data": {"markdown": "hello", "images": images}}
     )
 
-    async def run(formats, **kwargs):
-        opts = ScrapeOptions(formats=formats, **kwargs).model_dump(by_alias=True)
+    async def run(formats, *, by_alias=True, **kwargs):
+        opts = ScrapeOptions(formats=formats, **kwargs).model_dump(by_alias=by_alias)
         engine = CrawlEngine(
             scraper,
             options=CrawlOptions(max_depth=0, scrape_options=opts),
@@ -157,7 +157,7 @@ async def test_cache_isolation_and_replay():
 
     assert "images" not in (await run(["markdown"], maxAge=60000))._pages[0]
     assert (await run(["images"], minAge=1))._errors[0]["error_code"] == "CACHE_MISS"
-    await run(["images"], maxAge=60000)
+    await run(["images"], maxAge=60000, by_alias=False)
     assert (await run(["images"], minAge=1, removeBase64Images=True))._errors
     assert (await run(["markdown", "images"], minAge=1))._errors
     pages = (await run(["images"], minAge=1))._pages

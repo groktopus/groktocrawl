@@ -136,7 +136,7 @@ class ScrapeOptions(BaseModel):
     Attributes:
         formats: List of output formats to return. Allowed values:
             ``markdown`` (default), ``html``, ``links``, ``screenshot``,
-            ``rawHtml``, ``screenshot@fullPage``.
+            ``rawHtml``, ``screenshot@fullPage``, ``images``.
         only_main_content: When True, strip navigation, header, footer and
             other boilerplate from the extracted content (default: True).
         include_tags: If set, only content from these CSS/tag selectors is

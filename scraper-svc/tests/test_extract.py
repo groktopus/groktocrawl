@@ -223,7 +223,7 @@ class TestExtractExtras:
 
     def test_extract_images(self):
         """Should extract image URLs, excluding data URIs."""
-        opts = FakeExtrasOptions(imageLinks=10)
+        opts = FakeExtrasOptions(image_links=10)
         result = extract_extras(IMG_TEST_HTML, opts)
         assert "imageLinks" in result
         images = result["imageLinks"]
@@ -235,13 +235,13 @@ class TestExtractExtras:
 
     def test_extract_images_limit(self):
         """Should respect the imageLinks limit."""
-        opts = FakeExtrasOptions(imageLinks=2)
+        opts = FakeExtrasOptions(image_links=2)
         result = extract_extras(IMG_TEST_HTML, opts)
         assert len(result.get("imageLinks", [])) <= 2, "Should respect imageLinks limit"
 
     def test_extract_code_blocks(self):
         """Should extract code blocks from pre>code and standalone code."""
-        opts = FakeExtrasOptions(codeBlocks=10)
+        opts = FakeExtrasOptions(code_blocks=10)
         result = extract_extras(CODE_BLOCK_HTML, opts)
         assert "codeBlocks" in result
         blocks = result["codeBlocks"]
@@ -252,13 +252,13 @@ class TestExtractExtras:
 
     def test_extract_code_blocks_limit(self):
         """Should respect the codeBlocks limit."""
-        opts = FakeExtrasOptions(codeBlocks=1)
+        opts = FakeExtrasOptions(code_blocks=1)
         result = extract_extras(CODE_BLOCK_HTML, opts)
         assert len(result.get("codeBlocks", [])) <= 1, "Should respect codeBlocks limit"
 
     def test_extract_empty_html(self):
         """Empty HTML should return empty dict."""
-        opts = FakeExtrasOptions(links=5, imageLinks=5, codeBlocks=5)
+        opts = FakeExtrasOptions(links=5, image_links=5, code_blocks=5)
         result = extract_extras(EMPTY_HTML, opts)
         assert result == {}, "Empty HTML should return empty dict"
 
@@ -278,7 +278,7 @@ class TestExtractExtras:
 
     def test_extract_code_blocks_standalone_code(self):
         """Standalone <code> elements (not in <pre>) should be captured."""
-        opts = FakeExtrasOptions(codeBlocks=10)
+        opts = FakeExtrasOptions(code_blocks=10)
         result = extract_extras(CODE_BLOCK_HTML, opts)
         blocks = result.get("codeBlocks", [])
         # Should include inline code too
@@ -288,7 +288,7 @@ class TestExtractExtras:
 
     def test_extract_combined(self):
         """All three extras should be extractable simultaneously."""
-        opts = FakeExtrasOptions(links=5, imageLinks=5, codeBlocks=5)
+        opts = FakeExtrasOptions(links=5, image_links=5, code_blocks=5)
         result = extract_extras(FULL_PAGE_HTML, opts)
         assert "links" in result
         assert "imageLinks" in result
