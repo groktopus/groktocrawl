@@ -314,7 +314,10 @@ async def crawl_event_stream(
                     data=[],
                 )
         else:
-            store.complete_job(job_id, payload)
+            if audit:
+                await asyncio.to_thread(store.complete_job, job_id, payload)
+            else:
+                store.complete_job(job_id, payload)
             if task_tracker is not None:
                 task_tracker.create_background_task(
                     deliver_webhook(

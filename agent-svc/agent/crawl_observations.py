@@ -1,4 +1,4 @@
-"""Bounded facts from the crawler's existing discovery and scrape responses."""
+"""Observed facts from the crawler's existing discovery and scrape responses."""
 
 from __future__ import annotations
 
@@ -10,9 +10,6 @@ import httpx
 from bs4 import BeautifulSoup
 
 from .crawl_audit import (
-    MAX_EDGES,
-    MAX_PROJECTION,
-    MAX_URLS,
     Evidence,
     Heading,
     ImageCounts,
@@ -40,13 +37,10 @@ def _links(
     for raw in links_from_soup(soup, base):
         url = public_url(raw)
         if not url:
-            row.omissions.append("invalid_or_long_link")
+            row.omissions.append("invalid_link")
             continue
         if url in found:
             continue
-        if len(found) == MAX_EDGES:
-            row.omissions.append("link_limit")
-            break
         groups = classify_links([raw], seed)
         relation: Literal["internal", "subdomain", "external"] = (
             "internal"
@@ -95,11 +89,7 @@ def _markup(
     base = urljoin(raw_url, str(base_tag.get("href"))) if base_tag else raw_url
     title = soup.find("title")
     if title:
-        text = title.get_text(strip=True)
-        if len(text) > 512:
-            row.omissions.append("title_limit")
-        else:
-            row.title = text
+        row.title = title.get_text(strip=True)
     description = soup.find(
         "meta",
         attrs={
@@ -107,26 +97,19 @@ def _markup(
         },
     )
     if description:
-        value = str(description.get("content", ""))
-        row.description = value[:1024]
-        if len(value) > 1024:
-            row.omissions.append("description_limit")
+        row.description = str(description.get("content", ""))
     canonical = soup.find("link", rel="canonical", href=True)
     if canonical:
         row.canonical = public_url(
             DedupManager._resolve_url(base, str(canonical.get("href")))
         )
         if not row.canonical:
-            row.omissions.append("invalid_or_long_canonical")
+            row.omissions.append("invalid_canonical")
     row.headings = []
-    for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"], limit=MAX_EDGES + 1):
-        if len(row.headings) == MAX_EDGES:
-            row.omissions.append("heading_limit")
-            break
-        text = tag.get_text(" ", strip=True)
-        if len(text) > 256:
-            row.omissions.append("heading_text_limit")
-        row.headings.append(Heading(level=int(tag.name[1]), text=text[:256]))
+    for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+        row.headings.append(
+            Heading(level=int(tag.name[1]), text=tag.get_text(" ", strip=True))
+        )
     images = ImageCounts(missing=0, empty=0, whitespace=0, present=0)
     for image in soup.find_all("img"):
         alt = image.get("alt")
@@ -144,7 +127,7 @@ def _markup(
 
 
 class CrawlObservations:
-    """Keep the first 128 URL identities in lexical order across concurrent responses."""
+    """Collect all observed URLs while bounding concurrent DOM parsing."""
 
     def __init__(self, seed: str, options: CrawlOptions):
         self.seed = seed
@@ -156,15 +139,9 @@ class CrawlObservations:
     def _row(self, raw: str, outcome: Outcome) -> Observation | None:
         url = public_url(raw)
         if not url:
-            self.omissions.add("invalid_or_long_url")
+            self.omissions.add("invalid_url")
             return None
         if url not in self.rows:
-            if len(self.rows) == MAX_URLS:
-                self.omissions.add("url_limit")
-                last = max(self.rows)
-                if url >= last:
-                    return None
-                del self.rows[last]
             self.rows[url] = unknown(url, outcome)
         return self.rows[url]
 
@@ -178,11 +155,9 @@ class CrawlObservations:
         chain = [public_url(str(r.url)) for r in [*resp.history, resp][1:]]
         row.redirects = [target for target in chain if target]
         if not row.final_url or len(chain) != len(row.redirects):
-            row.omissions.append("invalid_or_long_redirect")
+            row.omissions.append("invalid_redirect")
         if resp.status_code != 200:
             row.omissions.append("discovery_failed")
-        elif len(resp.content) > 256 * 1024:
-            row.omissions.append("html_limit")
         elif resp.content and row.final_url:
             async with self.slots:
                 await asyncio.to_thread(
@@ -246,14 +221,8 @@ class CrawlObservations:
             reason=reason,
             omissions=sorted(self.omissions),
         )
-        remaining = MAX_PROJECTION - 4096
         for url in sorted(self.rows):
             row = self.rows[url]
             row.omissions = sorted(set(row.omissions))
-            size = len(row.model_dump_json().encode()) + 1
-            if size > remaining:
-                evidence.omissions.append("projection_limit")
-                break
-            remaining -= size
             evidence.pages.append(row)
         return evidence.model_dump_json()

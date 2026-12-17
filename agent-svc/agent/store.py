@@ -59,6 +59,24 @@ redis.call('HSET', KEYS[1], ARGV[1], cjson.encode(event))
 return 1
 """
 
+# Bound each Valkey write without limiting the number of chunks. Only terminal
+# publication can rename a private staging key into the readable namespace.
+_AUDIT_CHARS = 256 * 1024
+_STAGE_AUDIT = """
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local meta = cjson.decode(raw)
+local e = meta.execution
+if meta.kind ~= 'crawl' or meta.status ~= 'processing' or type(e) ~= 'table' then return 0 end
+if e.lease_owner ~= ARGV[1] or tonumber(e.fence) ~= tonumber(ARGV[2]) then return 0 end
+if tonumber(e.lease_expires_at or 0) <= tonumber(ARGV[3]) then return 0 end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl <= 0 or redis.call('LLEN',KEYS[2]) ~= tonumber(ARGV[4]) then return 0 end
+redis.call('RPUSH', KEYS[2], ARGV[5])
+redis.call('PEXPIRE', KEYS[2], ttl)
+return 1
+"""
+
 _COMPLETE_FENCED_SCRIPT = """
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
@@ -76,9 +94,9 @@ e.lease_expires_at = 0
 e.checkpoint = {kind='terminal', status='completed', at=ARGV[4]}
 local data = cjson.decode(ARGV[5])
 data.completed = tonumber(redis.call('GET', KEYS[3]) or data.completed or 0)
-if ARGV[10] ~= '' and meta.kind == 'crawl' then
- local ttl = redis.call('PTTL', KEYS[1])
- if ttl > 0 then redis.call('SET', KEYS[6], ARGV[10], 'PX', ttl) end
+if tonumber(ARGV[10]) > 0 and meta.kind == 'crawl' then
+ if redis.call('LLEN',KEYS[7]) ~= tonumber(ARGV[10]) then return 0 end
+ redis.call('RENAME',KEYS[7],KEYS[6])
 end
 redis.call('SET', KEYS[1], cjson.encode(meta), 'KEEPTTL')
 redis.call('SET', KEYS[2], cjson.encode(data), 'EX', ARGV[6])
@@ -351,9 +369,32 @@ class JobStore:
             audit = data.pop("_crawl_observations")
         context = _EXECUTION_CONTEXT.get()
         if context is not None and context[0] == job_id:
+            staging = (
+                f"job:{job_id}:audit-stage:{uuid.uuid4()}"
+                if audit
+                else f"job:{job_id}:audit"
+            )
+            chunks = 0
+            for pos in range(0, len(audit), _AUDIT_CHARS):
+                if (
+                    self.redis.eval(
+                        _STAGE_AUDIT,
+                        2,
+                        f"job:{job_id}:meta",
+                        staging,
+                        context[1],
+                        context[2],
+                        __import__("time").time(),
+                        chunks,
+                        audit[pos : pos + _AUDIT_CHARS],
+                    )
+                    != 1
+                ):
+                    return False
+                chunks += 1
             result = self.redis.eval(
                 _COMPLETE_FENCED_SCRIPT,
-                6,
+                7,
                 f"job:{job_id}:meta",
                 f"job:{job_id}:data",
                 _COMPLETED_KEY.format(id=job_id),
@@ -362,6 +403,7 @@ class JobStore:
                 if webhook_event
                 else f"job:{job_id}:webhook-fingerprint:none",
                 f"job:{job_id}:audit",
+                staging,
                 context[1],
                 context[2],
                 __import__("time").time(),
@@ -371,7 +413,7 @@ class JobStore:
                 webhook_event["fingerprint"] if webhook_event else "",
                 webhook_event["event"]["webhookId"] if webhook_event else "",
                 json.dumps(webhook_event["event"]) if webhook_event else "",
-                audit,
+                chunks,
             )
             if isinstance(result, int):
                 return result == 1

@@ -966,12 +966,13 @@ async def _process_crawl_async(
             await _deliver_crawl_completed_webhook(job_id, webhook_config, task_tracker)
             _record_crawl_cancelled_metrics(start)
         else:
-            _complete_with_webhook_intent(
-                store,
-                job_id,
-                payload,
-                build_webhook_intent(webhook_config, "crawl.completed", job_id, []),
-            )
+            intent = build_webhook_intent(webhook_config, "crawl.completed", job_id, [])
+            if audit:
+                await asyncio.to_thread(
+                    _complete_with_webhook_intent, store, job_id, payload, intent
+                )
+            else:
+                _complete_with_webhook_intent(store, job_id, payload, intent)
             await _deliver_crawl_completed_webhook(job_id, webhook_config, task_tracker)
 
             elapsed = time.monotonic() - start
