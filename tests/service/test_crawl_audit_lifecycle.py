@@ -76,38 +76,68 @@ async def test_restart_preserves_opt_in_without_replaying_claimed_work(audit_app
 
 
 @pytest.mark.asyncio
-async def test_limits_surface_omissions_and_refuse_report_fragments():
-    from agent.crawl_audit import (
-        MAX_PROJECTION,
-        MAX_REPORT,
-        AuditLimitError,
-        Evidence,
-        analyze,
-        render,
-    )
+async def test_complete_large_unicode_report(audit_app):
+    import hashlib
+
     from agent.crawl_observations import CrawlObservations
     from agent.crawler import CrawlOptions
+    from agent.store import _EXECUTION_CONTEXT
 
     capture = CrawlObservations(ROOT, CrawlOptions())
-    markup = ("<h2>" + "x" * 256 + "</h2>") * 33
-    html = markup.ljust(262144)
+    html = (("<h2>" + "雪" * 400 + "</h2>") * 45).ljust(262145)
     await capture.response(
         ROOT, httpx.Response(200, text=html, request=httpx.Request("GET", ROOT))
     )
     first = capture.rows[ROOT]
-    assert len(first.headings) == 32 and "heading_limit" in first.omissions
-    for i in range(127):
+    assert len(first.headings) == 45 and not first.omissions
+    for i in range(140):
         url = ROOT + str(i)
-        capture.rows[url] = first.model_copy(update={"url": url})
+        capture.rows[url] = first.model_copy(update={"url": url, "final_url": url})
     raw = capture.finish([], [], [], {}, False)
-    assert len(raw.encode()) <= MAX_PROJECTION
-    evidence = Evidence.model_validate_json(raw)
-    assert "projection_limit" in evidence.omissions and len(evidence.pages) < 128
-    report = analyze({"id": "limit"}, evidence)
-    for fmt in ("json", "markdown"):
-        report.pages[0].description = ""
-        report.pages[0].description = "x" * (MAX_REPORT - len(render(report, fmt)))
-        assert len(render(report, fmt)) == MAX_REPORT
-        report.pages[0].description += "x"
-        with pytest.raises(AuditLimitError):
-            render(report, fmt)
+    assert len(raw.encode()) > 4 * 1024 * 1024
+    state = audit_app.state
+    store = state.job_store
+    job = store.create_job("crawl", {"url": ROOT, "audit": True})
+    owner, fence = state.job_executor.claim(job)
+    context = _EXECUTION_CONTEXT.set((job, owner, fence))
+    try:
+        assert store.complete_job(job, {"_crawl_observations": raw})
+    finally:
+        _EXECUTION_CONTEXT.reset(context)
+    assert store.redis.llen(f"job:{job}:audit") > 1
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=audit_app),
+        base_url="http://fixture",
+        headers={"X-API-Key": state.token},
+    ) as client:
+        for fmt in ("markdown", "json"):
+            report = await client.get(f"/v2/crawl/{job}/audit?format={fmt}")
+            assert report.status_code == 200 and len(report.content) > 4194304
+            assert (
+                report.headers["x-audit-sha256"]
+                == hashlib.sha256(report.content).hexdigest()
+            )
+            assert report.text.count("雪" * 400) == 141 * 45
+            if fmt == "json":
+                assert len(report.json()["pages"]) == 141
+
+
+@pytest.mark.asyncio
+async def test_busy_reader_recovers(audit_app, monkeypatch):
+    from threading import BoundedSemaphore
+
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr("agent.routes.crawl_audit._SLOTS", slots)
+    state = audit_app.state
+    job = state.job_store.create_job("crawl")
+    assert state.job_store.complete_job(job, {"pages": []})
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=audit_app),
+        base_url="http://fixture",
+        headers={"X-API-Key": state.token},
+    ) as client:
+        path = f"/v2/crawl/{job}/audit"
+        with slots:
+            busy = await client.get(path)
+            assert busy.status_code == 503 and busy.headers["retry-after"] == "1"
+        assert (await client.get(path)).status_code == 200

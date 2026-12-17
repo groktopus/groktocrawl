@@ -108,7 +108,15 @@ async def test_budget(audit_app):
             ("audit", projection, 1048576),
         ]:
             assert len(raw) <= limit
-            store.redis.set(f"job:{job}:{kind}", raw.ljust(limit), ex=60)
+            key = f"job:{job}:{kind}"
+            if kind == "audit":
+                padded = raw.ljust(limit)
+                store.redis.rpush(
+                    key, *(padded[i : i + 262144] for i in range(0, limit, 262144))
+                )
+                store.redis.expire(key, 60)
+            else:
+                store.redis.set(key, raw.ljust(limit), ex=60)
             if kind != "meta":
                 await measure(client, path, kind, 4)
         print("total incremental high water MiB", round(peak() - base, 1))
