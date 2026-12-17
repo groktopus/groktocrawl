@@ -59,6 +59,7 @@ async def test_rendered_selection(monkeypatch, capture):
         )
     )
     goto.assert_awaited_once()
+    assert not tiers.capture_images.get()
     data = result.data
     assert data["markdown"].startswith("Useful article")
     assert data["extras"]["imageLinks"] == ["https://example.test/a.png"]
@@ -95,7 +96,11 @@ async def test_isolated_renderer(monkeypatch):
 
     client.post = AsyncMock(side_effect=post)
     monkeypatch.setattr(tiers, "trusted_control_httpx_client", lambda **kwargs: client)
-    result = await tiers.fetch_via_playwright(URL, capture_images=True)
+    token = tiers.capture_images.set(True)
+    try:
+        result = await tiers.fetch_via_playwright(URL)
+    finally:
+        tiers.capture_images.reset(token)
     assert result["_observed_images"] == OBSERVED
     assert result["_image_html"] == HTML
     client.delete.assert_awaited_once()
@@ -127,7 +132,7 @@ def test_public_scrape_and_schema():
 
 
 @pytest.mark.asyncio
-async def test_cache_isolation_and_replay():
+async def test_cache_isolation_and_replay(monkeypatch):
     from agent.crawl_cache import CrawlCache
     from agent.crawler import CrawlEngine, CrawlOptions
     from agent.models import ScrapeOptions
@@ -171,6 +176,36 @@ async def test_cache_isolation_and_replay():
     stream = await stream_crawl(request, "demo")
     event = await anext(stream.body_iterator)
     assert json.loads(event.split("data: ")[1])["images"] == images
+
+    # Reuse the same cache entry through the live stream.
+    from agent import crawl_stream
+
+    monkeypatch.setattr("agent.crawl_cache.CrawlCache", lambda _: cache)
+    monkeypatch.setattr(
+        crawl_stream.CrawlEngine, "_get_html", AsyncMock(return_value=None)
+    )
+    scraper = AsyncMock()
+    monkeypatch.setattr(crawl_stream, "ScraperClient", lambda _: scraper)
+    monkeypatch.setattr(crawl_stream, "_HEARTBEAT_INTERVAL", 0.02)
+    store = MagicMock()
+    store.get_job.return_value = {"status": "processing"}
+    events = [
+        json.loads(event.split("data: ")[1])
+        async for event in crawl_stream.crawl_event_stream(
+            job_id="demo",
+            url=URL,
+            max_pages=1,
+            max_depth=0,
+            scraper_url="http://unused",
+            store=store,
+            sitemap_mode="skip",
+            scrape_options={"formats": ["images"], "minAge": 1},
+        )
+        if "data: " in event
+    ]
+    assert [e.get("images") for e in events if e["type"] == "page"] == [images], events
+    assert events[-1]["pages"][0]["images"] == images
+    scraper.scrape.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -240,43 +275,3 @@ def test_invalid_observations():
 
     for value in (None, {"html": HTML, "images": [{}]}, {"html": HTML, "images": None}):
         assert _image_hints(value, HTML) == {}
-
-
-@pytest.mark.asyncio
-async def test_live_stream_includes_images_from_matching_cache(monkeypatch):
-    from agent import crawl_stream
-    from agent.crawl_cache import CrawlCache
-
-    images = extract_images(HTML, URL)
-    cache = MagicMock(spec=CrawlCache)
-    cache.check_cache.return_value = (
-        True,
-        {"success": True, "data": {"markdown": "Body", "images": images}},
-        None,
-    )
-    monkeypatch.setattr("agent.crawl_cache.CrawlCache", lambda _: cache)
-    monkeypatch.setattr(
-        crawl_stream.CrawlEngine, "_get_html", AsyncMock(return_value=None)
-    )
-    scraper = AsyncMock()
-    monkeypatch.setattr(crawl_stream, "ScraperClient", lambda _: scraper)
-    monkeypatch.setattr(crawl_stream, "_HEARTBEAT_INTERVAL", 0.02)
-    store = MagicMock()
-    store.get_job.return_value = {"status": "processing"}
-    events = [
-        json.loads(event.split("data: ")[1])
-        async for event in crawl_stream.crawl_event_stream(
-            job_id="demo",
-            url=URL,
-            max_pages=1,
-            max_depth=0,
-            scraper_url="http://unused",
-            store=store,
-            sitemap_mode="skip",
-            scrape_options={"formats": ["images"], "minAge": 1},
-        )
-        if "data: " in event
-    ]
-    assert [e.get("images") for e in events if e["type"] == "page"] == [images], events
-    assert events[-1]["pages"][0]["images"] == images
-    scraper.scrape.assert_not_awaited()

@@ -17,6 +17,7 @@ import hashlib
 import logging
 import time
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from urllib.parse import urlparse
 
 import httpx
@@ -249,6 +250,9 @@ async def _is_private_url(url: str) -> tuple[bool, str]:
     return (True, "Private or internal URL") if is_private_host(url) else (False, "")
 
 
+# asyncio inherits this request flag across proxy retries and lifecycle tasks.
+capture_images = ContextVar("capture_images", default=False)
+
 # Capture the DOM and browser choices together. No DOM mutation, new context,
 # additional navigation, or candidate requests. A changed DOM loses only hints.
 _IMAGE_SNAPSHOT = """(() => {
@@ -290,8 +294,6 @@ def _image_hints(snapshot: object, html: str) -> dict:
 async def _playwright_fetch_with_proxy(
     url: str,
     proxy: dict | None,
-    *,
-    capture_images: bool = False,
 ) -> dict | None:
     """Run one bounded browser lifecycle, retaining capacity if cleanup is uncertain."""
     readiness = browser_readiness()
@@ -322,12 +324,7 @@ async def _playwright_fetch_with_proxy(
         if readiness["admission"] != "available":
             raise BrowserUnavailableError(str(readiness["reason"]))
         operation = asyncio.create_task(
-            (
-                _playwright_fetch_unbounded(url, proxy, capture_images=True)
-                if capture_images
-                else _playwright_fetch_unbounded(url, proxy)
-            ),
-            name="scraper-playwright-lifecycle",
+            _playwright_fetch_unbounded(url, proxy), name="scraper-playwright-lifecycle"
         )
         done, _ = await asyncio.wait(
             {operation}, timeout=_BROWSER_LIFECYCLE_TIMEOUT_SECONDS
@@ -403,8 +400,6 @@ async def _playwright_fetch_with_proxy(
 async def _playwright_fetch_unbounded(
     url: str,
     proxy: dict | None,
-    *,
-    capture_images: bool = False,
 ) -> dict | None:
     """Inner playwright fetch, called with or without proxy.
 
@@ -778,17 +773,19 @@ async def _playwright_fetch_unbounded(
                                 "url": url,
                             }
                         hints = {}
-                        if capture_images:
+                        if capture_images.get():
+                            hints["_image_url"] = page.url
                             try:
-                                hints = _image_hints(
-                                    await page.evaluate(_IMAGE_SNAPSHOT), html
+                                hints.update(
+                                    _image_hints(
+                                        await page.evaluate(_IMAGE_SNAPSHOT), html
+                                    )
                                 )
                             except Exception:
                                 logger.debug("Image selection unavailable after render")
                         await store_cookies(url, context)
                         return {
                             **hints,
-                            **({"_image_url": page.url} if capture_images else {}),
                             "markdown": markdown,
                             "source": "playwright",
                             "url": url,
@@ -917,9 +914,7 @@ async def fetch_via_content_negotiation(
     return None
 
 
-async def fetch_via_playwright(
-    url: str, *, capture_images: bool = False
-) -> dict | None:
+async def fetch_via_playwright(url: str) -> dict | None:
     """Tier 3: Render with stealth Playwright, then extract main content.
 
     Uses the same stealth configuration as browser-svc to avoid headless
@@ -935,9 +930,8 @@ async def fetch_via_playwright(
     # In protected capture mode, never run page JavaScript in the scraper
     # process: it shares application/control connectivity. Delegate the same
     # navigation through the isolated browser renderer instead.
-    image_options = {"capture_images": True} if capture_images else {}
     if protected_source_mode():
-        return await _fetch_via_browser_svc(url, **image_options)
+        return await _fetch_via_browser_svc(url)
 
     try:
         pw_proxy = _get_playwright_proxy()
@@ -946,7 +940,7 @@ async def fetch_via_playwright(
         # from unreachable proxies trigger the fail-open retry rather than
         # falling through to the generic "Tier 3 miss" handler
         try:
-            result = await _playwright_fetch_with_proxy(url, pw_proxy, **image_options)
+            result = await _playwright_fetch_with_proxy(url, pw_proxy)
         except Exception as e:
             if pw_proxy is None:
                 raise  # re-raise so outer handler can classify as browser_error
@@ -969,7 +963,7 @@ async def fetch_via_playwright(
                 proxy_identity,
                 url,
             )
-            result = await _playwright_fetch_with_proxy(url, None, **image_options)
+            result = await _playwright_fetch_with_proxy(url, None)
             if result is not None:
                 result["_proxy_failover"] = True
                 result["_proxy_identity"] = proxy_identity
@@ -1038,9 +1032,7 @@ _BROWSER_HTTP_TIMEOUT_SECONDS = _BROWSER_NAVIGATION_TIMEOUT_MS / 1000 + 10
 _BROWSER_CLEANUP_TIMEOUT_SECONDS = 20
 
 
-async def _fetch_via_browser_svc(
-    url: str, *, capture_images: bool = False
-) -> dict | None:
+async def _fetch_via_browser_svc(url: str) -> dict | None:
     """Fallback: use the browser-svc API to navigate and extract content.
 
     The browser-svc's Playwright configuration is able to handle sites
@@ -1096,13 +1088,13 @@ async def _fetch_via_browser_svc(
             html = (
                 (
                     await _get_browser_page_content(browser_svc_url, session_id, hints)
-                    if capture_images
+                    if capture_images.get()
                     else await _get_browser_page_content(browser_svc_url, session_id)
                 )
                 if result.get("html_length")
                 else ""
             )
-            if capture_images:
+            if capture_images.get():
                 hints.update(_image_html=html, _image_url=result.get("url") or url)
             barrier = _classify_barrier(
                 str(navigation_result.get("title") or ""),

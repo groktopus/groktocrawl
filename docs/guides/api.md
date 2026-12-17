@@ -19,38 +19,6 @@ curl -X POST http://localhost:8080/v2/scrape \
 
 `POST /v2/scrape` defaults to main-content extraction. Set `only_main_content: false` to request full-page text when the scraper has the source HTML available.
 
-### Responsive images
-
-Request `{"url":"https://example.org/article","formats":["markdown","images"],"contents":{"extras":{"imageLinks":3}}}`
-on `POST /v2/scrape`. Use `"scrapeOptions":{"formats":["images"]}` on
-`POST /v2/crawl` for the same records per page, including page events and replay.
-
-GroktoCrawl retains structured `images` records with `url`, `alt`, `width`,
-`height` and one-based `position`. [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
-documents URL strings in `images` and separate `imageDetails`. For a flat list
-here, `contents.extras.imageLinks` limits unique primary URLs in `data.extras.imageLinks`
-and excludes data URIs. Extras alone depend on available HTML.
-
-- Optional `variants` list declared candidates from preceding picture sources
-  and the image's own srcset. Each has a resolved URL, optional `width` or
-  `density`, and source `media` and `type` hints where present. Distinct hints
-  are retained. These are declarations, not verified downloads.
-- Optional `currentSrc` reports the browser selection when it can be matched
-  to the captured image. A usable `src` stays primary. Missing sources,
-  known transparent spacers and filtered data URIs fall back to that selection,
-  then the first usable img candidate, then a picture candidate in source order.
-  Set `removeBase64Images` on scrape or inside crawl's `scrapeOptions` to
-  exclude data URIs from all image fields.
-- Discovery uses the document base and never downloads variants. Normal
-  browser rendering may load selected resources. At most 64 candidates are
-  retained per image, with a 65,536-character limit per srcset and a shared
-  524,288-unit page budget for input and candidate metadata. Oversized sets
-  and malformed candidates are skipped. Existing page limits still apply.
-- Image crawls use separate cache entries per scrape configuration, excluding
-  age controls. A cache-only request needs a compatible entry. Legacy entries
-  expire normally. Markdown-only requests do not trigger image discovery.
-
-
 ### Rate limits and retries
 
 Per-client admission limiting is **opt-in** and disabled by default ([ADR-0077](../adr/0077-capacity-evidenced-resource-limits.md)). It protects a metered search-provider budget, not an internal capacity bound, so an unset `AGENT_SEARCH_RATE_LIMIT` (the default) admits every request. When it is configured, per-client rate limits reject `POST /v2/agent`, `POST /v2/answer`, and `POST /v2/crawl` before a job is created. A rejection is HTTP 429 with `error_code: RATE_LIMITED`, `retryable: true`, a positive `retry_after_seconds`, and `details` describing the non-secret bucket (`search` or `crawl`), limit, remaining, and reset time. The response also carries standard `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` headers. Because rejection happens before job creation, retrying a definitively rejected admission never creates duplicate jobs. The per-request search budget (`AGENT_MAX_SEARCHES_PER_REQUEST`) is likewise opt-in: `0`, the default, means unbounded. Neither knob is a substitute for the physical browser bounds inside `scraper-svc`.
@@ -193,3 +161,22 @@ bounds, enforcement status, engine identity and warnings. Results retain
 failed acquisition, or out-of-range result fails closed rather than returning an
 unbounded success. Deploy the compatible search backend before this client.
 This contract does not establish publication-date coverage for general news.
+
+## Responsive images
+
+Use `{"formats":["markdown","images"],"contents":{"extras":{"imageLinks":3}}}`
+alongside `url` on scrape, or `"scrapeOptions":{"formats":["images"]}` on crawl.
+Polling, live page events and replay preserve image records. [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
+uses URL strings and separate `imageDetails`. GroktoCrawl keeps structured
+`images`. For unique primary URLs without data URIs, use the independently
+limited `data.extras.imageLinks` when HTML is available.
+
+A usable `src` stays primary. Missing sources, recognized transparent spacers
+and filtered data URIs fall back to observed `currentSrc`, then the first usable
+img candidate, then a picture source. Set `removeBase64Images` on scrape or
+inside crawl's `scrapeOptions` to filter data URIs throughout.
+
+Optional `variants` retain resolved URLs, width or density and media/type hints.
+Discovery adds no downloads. Limits include 64 candidates per image, 65,536
+characters per set and a shared 524,288-unit input and metadata budget.
+Image crawl cache entries match scrape options excluding age controls.

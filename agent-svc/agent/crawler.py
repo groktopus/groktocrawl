@@ -944,9 +944,7 @@ class CrawlEngine:
             cache_max_age_ms = opts.get("maxAge", opts.get("max_age"))
             cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
             wants_images = "images" in opts.get("formats", [])
-            cache_url = url
-            if self._image_cache_prefix:
-                cache_url = self._image_cache_prefix + url
+            cache_url = self._image_cache_prefix + url
 
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (

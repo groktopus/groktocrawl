@@ -731,30 +731,68 @@ def extract_images(
     *,
     records: list[DiscoveredImage] | None = None,
 ) -> list[dict]:
-    """Project one record per usable img, retaining the legacy five fields."""
+    """Extract structured image metadata from raw HTML.
+
+    Parses ``<img>`` tags from the DOM, capturing ``src``, ``alt``,
+    ``width``, ``height``, and their document-order position.
+    Relative URLs are resolved against ``base_url`` when provided.
+    When ``remove_base64_images`` is True, data URIs are excluded
+    from the output.
+
+    Args:
+        html: Raw HTML string from the page.
+        base_url: Page URL used to resolve relative image sources.
+        remove_base64_images: When True, skip ``data:image/...`` URIs.
+
+    Returns:
+        List of dicts with keys: ``url``, ``alt``, ``width``,
+        ``height``, ``position``, plus optional variants and currentSrc.
+    """
+
+    if not html or not html.strip():
+        return []
+
     images: list[dict] = []
+    position = 0
+
     for record in records if records is not None else discover_images(html, base_url):
+        img = record.tag
         src = record.select_primary_url(remove_base64_images)
         if not src:
             continue
-        img = record.tag
-        image: dict = {
-            "url": src,
-            "alt": str(img.get("alt") or "").strip(),
-            "width": None,
-            "height": None,
-            "position": len(images) + 1,
-        }
-        for key in ("width", "height"):
-            with contextlib.suppress(ValueError):
-                image[key] = int(str(img.get(key)))
+
+        width = None
+        height = None
+        for attr_name in ("width",):
+            raw = img.get(attr_name)
+            if raw is not None:
+                with contextlib.suppress(ValueError, TypeError):
+                    width = int(str(raw))
+
+        for attr_name in ("height",):
+            raw = img.get(attr_name)
+            if raw is not None:
+                with contextlib.suppress(ValueError, TypeError):
+                    height = int(str(raw))
+
+        position += 1
+        images.append(
+            {
+                "url": src,
+                "alt": str(img.get("alt") or "").strip(),
+                "width": width,
+                "height": height,
+                "position": position,
+            }
+        )
+
         variants = [
             {key: value for key, value in vars(candidate).items() if value is not None}
             for candidate in record.sources + record.own
             if not (remove_base64_images and candidate.url.lower().startswith("data:"))
         ]
         if variants:
-            image["variants"] = variants
+            images[-1]["variants"] = variants
         if (
             record.current
             and (variants or record.current != src)
@@ -762,6 +800,5 @@ def extract_images(
                 remove_base64_images and record.current.lower().startswith("data:")
             )
         ):
-            image["currentSrc"] = record.current
-        images.append(image)
+            images[-1]["currentSrc"] = record.current
     return images

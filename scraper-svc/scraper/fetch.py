@@ -38,6 +38,7 @@ from .fetch_quality import (
 from .fetch_tiers import (
     _fetch_via_browser_svc,
     _is_private_url,
+    capture_images,
     fetch_via_content_negotiation,
     fetch_via_flaresolverr,
     fetch_via_llms_txt,
@@ -593,10 +594,13 @@ async def smart_scrape(
         if blocked:
             return blocked
 
-        if scrape_options and "images" in scrape_options.get("formats", []):
-            result = await fetch_via_playwright(url, capture_images=True)
-        else:
+        token = capture_images.set(
+            "images" in (scrape_options or {}).get("formats", [])
+        )
+        try:
             result = await fetch_via_playwright(url)
+        finally:
+            capture_images.reset(token)
         if result:
             if result.get("error_code") == "HTTP_STATUS_ERROR":
                 return await _enrich_with_politeness(result, url)
