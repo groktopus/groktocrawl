@@ -240,3 +240,43 @@ def test_invalid_observations():
 
     for value in (None, {"html": HTML, "images": [{}]}, {"html": HTML, "images": None}):
         assert _image_hints(value, HTML) == {}
+
+
+@pytest.mark.asyncio
+async def test_live_stream_includes_images_from_matching_cache(monkeypatch):
+    from agent import crawl_stream
+    from agent.crawl_cache import CrawlCache
+
+    images = extract_images(HTML, URL)
+    cache = MagicMock(spec=CrawlCache)
+    cache.check_cache.return_value = (
+        True,
+        {"success": True, "data": {"markdown": "Body", "images": images}},
+        None,
+    )
+    monkeypatch.setattr("agent.crawl_cache.CrawlCache", lambda _: cache)
+    monkeypatch.setattr(
+        crawl_stream.CrawlEngine, "_get_html", AsyncMock(return_value=None)
+    )
+    scraper = AsyncMock()
+    monkeypatch.setattr(crawl_stream, "ScraperClient", lambda _: scraper)
+    monkeypatch.setattr(crawl_stream, "_HEARTBEAT_INTERVAL", 0.02)
+    store = MagicMock()
+    store.get_job.return_value = {"status": "processing"}
+    events = [
+        json.loads(event.split("data: ")[1])
+        async for event in crawl_stream.crawl_event_stream(
+            job_id="demo",
+            url=URL,
+            max_pages=1,
+            max_depth=0,
+            scraper_url="http://unused",
+            store=store,
+            sitemap_mode="skip",
+            scrape_options={"formats": ["images"], "minAge": 1},
+        )
+        if "data: " in event
+    ]
+    assert [e.get("images") for e in events if e["type"] == "page"] == [images], events
+    assert events[-1]["pages"][0]["images"] == images
+    scraper.scrape.assert_not_awaited()
