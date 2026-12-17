@@ -118,6 +118,7 @@ class _RunRecord:
     authority_set_digest: str | None = None
     notification: dict[str, Any] | None = None
     webhook_requested: bool = False
+    preserve_html: bool = False
     execution_mode: str = "fixture"
     output_routing: dict[str, Any] | None = None
     captures: dict[str, str] = field(default_factory=dict)
@@ -566,6 +567,7 @@ def _restore_durable_record(durable: DurableRun) -> _RunRecord:
         authority_set_digest=authority_set_digest,
         durable_ledger=None,
         deleted=deleted,
+        preserve_html=payload.get("preserve_html") is True,
         execution_mode=payload.get("execution_mode", "fixture"),
         error=terminal.get("error"),
         notification=durable.notification,
@@ -721,6 +723,11 @@ async def _renew_owner(record: _RunRecord, worker: asyncio.Task[Any]) -> None:
 
 
 async def _execute_run(record: _RunRecord) -> None:
+    if (
+        record.preserve_html
+        and getattr(getattr(record.app, "state", None), "offline_ready", None) is False
+    ):
+        return
     output_service = getattr(getattr(record.app, "state", None), "output_service", None)
     if output_service is not None and record.execution_mode == "live":
         with output_service.bind(output_service.restore(record.output_routing)):
@@ -911,7 +918,17 @@ async def recover_research_runs(app: Any, shutdown: asyncio.Event) -> None:
     while not shutdown.is_set():
         try:
             pending = await asyncio.to_thread(ledger.reclaimable)
-            for durable in pending[:100]:
+            eligible = (
+                run
+                for run in pending
+                if not (
+                    run.payload.get("preserve_html")
+                    and getattr(app.state, "offline_ready", None) is False
+                )
+            )
+            from itertools import islice
+
+            for durable in islice(eligible, 100):
                 record = _RUNS.get(durable.run_id)
                 if record is None:
                     record = _restore_durable_record(durable)
@@ -1133,11 +1150,19 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
     if not is_enabled("experimental_research"):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
     document = capability_document()
+    from ..exceptions import OfflineSchemaUnavailableError
     from .offline_exports import context
 
     try:
         db, _, _ = context(request)
         await db.ensure_offline()
+    except OfflineSchemaUnavailableError as exc:
+        document["operations"]["offline_exports"] = {
+            "available": False,
+            "error_code": exc.error_code,
+            "detail": exc.detail,
+        }
+        return document
     except Exception:
         return document
     document["operations"]["offline_exports"] = {
@@ -1166,6 +1191,10 @@ async def admit_research_run(
 ) -> dict[str, Any]:
     """Admit live durable work or an explicitly selected development fixture."""
     _require_runs()
+    if payload.preserve_html:
+        from .offline_exports import context
+
+        context(request)
     if (
         len(selected_sources) > 8
         or sum(len(source.text.encode()) for source in selected_sources) > 256_000
@@ -1231,9 +1260,6 @@ async def admit_research_run(
             ) from exc
     excluded = {"source_scope"} if payload.source_scope is None else set()
     if payload.preserve_html:
-        from .offline_exports import context
-
-        context(request)
         if fixture or not authority:
             raise HTTPException(503, "Private capture unavailable")
         try:

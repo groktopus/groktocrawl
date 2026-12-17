@@ -277,3 +277,46 @@ def test_portal_parse_browser_rollout_targets_have_endpoint_healthchecks() -> No
         assert "/health" in services[service]["healthcheck"]["test"][-1]
         assert f"127.0.0.1:{port}" in services[service]["healthcheck"]["test"][-1]
     assert "HEALTHCHECK" in (ROOT / "mcp-svc/Dockerfile").read_text(encoding="utf-8")
+
+
+def test_automatic_ddl_requires_bundled_database_or_operator_opt_in():
+    import subprocess
+
+    agent = BASE["services"]["agent-svc"]
+    env = _env(agent)
+    mode = env["GROKTOCRAWL_MIGRATIONS"]
+    assert mode == "${GROKTOCRAWL_MIGRATIONS:-${DURABLE_RESEARCH_POSTGRES_DSN:+verify}}"
+    command = agent["command"][0]
+    guard = command[
+        command.index('if [ -z "$$GROKTOCRAWL_MIGRATIONS"') : command.index(
+            "exec uvicorn"
+        )
+    ]
+    script = (
+        "GROKTOCRAWL_MIGRATIONS="
+        + mode
+        + "\n"
+        + "DURABLE_RESEARCH_POSTGRES_DSN="
+        + env["DURABLE_RESEARCH_POSTGRES_DSN"]
+        + "\n"
+        + guard.replace("$$", "$")
+        + 'echo "$GROKTOCRAWL_MIGRATIONS"'
+    )
+    for dsn, setting, expected in (
+        ("", "", "auto"),
+        ("", "verify", "verify"),
+        ("external", "", "verify"),
+        ("external", "auto", "auto"),
+        (_default(env["DURABLE_RESEARCH_POSTGRES_DSN"]), "", "verify"),
+    ):
+        result = subprocess.run(
+            ["/bin/sh", "-c", script],
+            check=True,
+            capture_output=True,
+            text=True,
+            env={
+                "DURABLE_RESEARCH_POSTGRES_DSN": dsn,
+                "GROKTOCRAWL_MIGRATIONS": setting,
+            },
+        )
+        assert result.stdout.strip() == expected

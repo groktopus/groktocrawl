@@ -579,7 +579,7 @@ async def research_capabilities() -> str:
     operations = result.get("operations", {})
     if not _private_enabled():
         operations.pop("offline_exports", None)
-    elif "offline_exports" in operations:
+    elif operations.get("offline_exports", {}).get("available"):
         operations["offline_exports"].update(
             resource_limit_bytes=_RESOURCE_LIMIT,
             retrieval=["authenticated_download", "mcp_resource"],

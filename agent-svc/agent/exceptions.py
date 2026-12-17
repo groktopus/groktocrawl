@@ -22,6 +22,12 @@ class GroktoCrawlError(Exception):
         super().__init__(self.detail)
 
 
+class OfflineSchemaUnavailableError(GroktoCrawlError):
+    status_code = 503
+    error_code = "OFFLINE_SCHEMA_UNAVAILABLE"
+    detail = "Offline storage unavailable. Check offline_schema in /health."
+
+
 class NotFoundError(GroktoCrawlError):
     status_code = 404
     error_code = "NOT_FOUND"
