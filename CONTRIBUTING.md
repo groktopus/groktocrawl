@@ -2,6 +2,16 @@
 
 Thanks for your interest! GroktoCrawl is MIT-licensed and contributions of all kinds are welcome.
 
+## Mandatory database migration convention
+
+Before changing a persistent schema, read and follow
+[ADR-0087](docs/adr/0087-automatic-additive-migrations.md).
+Register versioned upgrades and read-only verification with the owning service.
+Initialization SQL alone is insufficient. Include populated-volume, concurrency,
+failure, disabled-path and rollback evidence in the PR. Keep destructive work
+and engine upgrades operator-controlled. See the
+[implementation plan](docs/plans/automatic-migrations.md).
+
 ## Code of Conduct
 
 Be excellent to each other. This project is small but aims to be a welcoming space for contributors of all experience levels.

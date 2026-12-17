@@ -24,6 +24,8 @@
 
 ## Checklist
 
+- [ ] For schema changes, follow ADR-0087 and link upgrade, verification, concurrency, failure and rollback evidence (or state why inapplicable).
+
 - [ ] My code follows the project's coding conventions (type hints, async/await, minimal deps)
 - [ ] I have updated the relevant documentation (README, AGENTS.md, CHANGELOG)
 - [ ] I have added tests that prove my fix is effective or my feature works
