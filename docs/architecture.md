@@ -215,7 +215,7 @@ Accepted decisions describe the architecture currently relied upon; proposed ADR
 
 [ADR-0088](adr/0088-retain-crawl-observations.md) and
 [ADR-0089](adr/0089-render-versioned-crawl-audits.md) describe the
-[bounded reporting contract](specs/crawl-audit.spec.md).
+[whole-crawl reporting contract](specs/crawl-audit.spec.md).
 
 ```mermaid
 sequenceDiagram
@@ -228,11 +228,11 @@ sequenceDiagram
     Crawler->>Crawler: Observe before deduplication and filtering
     Crawler->>Valkey: Complete job with optional observations
     Client->>Agent: Request audit by ID and format
-    Agent->>Valkey: Check parent and read bounded evidence
-    alt Expired, unfinished or unsafe size
+    Agent->>Valkey: Check parent and read all retained evidence
+    alt Expired, unfinished or capacity unavailable
         Agent-->>Client: Typed error
     else Observations or historical page summaries
         Agent->>Agent: Analyze once and render selected format
-        Agent-->>Client: Report with explicit coverage
+        Agent-->>Client: Stream complete report with explicit coverage
     end
 ```

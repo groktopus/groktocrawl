@@ -170,11 +170,11 @@ def test_historical_unknowns_and_redaction():
     assert audit.public_url("http://[") is None
 
 
-def test_limits_and_conflicting_evidence(monkeypatch):
+def test_complete_history_and_conflicting_evidence():
     rows = [{"url": ROOT + str(i)} for i in range(200)]
     one = audit.historical({"pages": rows})
     two = audit.historical({"pages": rows[::-1]})
-    assert "url_limit" in one.omissions and len(one.pages) == 128
+    assert len(one.pages) == 200
     assert audit.analyze(META, one) == audit.analyze(META, two)
     data = observed()
     data.pages[3].status_source = None
@@ -183,10 +183,6 @@ def test_limits_and_conflicting_evidence(monkeypatch):
     )
     assert report.summary["links_ambiguous"] == 1
     assert report.summary["broken_link"] == report.summary["broken_canonical"] == 0
-    monkeypatch.setattr(audit, "MAX_REPORT", 10)
-    for fmt in ("markdown", "json"):
-        with pytest.raises(audit.AuditLimitError):
-            audit.render(report, fmt)
 
 
 def test_published_examples_stay_in_sync():
@@ -197,31 +193,35 @@ def test_published_examples_stay_in_sync():
     assert report.coverage.partial and not report.findings
 
 
-def test_observation_bounds_and_utf8_projection():
-    data = observed()
-    page = data.pages[0]
-    for key, value in (
-        ("title", "a" * 513),
-        ("description", "a" * 1025),
-        ("headings", [{"level": 1, "text": "x"}] * 33),
-        ("links", [page.links[0]] * 33),
-        ("redirects", [ROOT] * 21),
-    ):
-        with pytest.raises(ValidationError):
-            audit.Observation.model_validate({**page.model_dump(), key: value})
-    page.links.extend([page.links[0]] * 33)
-    with pytest.raises(ValidationError):
-        audit.analyze(META, data)
+def test_complete_report_across_transport_boundaries():
     evidence = observed()
-    evidence.pages = [audit.unknown(ROOT + str(i), "retained") for i in range(128)]
-    for row in evidence.pages:
-        row.headings = [audit.Heading(level=1, text="雪" * 256)] * 32
-    reduced = audit.bounded_projection(evidence)
-    assert len(reduced.model_dump_json().encode()) <= audit.MAX_PROJECTION
-    assert "projection_limit" in reduced.omissions and len(reduced.pages) < 128
+    evidence.pages.extend(
+        audit.unknown(ROOT + f"z{i:04}", "retained") for i in range(1100)
+    )
+    last = evidence.pages[-1]
+    last.links = [
+        audit.Link(url=ROOT + str(i), relation="internal", outcome="unvisited")
+        for i in range(64)
+    ]
+    last.links.append(
+        audit.Link(url=ROOT + "gone", relation="internal", outcome="unvisited")
+    )
+    last.headings = [audit.Heading(level=2, text="heading" * 100)] * 65
+    for page in evidence.pages[-1100:]:
+        page.description = "雪" * 1400
     report = audit.analyze(META, evidence)
-    assert report.coverage.partial and "projection_limit" in report.coverage.omissions
-    assert len(report.pages) == len(reduced.pages)
+    assert report.summary["pages"] == len(evidence.pages)
+    assert report.summary["links_broken"] == 3
+    assert report.pages[-1].url in next(
+        f.urls for f in report.findings if f.rule == "broken_link"
+    )
+    for fmt in ("json", "markdown"):
+        chunks = list(audit.render_chunks(report, fmt))
+        assert len(chunks) > 1100 and sum(map(len, chunks)) > 4 * 1024 * 1024
+        assert last.url.encode() in b"".join(chunks)
+    assert (
+        audit.CrawlAuditV1.model_validate_json(audit.render(report, "json")) == report
+    )
 
 
 def test_query_identities_are_local_to_the_report():

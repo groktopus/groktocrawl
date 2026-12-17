@@ -1,23 +1,19 @@
-"""Pure, bounded projection of retained crawl facts. No fetching or dispatch."""
+"""Pure projection of retained crawl facts. No fetching or dispatch."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from collections import Counter, defaultdict
-from typing import Annotated, Any, Literal, get_args
+from collections.abc import Iterator
+from typing import Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .crawler import normalize_url
 
-MAX_URLS = 128
-MAX_EDGES = 32
-MAX_PROJECTION = 1024 * 1024
-MAX_REPORT = 4 * MAX_PROJECTION
-MAX_URL = 1024
-Url = Annotated[str, Field(max_length=MAX_URL)]
+Url = str
 Outcome = Literal[
     "retained",
     "duplicate_content",
@@ -34,10 +30,6 @@ Outcome = Literal[
     "filtered",
     "unknown",
 ]
-
-
-class AuditLimitError(ValueError):
-    """Cannot return the report within the public resource contract."""
 
 
 class Strict(BaseModel):
@@ -71,7 +63,7 @@ class ImageCounts(Strict):
 
 class Heading(Strict):
     level: int = Field(ge=1, le=6)
-    text: str = Field(max_length=256)
+    text: str
 
 
 class Link(Strict):
@@ -96,20 +88,20 @@ class Observation(Strict):
     status: int | None = Field(ge=100, le=599)
     status_source: Literal["discovery", "origin_error"] | None
     final_url: Url | None
-    redirects: list[Url] | None = Field(max_length=20)
+    redirects: list[Url] | None
     canonical: Url | None
-    title: str | None = Field(max_length=512)
-    description: str | None = Field(max_length=1024)
+    title: str | None
+    description: str | None
     metadata_source: Literal["discovery", "legacy"] | None
-    headings: list[Heading] | None = Field(max_length=MAX_EDGES)
+    headings: list[Heading] | None
     images: ImageCounts | None
-    links: list[Link] | None = Field(max_length=MAX_EDGES)
+    links: list[Link] | None
     omissions: list[str]
 
 
 class Evidence(Strict):
     version: Literal["crawl-observations/1"]
-    pages: list[Observation] = Field(max_length=MAX_URLS)
+    pages: list[Observation]
     counts: dict[str, int]
     reason: str | None
     omissions: list[str]
@@ -142,7 +134,7 @@ class CrawlAuditV1(Strict):
     coverage: Coverage
     summary: dict[str, int]
     findings: list[Finding]
-    pages: list[Observation] = Field(max_length=MAX_URLS)
+    pages: list[Observation]
 
 
 def fingerprint(value: str) -> str:
@@ -151,7 +143,7 @@ def fingerprint(value: str) -> str:
 
 def public_url(raw: str) -> str | None:
     """Internal identity only. Replace query fingerprints before report analysis."""
-    if not isinstance(raw, str) or len(raw) > 8192:
+    if not isinstance(raw, str):
         return None
     try:
         parsed = urlsplit(raw)
@@ -173,7 +165,7 @@ def public_url(raw: str) -> str | None:
                 url += "/"
         if query:
             url += "?redacted=" + fingerprint(query)
-        return url if len(url) <= MAX_URL else None
+        return url
     except (TypeError, ValueError, UnicodeError):
         return None
 
@@ -243,20 +235,15 @@ def historical(data: dict) -> Evidence:
             if not isinstance(item, dict) or not (
                 url := public_url(item.get("url") or "")
             ):
-                limited.add("invalid_or_long_url")
+                limited.add("invalid_url")
                 continue
             if url in rows:
                 continue
-            if len(rows) >= MAX_URLS:
-                limited.add("url_limit")
-                if url >= max(rows):
-                    continue
-                del rows[max(rows)]
             if key == "pages":
                 row = unknown(url, "retained")
                 meta = item.get("metadata") or {}
-                row.title = (item.get("title") or meta.get("title") or "")[:512] or None
-                row.description = (meta.get("description") or "")[:1024] or None
+                row.title = (item.get("title") or meta.get("title") or "") or None
+                row.description = (meta.get("description") or "") or None
                 row.metadata_source = "legacy"
             elif key == "filtered_out":
                 row = unknown(url, "filtered")
@@ -274,33 +261,13 @@ def historical(data: dict) -> Evidence:
                 ):
                     row.status, row.status_source = code, "origin_error"
             rows[url] = row
-    return bounded_projection(
-        Evidence(
-            version="crawl-observations/1",
-            pages=list(rows.values()),
-            counts=result_counts(summary),
-            reason=summary.get("reason"),
-            omissions=sorted(limited),
-        )
+    return Evidence(
+        version="crawl-observations/1",
+        pages=list(rows.values()),
+        counts=result_counts(summary),
+        reason=summary.get("reason"),
+        omissions=sorted(limited),
     )
-
-
-def bounded_projection(evidence: Evidence) -> Evidence:
-    """Keep a stable URL prefix and account for UTF-8 and JSON escaping."""
-    header = evidence.model_copy(
-        update={"pages": [], "omissions": list(evidence.omissions)}
-    )
-    remaining = MAX_PROJECTION - len(header.model_dump_json().encode()) - 32
-    if remaining < 0:
-        raise AuditLimitError("Observation metadata exceeds projection limit")
-    for page in sorted(evidence.pages, key=lambda row: row.url):
-        size = len(page.model_dump_json().encode()) + 1
-        if size > remaining:
-            header.omissions.append("projection_limit")
-            break
-        header.pages.append(page)
-        remaining -= size
-    return header
 
 
 def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Finding]:
@@ -404,9 +371,9 @@ def _label_queries(scope: Scope, pages: list[Observation]) -> None:
 
 def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAuditV1:
     """Analyze an immutable input. Results are stable across discovery order."""
-    evidence = bounded_projection(Evidence.model_validate(evidence.model_dump()))
+    evidence = evidence.model_copy(deep=True)
     scope = scope_for(meta.get("payload") or {})
-    pages = evidence.pages
+    pages = sorted(evidence.pages, key=lambda page: page.url)
     for page in pages:
         page.omissions.sort()
         if page.links:
@@ -456,14 +423,7 @@ def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAud
             counts=evidence.counts,
             reason=evidence.reason,
             omissions=omissions,
-            limits={
-                "urls": MAX_URLS,
-                "links_per_url": MAX_EDGES,
-                "html_bytes": 256 * 1024,
-                "headings_per_url": MAX_EDGES,
-                "projection_bytes": MAX_PROJECTION,
-                "report_bytes": MAX_REPORT,
-            },
+            limits={},
         ),
         summary=summary,
         findings=findings,
@@ -485,7 +445,7 @@ def _literal(value: Any) -> str:
     )
 
 
-def _markdown(report: CrawlAuditV1) -> str:
+def _markdown(report: CrawlAuditV1) -> Iterator[bytes]:
     header = report.model_dump(exclude={"pages", "findings"})
     lines = [
         "---",
@@ -504,7 +464,9 @@ def _markdown(report: CrawlAuditV1) -> str:
     ]
     if not report.findings:
         lines.append("No findings in the available evidence.")
+    yield ("\n".join(lines) + "\n").encode()
     for f in report.findings:
+        lines = []
         lines.extend(
             [
                 f"### {f.id}",
@@ -517,9 +479,10 @@ def _markdown(report: CrawlAuditV1) -> str:
             lines.append(f"    Target: {_literal(f.target)}")
         lines.extend(f"    URL: {_literal(url)}" for url in f.urls)
         lines.append("")
-    lines.extend(["", "## Pages"])
+        yield ("\n".join(lines) + "\n").encode()
+    yield b"\n## Pages\n"
     for i, page in enumerate(report.pages, 1):
-        lines.extend(["", f"### Page {i} · {page.outcome.replace('_', ' ')}", ""])
+        lines = ["", f"### Page {i} · {page.outcome.replace('_', ' ')}", ""]
         for key, value in page.model_dump().items():
             label = key.replace("_", " ").capitalize()
             if key in {"links", "headings"} and value:
@@ -535,19 +498,31 @@ def _markdown(report: CrawlAuditV1) -> str:
                         )
             else:
                 lines.append(f"    {label}: {_literal(value)}")
-    return "\n".join(lines) + "\n"
+        yield ("\n".join(lines) + "\n").encode()
+
+
+def render_chunks(
+    report: CrawlAuditV1, format: Literal["markdown", "json"] = "markdown"
+) -> Iterator[bytes]:
+    """Emit one complete document with no page-count or serialized-size cutoff."""
+    if format == "markdown":
+        yield from _markdown(report)
+    elif format == "json":
+        yield report.model_dump_json(exclude={"pages", "findings"})[:-1].encode()
+        for key, items in (("findings", report.findings), ("pages", report.pages)):
+            yield f',"{key}":['.encode()
+            for i, item in enumerate(items):
+                if i:
+                    yield b","
+                yield item.model_dump_json().encode()
+            yield b"]"
+        yield b"}"
+    else:
+        raise ValueError("Unsupported audit format")
 
 
 def render(
     report: CrawlAuditV1, format: Literal["markdown", "json"] = "markdown"
 ) -> bytes:
-    """Refuse oversized responses without returning a fragment."""
-    if format == "json":
-        result = report.model_dump_json().encode()
-    elif format == "markdown":
-        result = _markdown(report).encode()
-    else:
-        raise ValueError("Unsupported audit format")
-    if len(result) > MAX_REPORT:
-        raise AuditLimitError("Report exceeds 4 MiB. Reduce crawl scope.")
-    return result
+    """Materialize a report for callers that need the complete bytes."""
+    return b"".join(render_chunks(report, format))

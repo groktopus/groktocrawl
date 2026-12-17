@@ -5,7 +5,7 @@
 A site owner opts in with `audit: true` on a crawl. Request a report from any
 retained completed crawl using GET /v2/crawl/{job_id}/audit. Default format
 is markdown. Accept explicit json. Unsupported formats return 422, missing or
-wrong-kind jobs 404, unfinished or unsuccessful jobs 409, oversized reads 413.
+wrong-kind jobs 404, unfinished or unsuccessful jobs 409, busy readers 503.
 Use the existing API credential and never send reports to a default destination.
 
 ## Evidence contract
@@ -33,19 +33,20 @@ same findings and counts for the strict JSON and Markdown representations.
 The YAML header carries identity, scope, coverage and counts. Version changes
 require updated schema, both examples and client parity tests.
 
-## Initial resource gates
+## Complete coverage and operational safeguards
 
-The audit never limits traversal. Select up to 128 URLs, 32 unique outgoing
-links and 32 headings per URL, and 256 KiB of HTML per observation. Omit
-oversized DOM input rather than parsing a prefix. Cap serialized retained
-observations at 1 MiB. Bound historical job data at 8 MiB and metadata at
-256 KiB before decoding. Limit each rendered response to 4 MiB, and at most
-four active read calculations per agent process. Record omissions. Reject
-unsafe reads without a partial JSON document. Benchmark four concurrent reads,
-target under five seconds per read, under 250 ms event-loop delay and under
-256 MiB incremental peak memory for the bounded fixture. These are fixture
-acceptance thresholds, not production guarantees. Revisit before exposure
-if measurement fails. No incremental network requests are permitted.
+The crawl policy sets the sample. Analyze every retained observation before
+rendering. Never sample by URL count, outgoing links, headings, HTML bytes,
+metadata length, projection size or serialized report size. Report missing
+facts and partial coverage explicitly. The empty coverage.limits object
+means there is no secondary audit sampling policy. Return the entire document
+as a stream. Chunk boundaries carry no analytical meaning. MCP clients
+reassemble the same document. Reject a busy reader before starting a response.
+If storage or processing fails, expose the failure. Never substitute a
+successful prefix. For the reference fixture test four concurrent reads,
+under five seconds per read, 250 ms event-loop delay and 256 MiB incremental
+peak memory. Record larger workload measurements separately. No incremental
+network requests to the origin are permitted.
 
 ## Versioned artifacts
 
