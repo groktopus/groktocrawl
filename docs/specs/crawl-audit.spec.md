@@ -53,3 +53,9 @@ if measurement fails. No incremental network requests are permitted.
 - Historical job examples in [Markdown](crawl-audit/legacy.md) and
   [JSON](crawl-audit/legacy.json). A zero count over zero measured pages
   means there is no supporting evidence. Consult coverage and per-page nulls.
+
+Query variants have report-local ordinal labels such as `?redacted=1`.
+Compare such labels only within one report. Their ordering can change as
+variants enter or leave the sample. Neither query digests nor private path
+filter digests are public identifiers. The filter_digest field is reserved
+and null.

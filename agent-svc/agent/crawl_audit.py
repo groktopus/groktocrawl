@@ -150,7 +150,7 @@ def fingerprint(value: str) -> str:
 
 
 def public_url(raw: str) -> str | None:
-    """Remove credentials and fragments. Distinguish query variants without values."""
+    """Internal identity only. Replace query fingerprints before report analysis."""
     if not isinstance(raw, str) or len(raw) > 8192:
         return None
     try:
@@ -193,9 +193,7 @@ def scope_for(payload: dict[str, Any]) -> Scope:
         regex_on_full_url=payload.get("regex_on_full_url"),
         include_paths=len(patterns[0]) if "include_paths" in payload else None,
         exclude_paths=len(patterns[1]) if "exclude_paths" in payload else None,
-        filter_digest=fingerprint(json.dumps(patterns, sort_keys=True))
-        if any(patterns)
-        else None,
+        filter_digest=None,
     )
 
 
@@ -379,6 +377,31 @@ def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Fin
     return sorted(findings, key=lambda f: f.id)
 
 
+def _label_queries(scope: Scope, pages: list[Observation]) -> None:
+    """Assign report-local ordinals. Never export a hash of a query or use it in finding IDs."""
+    variants: dict[str, dict[str, int]] = defaultdict(dict)
+
+    def label(url: str) -> str:
+        path, sep, query = url.partition("?")
+        if not sep:
+            return url
+        group = variants[path]
+        ordinal = group.setdefault(query, len(group) + 1)
+        return f"{path}?redacted={ordinal}"
+
+    scope.seed = label(scope.seed)
+    for page in pages:
+        page.url = label(page.url)
+        if page.final_url:
+            page.final_url = label(page.final_url)
+        if page.canonical:
+            page.canonical = label(page.canonical)
+        if page.redirects:
+            page.redirects = [label(url) for url in page.redirects]
+        for link in page.links or []:
+            link.url = label(link.url)
+
+
 def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAuditV1:
     """Analyze an immutable input. Results are stable across discovery order."""
     evidence = bounded_projection(Evidence.model_validate(evidence.model_dump()))
@@ -386,6 +409,11 @@ def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAud
     pages = evidence.pages
     for page in pages:
         page.omissions.sort()
+        if page.links:
+            page.links.sort(key=lambda link: link.url)
+    _label_queries(scope, pages)
+    pages.sort(key=lambda p: p.url)
+    for page in pages:
         if page.links:
             page.links.sort(key=lambda link: link.url)
     findings = _findings(pages, scope, bool(evidence.omissions))

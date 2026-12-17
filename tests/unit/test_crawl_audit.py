@@ -222,3 +222,29 @@ def test_observation_bounds_and_utf8_projection():
     report = audit.analyze(META, evidence)
     assert report.coverage.partial and "projection_limit" in report.coverage.omissions
     assert len(report.pages) == len(reduced.pages)
+
+
+def test_query_identities_are_local_to_the_report():
+    seed = ROOT + "?pin=1234"
+    other = ROOT + "?pin=5678"
+    data = audit.historical({"pages": [{"url": seed}, {"url": other}]})
+    first = next(p for p in data.pages if p.url == audit.public_url(seed))
+    first.canonical = audit.public_url(other)
+    first.redirects = [audit.public_url(seed)]
+    first.links = [
+        audit.Link(
+            url=audit.public_url(other), relation="internal", outcome="unvisited"
+        )
+    ]
+    meta = {"id": "fixture", "payload": {"url": seed, "include_paths": ["pin=1234"]}}
+    report = audit.analyze(meta, data)
+    assert report.scope.seed == ROOT + "?redacted=1"
+    assert report.pages[0].redirects == [report.scope.seed]
+    assert (
+        report.pages[0].canonical == report.pages[0].links[0].url == report.pages[1].url
+    )
+    assert report.pages[0].url != report.pages[1].url
+    for fmt in ("json", "markdown"):
+        raw = audit.render(report, fmt).decode()
+        for query in ("pin=1234", "pin=5678"):
+            assert query not in raw and audit.fingerprint(query) not in raw
