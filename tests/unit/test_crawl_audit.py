@@ -248,3 +248,22 @@ def test_query_identities_are_local_to_the_report():
         raw = audit.render(report, fmt).decode()
         for query in ("pin=1234", "pin=5678"):
             assert query not in raw and audit.fingerprint(query) not in raw
+
+
+def test_unknown_legacy_policy_and_incomplete_page():
+    evidence = observed()
+    evidence.pages[0].omissions.append("observation_failed")
+    report = audit.analyze(
+        {"id": "example", "payload": {"sitemap": "https://secret@host/?key=value"}},
+        evidence,
+    )
+    assert report.scope.sitemap is None
+    assert (
+        next(
+            link.outcome
+            for p in report.pages
+            for link in p.links or []
+            if link.url == ROOT + "later"
+        )
+        == "unknown"
+    )

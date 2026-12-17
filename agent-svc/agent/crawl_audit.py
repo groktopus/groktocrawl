@@ -172,11 +172,12 @@ def public_url(raw: str) -> str | None:
 
 def scope_for(payload: dict[str, Any]) -> Scope:
     patterns = [payload.get(k) or [] for k in ("include_paths", "exclude_paths")]
+    mode = "skip" if payload.get("ignore_sitemap") else payload.get("sitemap")
     return Scope(
         seed=public_url(payload.get("url") or "") or "unknown",
         max_depth=payload.get("max_depth"),
         max_pages=payload.get("effective_max_pages", payload.get("max_pages")),
-        sitemap="skip" if payload.get("ignore_sitemap") else payload.get("sitemap"),
+        sitemap=mode if mode in ("include", "skip", "only") else None,
         ignore_query_parameters=payload.get("ignore_query_parameters"),
         allow_subdomains=payload.get("allow_subdomains"),
         allow_external_links=payload.get("allow_external_links"),
@@ -316,7 +317,7 @@ def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Fin
             if target is None:
                 if identity(link.url).rstrip("/") in visited:
                     link.outcome = "ambiguous"
-                elif limited:
+                elif limited or page.omissions:
                     link.outcome = "unknown"
                 continue
             if target.outcome == "filtered":
