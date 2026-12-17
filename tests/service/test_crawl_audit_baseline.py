@@ -84,9 +84,10 @@ class Site:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fixed", [False, True])
-async def test_migration_baseline(fixed):
+@pytest.mark.parametrize("audit", [False, True])
+async def test_migration_baseline(fixed, audit):
     site = Site(fixed=fixed)
-    result = await site.run()
+    result = await site.run(audit=audit)
     assert site.scrapes == EXPECTED + Counter({"/gone": 0 if fixed else 2})
     assert site.discovery == Counter(
         {"/": 1, "/a": 2, "/b": 1, "/old": 1, "/gone": int(fixed)}
@@ -95,3 +96,21 @@ async def test_migration_baseline(fixed):
     assert result.outcome_summary["counts"]["filtered"] == 1
     assert len(result.robots_blocked) == 1
     assert any(e["error_type"] == "duplicate_content" for e in result.errors)
+    assert bool(result.audit) == audit
+    if audit:
+        from agent.crawl_audit import Evidence, analyze
+
+        report = analyze(
+            {"id": "fixture", "payload": {"url": ROOT}},
+            Evidence.model_validate_json(result.audit),
+        )
+        for key in ("broken_link", "broken_canonical", "duplicate_title"):
+            assert report.summary[key] == int(not fixed)
+        assert report.summary["missing_alt"] == report.summary["empty_alt"] == 1
+        pages = {page.url: page for page in report.pages}
+        assert pages[ROOT].description == "A site"
+        assert [h.level for h in pages[ROOT].headings] == [1, 3]
+        assert pages[ROOT + "old"].redirects == [ROOT + "a"]
+        assert pages[ROOT + "a"].links[0].outcome == "unvisited"
+        assert report.summary["links_robots_blocked"] == 1
+        assert "BODY_SENTINEL" not in result.audit

@@ -404,7 +404,7 @@ def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAud
     partial = bool(
         legacy
         or omissions
-        or evidence.reason
+        or evidence.reason not in (None, "frontier_exhausted")
         or not pages
         or any(p.images is None or p.links is None or p.headings is None for p in pages)
         or any(

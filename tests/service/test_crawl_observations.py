@@ -1,0 +1,74 @@
+"""Audit projection lifetime and bounded capture."""
+
+import httpx
+import pytest
+from agent.crawl_audit import MAX_PROJECTION, Evidence
+from agent.crawl_observations import CrawlObservations
+from agent.crawler import CrawlOptions
+from agent.job_execution import JobExecutionCoordinator
+from agent.store import _EXECUTION_CONTEXT, JobStore
+from agent.tasks import TaskTracker
+
+from tests.service.test_job_execution_recovery import valkey_url as valkey_url
+
+
+@pytest.mark.parametrize("mode", ["enabled", "disabled", "cancelled", "stale"])
+def test_projection_follows_completion(valkey_url, mode):
+    store = JobStore(valkey_url)
+    job = store.create_job("crawl", {"audit": mode != "disabled"})
+    coordinator = JobExecutionCoordinator(store, TaskTracker(), None)
+    owner, fence = coordinator.claim(job)
+    key = f"job:{job}:audit"
+    parent = f"job:{job}:meta"
+    store.redis.pexpire(parent, 30000)
+    if mode == "cancelled":
+        assert store.cancel_job(job)
+    token = _EXECUTION_CONTEXT.set((job, owner, fence + int(mode == "stale")))
+    data = {"pages": []}
+    if mode != "disabled":
+        data["_crawl_observations"] = '{"pages":[]}'
+    try:
+        assert store.complete_job(job, data) == (mode in ("enabled", "disabled"))
+        assert not store.complete_job(job, {"_crawl_observations": "overwrite"})
+    finally:
+        _EXECUTION_CONTEXT.reset(token)
+    if mode == "enabled":
+        assert store.redis.get(key) == '{"pages":[]}'
+        assert 0 < store.redis.pttl(key) <= 30000
+        assert "_crawl_observations" not in store.redis.get(f"job:{job}:data")
+    else:
+        assert not store.redis.exists(key)
+
+
+@pytest.mark.asyncio
+async def test_capture_limits():
+    seed = "https://fixture.test/"
+    capture = CrawlObservations(seed, CrawlOptions())
+    for i, body in enumerate(
+        [
+            '<base href="/dir/"><img alt=" ">'
+            + "".join(f'<a href="{j}">a</a>' for j in range(33)),
+            "x" * 262145,
+        ]
+    ):
+        url = seed + str(i)
+        await capture.response(
+            url, httpx.Response(200, text=body, request=httpx.Request("GET", url))
+        )
+    for i in range(150):
+        capture.failure(
+            seed + "z" + str(i),
+            {"error_code": "UPSTREAM_ERROR", "details": {"http_status": 410}},
+        )
+    raw = capture.finish([], [], [], {}, False)
+    assert len(raw.encode()) <= MAX_PROJECTION
+    evidence = Evidence.model_validate_json(raw)
+    assert len(evidence.pages) == 128
+    assert "url_limit" in evidence.omissions
+    page, large, error = evidence.pages[:3]
+    assert len(page.links) == 32
+    assert page.links[0].url == seed + "dir/0"
+    assert page.images.whitespace == 1
+    assert "link_limit" in page.omissions
+    assert "html_limit" in large.omissions and large.images is None
+    assert error.status == 410

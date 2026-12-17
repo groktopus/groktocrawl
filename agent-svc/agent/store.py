@@ -76,6 +76,10 @@ e.lease_expires_at = 0
 e.checkpoint = {kind='terminal', status='completed', at=ARGV[4]}
 local data = cjson.decode(ARGV[5])
 data.completed = tonumber(redis.call('GET', KEYS[3]) or data.completed or 0)
+if ARGV[10] ~= '' and meta.kind == 'crawl' then
+ local ttl = redis.call('PTTL', KEYS[1])
+ if ttl > 0 then redis.call('SET', KEYS[6], ARGV[10], 'PX', ttl) end
+end
 redis.call('SET', KEYS[1], cjson.encode(meta), 'KEEPTTL')
 redis.call('SET', KEYS[2], cjson.encode(data), 'EX', ARGV[6])
 if ARGV[7] ~= '' and not redis.call('GET', KEYS[5]) then
@@ -341,11 +345,15 @@ class JobStore:
         concurrent ``cancel_job()`` (e.g., via ``DELETE /v2/crawl/{id}``)
         is silently overwritten.
         """
+        audit = ""
+        if "_crawl_observations" in data:
+            data = data.copy()
+            audit = data.pop("_crawl_observations")
         context = _EXECUTION_CONTEXT.get()
         if context is not None and context[0] == job_id:
             result = self.redis.eval(
                 _COMPLETE_FENCED_SCRIPT,
-                5,
+                6,
                 f"job:{job_id}:meta",
                 f"job:{job_id}:data",
                 _COMPLETED_KEY.format(id=job_id),
@@ -353,6 +361,7 @@ class JobStore:
                 f"job:{job_id}:webhook-fingerprint:{webhook_event['fingerprint']}"
                 if webhook_event
                 else f"job:{job_id}:webhook-fingerprint:none",
+                f"job:{job_id}:audit",
                 context[1],
                 context[2],
                 __import__("time").time(),
@@ -362,6 +371,7 @@ class JobStore:
                 webhook_event["fingerprint"] if webhook_event else "",
                 webhook_event["event"]["webhookId"] if webhook_event else "",
                 json.dumps(webhook_event["event"]) if webhook_event else "",
+                audit,
             )
             if isinstance(result, int):
                 return result == 1

@@ -821,6 +821,7 @@ async def _process_crawl_async(
     ignore_robots_txt: bool = False,
     robots_user_agent: str | None = None,
     scrape_options: dict | None = None,
+    audit: bool = False,
 ) -> None:
     """Process a crawl job with full lifecycle support.
 
@@ -899,6 +900,7 @@ async def _process_crawl_async(
             max_duration_seconds=settings.crawl_max_duration_seconds,
             idle_timeout_seconds=settings.crawl_idle_timeout_seconds,
             scrape_options=scrape_options,
+            audit=audit,
         )
         engine = CrawlEngine(
             scraper, store=store, options=options, crawl_cache=crawl_cache
@@ -947,6 +949,8 @@ async def _process_crawl_async(
             "robots_blocked": result.robots_blocked,
             "outcome_summary": result.outcome_summary,
         }
+        if audit and result.audit:
+            payload["_crawl_observations"] = result.audit
         if verbose:
             payload["filtered_out"] = result.filtered_out
 

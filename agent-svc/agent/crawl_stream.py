@@ -65,6 +65,7 @@ async def crawl_event_stream(
     scrape_options: dict | None = None,
     max_duration_seconds: int = 0,
     idle_timeout_seconds: int = 300,
+    audit: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Run a crawl and yield SSE-formatted event strings.
 
@@ -124,6 +125,7 @@ async def crawl_event_stream(
         max_duration_seconds=max_duration_seconds,
         idle_timeout_seconds=idle_timeout_seconds,
         scrape_options=scrape_options,
+        audit=audit,
     )
 
     # ── Fire crawl.started webhook ────────────────────────────
@@ -279,6 +281,8 @@ async def crawl_event_stream(
             "robots_blocked": result.robots_blocked,
         }
 
+        if audit and result.audit:
+            payload["_crawl_observations"] = result.audit
         # Mirror the sync path (_process_crawl_async): a crawl cancelled via
         # DELETE has status="cancelled" in the store, while a normal run is
         # still "processing" here. Branch on store status rather than the

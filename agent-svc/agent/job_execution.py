@@ -386,6 +386,7 @@ class JobExecutionCoordinator:
                 include_paths=payload.get("include_paths"),
                 exclude_paths=payload.get("exclude_paths"),
                 regex_on_full_url=payload.get("regex_on_full_url", False),
+                audit=payload.get("audit", False),
                 verbose=payload.get("verbose", False),
                 sitemap_mode=payload.get("sitemap", "include"),
                 crawl_entire_domain=payload.get("crawl_entire_domain", False),
