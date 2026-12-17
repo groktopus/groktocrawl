@@ -201,7 +201,9 @@ def _initialize_pyramid_capture(output_dir: str, *, command: str, query: str) ->
         os.close(fd)
 
 
-def _append_acquired_source(output_dir: str, *, query: str, event: dict[str, Any]) -> None:
+def _append_acquired_source(
+    output_dir: str, *, query: str, event: dict[str, Any]
+) -> None:
     """Durably append one opt-in acquisition event without rewriting prior bodies."""
     record = {
         "schema_version": 1,
@@ -393,9 +395,7 @@ def _write_pyramid(
     l2_files: list[str] = []
 
     if sources:
-        dossier_prefix = (
-            "acquired" if research_status != "completed" else "consulted"
-        )
+        dossier_prefix = "acquired" if research_status != "completed" else "consulted"
         # Group sources by domain
         from urllib.parse import urlparse
 
@@ -998,6 +998,49 @@ class Client:
             "GET", f"/experimental/research/v1/artifacts/{artifact_id}"
         )
 
+    def save_export(self, export_id: str, output: str) -> None:
+        import hashlib
+        import tempfile
+        from uuid import UUID
+
+        import requests
+
+        path = f"/experimental/research/v1/exports/{UUID(export_id)}"
+        if self.dry_run:
+            return
+        status = self._request("GET", path)
+        if status.get("delivery") != "available":
+            die("Export is not available for download")
+        key = os.getenv("GROKTOCRAWL_API_KEY") or os.getenv("API_KEY")
+        if not key:
+            die("Set GROKTOCRAWL_API_KEY before downloading")
+        with requests.get(
+            self._url(path + "/download"),
+            headers={"Authorization": f"Bearer {key}"},
+            stream=True,
+            allow_redirects=False,
+            timeout=120,
+        ) as response:
+            if response.status_code != 200:
+                die(f"Download failed (HTTP {response.status_code})")
+            digest = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(
+                dir=os.path.dirname(os.path.abspath(output))
+            ) as tmp:
+                for chunk in response.iter_content(65536):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                    if tmp.tell() > status["size"]:
+                        die("Archive size exceeded")
+                if (
+                    tmp.tell() != status["size"]
+                    or digest.hexdigest() != status["digest"]
+                ):
+                    die("Archive verification failed")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name, output)
+
     def experimental_research_artifact_bytes(self, artifact_id: str) -> bytes:
         """Download exact server-retained artifact bytes."""
         import requests
@@ -1557,7 +1600,9 @@ class Client:
             data["include_source_content"] = True
         # Synthesis can remain quiet for minutes. Bound connection setup only;
         # the client must not abandon a healthy stream for missing progress.
-        resp = self._post_stream_with_retry("/agent", data, "agent", timeout=(300, None))
+        resp = self._post_stream_with_retry(
+            "/agent", data, "agent", timeout=(300, None)
+        )
         return {"_stream": resp}
 
     def agent_status(self, job_id: str) -> dict[str, Any]:
@@ -2478,7 +2523,9 @@ def cmd_evidence(client: Client, args: argparse.Namespace) -> None:
 def _evidence_budget_arg(value: str) -> int:
     number = int(value)
     if number < 256:
-        raise argparse.ArgumentTypeError("Evidence budget must be at least 256 characters")
+        raise argparse.ArgumentTypeError(
+            "Evidence budget must be at least 256 characters"
+        )
     return number
 
 
@@ -2622,8 +2669,16 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                     failure_data = {
                         "status": "failed",
                         "error": err_msg,
-                        **({"errorCode": status["errorCode"]} if status.get("errorCode") else {}),
-                        **({"errorDetails": status["errorDetails"]} if status.get("errorDetails") else {}),
+                        **(
+                            {"errorCode": status["errorCode"]}
+                            if status.get("errorCode")
+                            else {}
+                        ),
+                        **(
+                            {"errorDetails": status["errorDetails"]}
+                            if status.get("errorDetails")
+                            else {}
+                        ),
                     }
                     _checkpoint_terminal_response(
                         output_dir,
@@ -2639,7 +2694,15 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                         citations=[],
                         research_status="failed",
                     )
-                    emit(path, {"job_id": job_id, "status": "failed", "pyramid": path, "error": err_msg})
+                    emit(
+                        path,
+                        {
+                            "job_id": job_id,
+                            "status": "failed",
+                            "pyramid": path,
+                            "error": err_msg,
+                        },
+                    )
                     sys.exit(1)
                 if JSON_OUTPUT:
                     emit(
@@ -2688,7 +2751,9 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                 if event["type"] == "sources_pending":
                     if event.get("sources"):
                         if pyramid_mode:
-                            known_urls = {item.get("url") for item in agent_search_results}
+                            known_urls = {
+                                item.get("url") for item in agent_search_results
+                            }
                             for item in event["sources"]:
                                 if item.get("url") not in known_urls:
                                     agent_search_results.append(item)
@@ -2714,7 +2779,9 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             event=event,
                         )
                         agent_source_details = [
-                            item for item in agent_source_details if item.get("url") != url
+                            item
+                            for item in agent_source_details
+                            if item.get("url") != url
                         ] + [
                             {
                                 "url": url,
@@ -2723,8 +2790,10 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             }
                         ]
                         agent_sources = [
-                            item for item in agent_sources
-                            if (item.get("url") if isinstance(item, dict) else item) != url
+                            item
+                            for item in agent_sources
+                            if (item.get("url") if isinstance(item, dict) else item)
+                            != url
                         ] + [{"url": url, "title": event.get("source", url)}]
                         if isinstance(event.get("markdown"), str):
                             agent_source_contents[url] = event["markdown"]
@@ -2750,7 +2819,11 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                                 for item in agent_sources
                             }
                             for source in event["sources"]:
-                                source_url = source.get("url") if isinstance(source, dict) else source
+                                source_url = (
+                                    source.get("url")
+                                    if isinstance(source, dict)
+                                    else source
+                                )
                                 if source_url not in known_urls:
                                     agent_sources.append(source)
                         else:
@@ -2813,8 +2886,16 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                         failure = {
                             "status": "failed",
                             "error": event.get("content", "Agent stream failed"),
-                            **({"errorCode": event["error_code"]} if event.get("error_code") else {}),
-                            **({"errorDetails": event["details"]} if event.get("details") else {}),
+                            **(
+                                {"errorCode": event["error_code"]}
+                                if event.get("error_code")
+                                else {}
+                            ),
+                            **(
+                                {"errorDetails": event["details"]}
+                                if event.get("details")
+                                else {}
+                            ),
                             "source_details": agent_source_details,
                             "sources": agent_sources,
                             "search_results": agent_search_results,
@@ -2839,9 +2920,19 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             research_status="failed",
                         )
                         if JSON_OUTPUT:
-                            emit(path, {"success": False, "error": failure["error"], "pyramid": path})
+                            emit(
+                                path,
+                                {
+                                    "success": False,
+                                    "error": failure["error"],
+                                    "pyramid": path,
+                                },
+                            )
                         else:
-                            print(f"\nError: {failure['error']}\nPartial acquisition bundle: {path}", flush=True)
+                            print(
+                                f"\nError: {failure['error']}\nPartial acquisition bundle: {path}",
+                                flush=True,
+                            )
                         sys.exit(1)
                     if JSON_OUTPUT and not pyramid_mode:
                         payload = {

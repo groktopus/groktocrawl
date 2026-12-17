@@ -218,25 +218,59 @@ async def run_live(record: Any, app: Any):
             raise ValueError("search returned no usable sources")
         return tuple(result["urls"])
 
+    preserve = admitted.payload.get("preserve_html") is True
+
     async def acquire(url):
         async def fetch():
             with defer_source_capture():
                 result = await app.state.scraper_client.scrape(
-                    url, lightweight_only=True
+                    url,
+                    lightweight_only=True,
+                    **({"preserve_html": True} if preserve else {}),
                 )
+            retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            data = result.get("data") or {}
+            extra = {}
+            if (
+                preserve
+                and result.get("success")
+                and not result.get("warning")
+                and not is_block_flagged(result)
+                and data.get("markdown")
+                and data.get("preserved_html")
+            ):
+                try:
+                    async with asyncio.timeout(2):
+                        extra["capture"] = await record.artifact_authority.stage_html(
+                            uuid5(
+                                NAMESPACE_URL,
+                                f"groktocrawl-x:research-scope:{record.scope_id}",
+                            ),
+                            UUID(record.research_id),
+                            url,
+                            data.get("preserved_url") or url,
+                            data["markdown"],
+                            data["preserved_html"],
+                        )
+                except Exception:
+                    # Optional preservation may fail without invalidating acquisition.
+                    extra["capture"] = None
             return {
+                **extra,
                 "response": {
                     "success": result.get("success"),
                     "warning": bool(result.get("warning")),
                     "data": {"markdown": (result.get("data") or {}).get("markdown")},
                 },
                 "blocked": is_block_flagged(result),
-                "retrieved_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                "retrieved_at": retrieved_at,
             }
 
         result = await effect(
             "acquire:" + hashlib.sha256(url.encode()).hexdigest(), {"url": url}, fetch
         )
+        if preserve and result.get("capture"):
+            record.captures[url] = result["capture"]
         value = result["response"]
         if not value.get("success") or value.get("warning") or result["blocked"]:
             raise ValueError("source acquisition failed or was qualified")

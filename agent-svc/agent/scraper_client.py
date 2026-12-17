@@ -50,6 +50,7 @@ class ScraperClient:
         contents: dict | None = None,
         *,
         include_error_details: bool = True,
+        preserve_html: bool = False,
     ) -> dict:
         """Scrape a URL via the scraper service.
 
@@ -91,6 +92,8 @@ class ScraperClient:
         try:
             export_source = captures_sources()
             body: dict = {"url": url}
+            if preserve_html:
+                body["preserve_html"] = True
             if force_browser:
                 body["force_browser"] = True
             if lightweight_only:
