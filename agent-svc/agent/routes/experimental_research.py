@@ -799,12 +799,11 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                     record.durable_owner_id,
                     record.durable_generation,
                 )
-            # Do not begin publishing stale capture receipts after waiting for the lock.
+            # A stalled publisher may outlive optional staging. Keep the research.
             if record.captures and datetime.now(UTC).timestamp() >= (
-                claimed.created_at_ms / 1000
-                + execution_timeout_seconds(claimed.payload.get("policy_version"))
+                claimed.created_at_ms / 1000 + 3600
             ):
-                raise TimeoutError("capture publication deadline expired")
+                record.captures.clear()
             await _publish_run(record, result)
     except asyncio.CancelledError:
         # Shutdown/lease loss leaves running work reclaimable. A client cancel
