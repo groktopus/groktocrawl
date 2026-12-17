@@ -1379,7 +1379,6 @@ async def test_offline_export_uses_retained_capture_and_retries_only_publication
     base = "/experimental/research/v1"
 
     async def check_sweep():
-
         scope, research = uuid4(), uuid4()
         capture = await db.stage_html(scope, research, "url", "url", "md", "html")
         async with db._transaction() as conn:
@@ -1387,16 +1386,20 @@ async def test_offline_export_uses_retained_capture_and_retries_only_publication
                 "UPDATE research_staging.offline_captures SET staged_at=now()-interval '2 hours' WHERE capture_id=%s",
                 (capture,),
             )
+        fresh = await db.stage_html(scope, research, "new", "new", "md", "html")
+        query = "SELECT capture_id FROM research_staging.offline_captures WHERE research_id=%s"
         async with db._transaction() as conn:
             await db._lock_execution(conn, scope, research)
             await asyncio.wait_for(collect_exports(db, target), 5)
-            assert await (
-                await conn.execute(
-                    "SELECT 1 FROM research_staging.offline_captures WHERE capture_id=%s",
-                    (capture,),
-                )
-            ).fetchone()
+            assert len(await (await conn.execute(query, (research,))).fetchall()) == 2
         await collect_exports(db, target)
+        async with db._transaction() as conn:
+            rows = await (await conn.execute(query, (research,))).fetchall()
+            assert [str(row["capture_id"]) for row in rows] == [fresh]
+            await conn.execute(
+                "DELETE FROM research_staging.offline_captures WHERE research_id=%s",
+                (research,),
+            )
 
     async def wait(job):
         for _ in range(300):
