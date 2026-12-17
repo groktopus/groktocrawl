@@ -2,6 +2,16 @@
 
 Guide for AI coding agents working on the GroktoCrawl codebase.
 
+## Mandatory database migration convention
+
+Before changing a persistent schema, read and follow
+[ADR-0087](docs/adr/0087-automatic-additive-migrations.md).
+Register versioned upgrades and read-only verification with the owning service.
+Initialization SQL alone is insufficient. Include populated-volume, concurrency,
+failure, disabled-path and rollback evidence in the PR. Keep destructive work
+and engine upgrades operator-controlled. See the
+[implementation plan](docs/plans/automatic-migrations.md).
+
 ## Project Overview
 
 GroktoCrawl is a self-hosted, MIT-licensed alternative to Firecrawl. It implements the Firecrawl v2 API surface as a set of Python FastAPI services running in Docker.
