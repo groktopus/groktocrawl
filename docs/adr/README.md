@@ -123,3 +123,4 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full ADR workflow: when to 
 
 | 0084 | [Preserve provider-aware barrier diagnostics before extraction gates](0084-provider-aware-barrier-diagnostics.md) | accepted |
 | 0085 | [Add opt-in output destination adapters](0085-add-opt-in-output-destination-adapters.md) | proposed |
+| 0086 | [Package retained evidence for offline review](0086-package-retained-evidence-offline.md) | proposed |
