@@ -175,20 +175,14 @@ class JobStore:
     def __init__(self, redis_url: str = "redis://localhost:6379/0"):
         self.redis = Redis.from_url(redis_url, decode_responses=True)
 
-    def create_job(
-        self,
-        kind: str = "agent",
-        payload: dict | None = None,
-        *,
-        reserved_id: str | None = None,
-    ) -> str:
+    def create_job(self, kind: str = "agent", payload: dict | None = None) -> str:
         """Create a new job and return its ID."""
         from .outputs.service import routing_snapshot
 
         output_routing = routing_snapshot()
         if output_routing is not None:
             payload = {**(payload or {}), "output_routing": output_routing}
-        job_id = reserved_id or str(uuid.uuid4())
+        job_id = str(uuid.uuid4())
         meta = {
             "id": job_id,
             "kind": kind,
@@ -209,13 +203,7 @@ class JobStore:
                 "checkpoint": None,
             },
         }
-        if reserved_id:
-            if not self.redis.set(
-                f"job:{job_id}:meta", json.dumps(meta), ex=_default_ttl(), nx=True
-            ):
-                return ""
-        else:
-            self.redis.set(f"job:{job_id}:meta", json.dumps(meta), ex=_default_ttl())
+        self.redis.set(f"job:{job_id}:meta", json.dumps(meta), ex=_default_ttl())
         # Initialize atomic completed counter
         self.redis.set(_COMPLETED_KEY.format(id=job_id), 0, ex=_default_ttl())
         return job_id

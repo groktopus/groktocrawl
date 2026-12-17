@@ -69,10 +69,6 @@ GET /v2/session/{session_id}/documents/{ref_id}
 DELETE /v2/session/{session_id}/documents/{ref_id}
 DELETE /v2/session/{session_id}
 GET /experimental/research/v1/capabilities
-POST /experimental/research/v1/exports
-GET /experimental/research/v1/exports/{export_id}
-GET /experimental/research/v1/exports/{export_id}/download
-POST /experimental/research/v1/exports/{export_id}/retry
 POST /experimental/research/v1/runs
 GET /experimental/research/v1/runs/{run_id}
 GET /experimental/research/v1/runs/{run_id}/events
@@ -218,7 +214,6 @@ configured private model endpoint; it does not permit private scrape targets.
 - LOG_LEVEL
 - MCP_ALLOWED_HOSTS
 - MCP_ALLOWED_ORIGINS
-- MCP_PRIVATE_EXPORTS
 - MCP_GRANT_DEPENDENCY_DOSSIER
 - MCP_GRANT_JOBS
 - MCP_GRANT_RESEARCH

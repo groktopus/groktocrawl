@@ -6,13 +6,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
-from agent import auth
-from agent.experimental.export_jobs import Exports
-from agent.outputs.artifacts import PrivateDownload
 from agent.outputs.offline import Snapshot, build_bundle
-from agent.routes import offline_exports
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from tests.service.test_cli import _cli_ns
 
@@ -84,52 +78,3 @@ def test_cli_download_verifies_and_publishes_atomically(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         client.save_export(identity, str(tmp_path / "corrupt.zip"))
     assert list(tmp_path.iterdir()) == [dest]
-
-
-def test_private_route_requires_auth_and_live_scope(tmp_path, monkeypatch):
-    for flag in (
-        "EXPERIMENTAL_RESEARCH",
-        "EXPERIMENTAL_RESEARCH_RUNS",
-        "EXPERIMENTAL_RESEARCH_DURABLE",
-        "EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS",
-    ):
-        monkeypatch.setenv("FEATURE_" + flag, "true")
-    app = FastAPI()
-    app.include_router(offline_exports.router)
-    target = PrivateDownload("test", tmp_path / "artifacts", 1024)
-    app.state.output_service = SimpleNamespace(artifact_destination=target)
-    app.state.research_postgres_dsn = "fixture"
-    identity = uuid4()
-    ref = target.store(identity, b"fixture")
-    row = {
-        "export_id": identity,
-        "digest": ref.digest,
-        "delivery": "available",
-        "size": ref.size,
-    }
-    lookup = AsyncMock(return_value=row)
-    monkeypatch.setattr(Exports, "status", lookup)
-    monkeypatch.setattr(auth, "API_KEY", "fixture")
-    path = f"/experimental/research/v1/exports/{identity}/download"
-    client = TestClient(app)
-    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
-    headers = {"Authorization": "Bearer fixture"}
-    assert client.get(path, headers=headers).status_code == 403
-    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
-    assert client.get(path).status_code == 403
-    lookup.assert_not_called()
-    rejected = client.post(
-        "/experimental/research/v1/exports",
-        json={"run_id": str(uuid4())},
-        headers={
-            **headers,
-            "Idempotency-Key": "reject",
-            "X-GroktoCrawl-Output-Destinations": "lightrag",
-        },
-    )
-    assert rejected.status_code == 422 and "ZIP" in rejected.text
-    response = client.get(path, headers=headers)
-    assert response.content == b"fixture"
-    assert response.headers["cache-control"] == "private, no-store"
-    lookup.side_effect = offline_exports.UnavailableError()
-    assert client.get(path, headers=headers).status_code == 404

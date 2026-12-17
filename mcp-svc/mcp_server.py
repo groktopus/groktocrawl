@@ -1,7 +1,7 @@
 """MCP server exposing GroktoCrawl tools via Model Context Protocol.
 
 Uses FastMCP from the official mcp SDK (v1.x) with Streamable HTTP
-transport.  Defines 77 tools matching the GroktoCrawl agent-svc
+transport.  Defines 74 tools matching the GroktoCrawl agent-svc
 API surface, with proper readOnlyHint/destructiveHint annotations.
 
 Tool surface policy (see scripts/check-mcp-coverage.py): every agent-svc
@@ -576,89 +576,10 @@ async def research_capabilities() -> str:
     """Return the opt-in experimental research protocol capabilities."""
     result = await _client.experimental_research_capabilities()
     _ensure_success(result)
-    operations = result.get("operations", {})
-    if not _private_enabled():
-        operations.pop("offline_exports", None)
-    elif "offline_exports" in operations:
-        operations["offline_exports"].update(
-            resource_limit_bytes=_RESOURCE_LIMIT,
-            retrieval=["authenticated_download", "mcp_resource"],
-        )
-    return _resp(result)
-
-
-_RESOURCE_LIMIT = 2 * 1024 * 1024
-
-
-def _private_enabled() -> bool:
-    return bool(API_KEY and os.environ.get("MCP_PRIVATE_EXPORTS") == "single-principal")
-
-
-def _require_private() -> None:
-    if not _private_enabled():
-        raise ValueError("Private exports require a dedicated authenticated MCP server")
-
-
-@mcp.tool(annotations=_NEUTRAL)
-async def research_export_create(
-    run_id: str,
-    idempotency_key: str,
-    snapshots: list[str] | None = None,
-    formats: list[Literal["html", "markdown"]] | None = None,
-    packaging: Literal["zip"] = "zip",
-    webhook: str | None = None,
-) -> str:
-    """Create a private ZIP of retained evidence without reacquiring sources."""
-    _require_private()
-    body = {
-        "run_id": run_id,
-        "snapshots": snapshots,
-        "packaging": packaging,
-        "webhook": webhook,
-    }
-    if formats is not None:
-        body["formats"] = formats
-    result = await _client.offline_export(body, idempotency_key)
-    _ensure_success(result)
-    return _resp(result)
-
-
-@mcp.tool(annotations=_NEUTRAL)
-async def research_export_retry(
-    export_id: str, idempotency_key: str, webhook: str | None = None
-) -> str:
-    """Retry private publication with a new request key, reusing ready bytes."""
-    _require_private()
-    result = await _client.offline_export(
-        {"webhook": webhook}, idempotency_key, export_id
-    )
-    _ensure_success(result)
     return _resp(result)
 
 
 @mcp.tool(annotations=_RO)
-async def research_export_status(export_id: str) -> str:
-    """Inspect generation, delivery, omissions and authenticated retrieval options."""
-    _require_private()
-    result = await _client.offline_status(export_id)
-    _ensure_success(result)
-    if result.get("delivery") == "available":
-        if result["size"] <= _RESOURCE_LIMIT:
-            result["resource_uri"] = f"groktocrawl://exports/{export_id}"
-        result["cli"] = (
-            f"groktocrawl research export-download {export_id} --output evidence.zip"
-        )
-    return _resp(result)
-
-
-@mcp.resource("groktocrawl://exports/{export_id}", mime_type="application/zip")
-async def offline_archive(export_id: str) -> bytes:
-    """Read a small scoped archive through the authenticated download endpoint."""
-    _require_private()
-    return await _client.offline_bytes(export_id, _RESOURCE_LIMIT)
-
-
-@mcp.tool(annotations=_NEUTRAL)
 async def research_create(
     objective: str,
     idempotency_key: str,
@@ -666,7 +587,6 @@ async def research_create(
     seed_urls: list[str] | None = None,
     allowed_hosts: list[str] | None = None,
     source_mode: str | None = None,
-    preserve_html: bool = False,
 ) -> str:
     """Admit one bounded experimental research run.
 
@@ -680,14 +600,8 @@ async def research_create(
             "seed_urls": seed_urls or [],
             "allowed_hosts": allowed_hosts or [],
         }
-    if preserve_html:
-        _require_private()
     result = await _client.experimental_research_create(
-        objective,
-        idempotency_key,
-        webhook,
-        source_scope=source_scope,
-        **({"preserve_html": True} if preserve_html else {}),
+        objective, idempotency_key, webhook, source_scope=source_scope
     )
     _ensure_success(result)
     return _resp(result)

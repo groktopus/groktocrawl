@@ -18,7 +18,6 @@ from .followup import router as followup_router
 from .llmstxt import router as llmstxt_router
 from .map import router as map_router
 from .monitor import router as monitor_router
-from .offline_exports import router as offline_router
 from .parse import router as parse_router
 from .plan import router as plan_router
 from .research_memory import router as research_memory_router
@@ -51,6 +50,5 @@ router.include_router(parse_router)
 router.include_router(find_similar_router)
 router.include_router(enrich_router)
 router.include_router(experimental_research_router)
-router.include_router(offline_router)
 
 router.include_router(followup_router)

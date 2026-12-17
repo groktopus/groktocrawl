@@ -81,5 +81,3 @@ Its `submit` method receives a normalized document and HTTP client, and
 returns an acceptance, retryable refusal, failure, or unconfirmed outcome.
 Use the [test adapter](../../tests/service/test_output_destinations.py) as a
 minimal example.
-
-For private ZIP files, see [Offline evidence](offline-evidence.md). The artifact destination is independent of these text destinations.

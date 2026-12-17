@@ -93,7 +93,6 @@ Research-memory artifacts remain in Valkey; its vector index defaults to Qdrant 
 
 - [API guide](docs/guides/api.md) — authentication, jobs, SSE, webhooks, examples, and compatibility.
 - [Output destinations](docs/guides/output-destinations.md) — send scheduled reports and extracted pages to LightRAG.
-- [Offline evidence](docs/guides/offline-evidence.md) — privately download retained research as a browsable ZIP through the API, CLI or MCP.
 - [CLI guide](docs/guides/cli.md) — commands, global flags, and streaming/JSON output.
 - [Deployment and configuration](docs/guides/deployment.md) — services, profiles, configuration, security, and operations.
 - [Feature guides](docs/guides/features.md) — scraping, crawl, search, research, sessions, browser, monitors, parse, portal, and MCP.

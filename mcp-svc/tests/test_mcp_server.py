@@ -138,9 +138,9 @@ class TestToolDiscovery:
     """VAL-MCP-B01: tools/list returns the complete MCP tool surface."""
 
     async def test_tool_count(self):
-        """tools/list returns exactly 77 tools."""
+        """tools/list returns exactly 74 tools."""
         tools = await mcp.list_tools()
-        assert len(tools) == 77, f"Expected 77 tools, got {len(tools)}"
+        assert len(tools) == 74, f"Expected 74 tools, got {len(tools)}"
 
     async def test_all_tool_names(self):
         """All 52 expected tool names are present."""
@@ -162,9 +162,6 @@ class TestToolDiscovery:
             "followup_execute",
             "research_create",
             "research_status",
-            "research_export_create",
-            "research_export_status",
-            "research_export_retry",
             "research_cancel",
             "research_show",
             "research_artifact",

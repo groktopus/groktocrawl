@@ -1322,14 +1322,11 @@ class GroktocrawlClient:
         idempotency_key: str,
         webhook: str | None = None,
         source_scope: dict[str, Any] | None = None,
-        preserve_html: bool = False,
     ) -> dict:
         """Admit one bounded research run in the server-configured mode."""
         body: dict[str, Any] = {"objective": objective}
         if webhook is not None:
             body["webhook"] = webhook
-        if preserve_html:
-            body["preserve_html"] = True
         if source_scope is not None:
             body["source_scope"] = source_scope
         return await self._request_with_headers(
@@ -1360,51 +1357,6 @@ class GroktocrawlClient:
             )
         except Exception as exc:
             return self._error_result(str(exc))
-
-    async def offline_export(
-        self, body: dict, key: str, export_id: str | None = None
-    ) -> dict:
-        from uuid import UUID
-
-        path = "/experimental/research/v1/exports"
-        if export_id is not None:
-            path += f"/{UUID(export_id)}/retry"
-        return await self._request_with_headers(
-            "POST", path, body, {"Idempotency-Key": key}
-        )
-
-    async def offline_status(self, export_id: str) -> dict:
-        from uuid import UUID
-
-        return await self._get(f"/experimental/research/v1/exports/{UUID(export_id)}")
-
-    async def offline_bytes(self, export_id: str, limit: int) -> bytes:
-        import hashlib
-        from uuid import UUID
-
-        status = await self.offline_status(export_id)
-        if status.get("delivery") != "available" or not 0 < status["size"] <= limit:
-            raise ValueError(
-                "Resource unavailable or too large. Use authenticated CLI download."
-            )
-        client = await self._client_ctx()
-        async with client.stream(
-            "GET",
-            f"/experimental/research/v1/exports/{UUID(export_id)}/download",
-            follow_redirects=False,
-        ) as response:
-            response.raise_for_status()
-            data = bytearray()
-            async for chunk in response.aiter_bytes(65536):
-                if len(data) + len(chunk) > status["size"]:
-                    raise ValueError("Archive size exceeded")
-                data.extend(chunk)
-            if (
-                len(data) != status["size"]
-                or hashlib.sha256(data).hexdigest() != status["digest"]
-            ):
-                raise ValueError("Archive integrity failure")
-            return bytes(data)
 
     async def experimental_research_status(self, run_id: str) -> dict:
         return await self._get(f"/experimental/research/v1/runs/{run_id}")

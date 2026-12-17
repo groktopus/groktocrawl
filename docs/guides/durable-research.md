@@ -14,13 +14,6 @@ Persist the idempotency key before sending. Retrying the same scoped request ret
 
 New live admissions use policy `durable-live/5`, or `durable-live/6` when a source scope is supplied: at most three model-planned queries, eight total sources, 256,000 source bytes, 64 model calls and five minutes from admission. Selected retained evidence consumes the same source/byte budget and retains its original provenance. Planning, capture, drafting and review share that five-minute allowance. This is a finite execution limit, not a speed target or a guarantee of a complete answer. Earlier admissions retain their original overall and stage limits. There are no automatic model retries. See [ADR-0074](../adr/0074-use-a-five-minute-live-research-deadline.md) for the measured reason and rollback requirements.
 
-## Optional offline preservation
-
-Use `preserve_html: true` at admission only after configuring
-[private offline exports](offline-evidence.md). This retains eligible HTML from
-the same acquisition for later review. An export of previously retained research
-reports any missing HTML and never revisits the site.
-
 ## Source scope
 
 Pass an optional `source_scope` to bound discovery and citation. Unknown request
