@@ -57,6 +57,14 @@ Jobs are processed with `asyncio.create_task()` inside the API process. New reco
 
 The separate `/experimental/research/v1` live run path uses server-configured search, acquisition, and model clients when its four existing feature flags are enabled and the explicit development fixture flag is false. PostgreSQL schema16 retains source bytes and audited report sets; Valkey retains scoped admission, owner generations, operation intents/receipts, and terminal projections. Do not replace a failed or unknown external operation with an unrecorded retry. The worker renews ownership; claim, publication, and cancellation serialize on a scoped PostgreSQL advisory lock, and deletion fences late publication. Recovery checks committed PostgreSQL results before invoking any adapter. Legacy `/v2` jobs keep their separate contract. Read [ADR-0070](docs/adr/0070-execute-live-durable-research.md) before changing these boundaries.
 
+### Private offline evidence
+
+Keep response formats, opt-in capture, ZIP packaging and text delivery separate.
+The [offline guide](docs/guides/offline-evidence.md) covers the explicit schema 16
+extension, private volume and single-principal MCP setting. Preserve the scoped
+root check on every download. Test delivery retries against the same artifact
+and never invoke acquisition from export. LightRAG accepts text only.
+
 ### Research-memory storage
 
 Research-memory artifacts remain in Valkey; semantic vectors default to the
