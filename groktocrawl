@@ -966,11 +966,14 @@ class Client:
         idempotency_key: str,
         webhook: str | None = None,
         source_scope: dict[str, Any] | None = None,
+        preserve_html: bool = False,
     ) -> dict[str, Any]:
         """Admit one bounded research run in the server-configured mode."""
         body: dict[str, Any] = {"objective": objective}
         if webhook:
             body["webhook"] = webhook
+        if preserve_html:
+            body["preserve_html"] = True
         if source_scope is not None:
             body["source_scope"] = source_scope
         return self._request(
@@ -2434,8 +2437,53 @@ def cmd_research(client: Client, args: argparse.Namespace) -> None:
                 idempotency_key=args.idempotency_key,
                 webhook=args.webhook,
                 source_scope=source_scope,
+                **({"preserve_html": True} if args.preserve_html else {}),
             )
             emit(f"Research run admitted: {result.get('run_id', '?')}", result)
+        elif action in {"export", "export-status", "export-retry", "export-download"}:
+            from uuid import UUID
+
+            route = "/experimental/research/v1/exports"
+            try:
+                if action == "export":
+                    body = {
+                        "run_id": str(UUID(args.run_id)),
+                        "formats": args.format or ["html", "markdown"],
+                        "snapshots": args.snapshot,
+                        "webhook": args.webhook,
+                    }
+                    result = client._request(
+                        "POST",
+                        route,
+                        json_data=body,
+                        request_headers={"Idempotency-Key": args.idempotency_key},
+                    )
+                else:
+                    route += f"/{UUID(args.export_id)}"
+                    if action == "export-retry":
+                        result = client._request(
+                            "POST",
+                            route + "/retry",
+                            json_data={"webhook": args.webhook},
+                            request_headers={"Idempotency-Key": args.idempotency_key},
+                        )
+                    elif action == "export-status":
+                        result = client._request("GET", route)
+                        deadline = time.monotonic() + 120
+                        while (
+                            args.wait
+                            and time.monotonic() < deadline
+                            and not client.dry_run
+                            and result.get("delivery") == "pending"
+                        ):
+                            time.sleep(1)
+                            result = client._request("GET", route)
+                    else:
+                        client.save_export(args.export_id, args.output)
+                        result = {"path": args.output, "dry_run": client.dry_run}
+            except (ValueError, OSError) as exc:
+                die(str(exc))
+            emit(json.dumps(result, indent=2), result)
         elif action in {"status", "watch"}:
             if client.dry_run:
                 result = client.experimental_research_status(args.run_id)
@@ -4317,6 +4365,28 @@ def make_parser() -> argparse.ArgumentParser:
     p_research_create = p_research_sub.add_parser(
         "create", help="Admit a bounded research run"
     )
+    p_research_create.add_argument(
+        "--preserve-html",
+        action="store_true",
+        help="Preserve eligible HTML for private offline review",
+    )
+    for operation in ("export", "export-status", "export-retry", "export-download"):
+        command = p_research_sub.add_parser(
+            operation, help="Private offline evidence archive"
+        )
+        command.add_argument("run_id" if operation == "export" else "export_id")
+        if operation in {"export", "export-retry"}:
+            command.add_argument("--idempotency-key", required=True)
+            command.add_argument("--webhook")
+        if operation == "export":
+            command.add_argument("--snapshot", action="append")
+            command.add_argument(
+                "--format", action="append", choices=["markdown", "html"]
+            )
+        elif operation == "export-download":
+            command.add_argument("--output", required=True)
+        elif operation == "export-status":
+            command.add_argument("--wait", action="store_true")
     p_research_create.add_argument("objective", help="Research objective")
     p_research_create.add_argument(
         "--idempotency-key", required=True, help="Stable key for safe admission retries"

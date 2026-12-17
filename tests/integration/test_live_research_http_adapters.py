@@ -158,6 +158,14 @@ class LocalProviderTwin:
                                 "url": url,
                                 "markdown": body,
                                 "source": "local-digital-twin",
+                                **(
+                                    {
+                                        "preserved_html": "<h2>Original capture</h2><script>evil()</script>",
+                                        "preserved_url": url,
+                                    }
+                                    if payload.get("preserve_html")
+                                    else {}
+                                ),
                             },
                         },
                     )
@@ -1325,3 +1333,195 @@ async def test_output_limit_is_retained_through_http_status_and_restart(
             len(provider_twin.search_requests),
             len(provider_twin.capture_requests),
         )
+
+
+@pytest.mark.asyncio
+async def test_offline_export_uses_retained_capture_and_retries_only_publication(
+    durable_apps, provider_twin, monkeypatch, tmp_path
+):
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    from agent import auth
+    from agent.experimental.export_jobs import Exports, collect_exports
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.outputs.service import OutputService
+    from agent.routes import offline_exports
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    apps, _, _, _, _, cleanup, _ = durable_apps
+    app = apps[0]
+    key = "live-http-acceptance-owner"
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth, "API_KEY", key)
+    headers = {"Authorization": f"Bearer {key}"}
+    db = Exports(app.state.research_postgres_dsn)
+    await db.install_offline()
+    await db.install_offline()
+    app.include_router(offline_exports.router)
+    app.state.output_service = OutputService(
+        app.state.valkey_url,
+        json.dumps(
+            {
+                "artifact_destination": {
+                    "type": "private_download",
+                    "name": "fixture",
+                    "directory": str(tmp_path / "archives"),
+                }
+            }
+        ),
+    )
+    target = app.state.output_service.artifact_destination
+    store = app.state.job_store = JobStore(app.state.valkey_url)
+    tracker = app.state.task_tracker = TaskTracker()
+    app.state.job_executor = JobExecutionCoordinator(store, tracker, app)
+    base = "/experimental/research/v1"
+
+    async def check_sweep():
+
+        scope, research = uuid4(), uuid4()
+        capture = await db.stage_html(scope, research, "url", "url", "md", "html")
+        async with db._transaction() as conn:
+            await conn.execute(
+                "UPDATE research_staging.offline_captures SET staged_at=now()-interval '2 hours' WHERE capture_id=%s",
+                (capture,),
+            )
+        async with db._transaction() as conn:
+            await db._lock_execution(conn, scope, research)
+            await asyncio.wait_for(collect_exports(db, target), 5)
+            assert await (
+                await conn.execute(
+                    "SELECT 1 FROM research_staging.offline_captures WHERE capture_id=%s",
+                    (capture,),
+                )
+            ).fetchone()
+        await collect_exports(db, target)
+
+    async def wait(job):
+        for _ in range(300):
+            actual = store.get_job(job["job_id"])
+            if actual and actual["status"] != "processing":
+                return actual["status"]
+            await asyncio.sleep(0.05)
+        raise AssertionError("export worker did not terminate")
+
+    try:
+        await check_sweep()
+        async with (
+            local_http_api(app) as url,
+            httpx.AsyncClient(base_url=url, headers=headers) as client,
+        ):
+            response = await client.post(
+                base + "/runs",
+                json={"objective": next(iter(OBJECTIVES)), "preserve_html": True},
+                headers={"Idempotency-Key": "preserve-offline"},
+            )
+            assert response.status_code == 202, response.text
+            run = response.json()
+            cleanup.append(run["research_id"])
+            state = await _terminal(client, run["status_url"])
+            assert state["state"] == "completed", state
+            before = (
+                len(provider_twin.capture_requests),
+                len(provider_twin.model_requests),
+            )
+            assert provider_twin.capture_requests[-1]["preserve_html"]
+            assert "Original capture" not in json.dumps(provider_twin.model_requests)
+            body = {"run_id": run["run_id"]}
+            path = base + "/exports"
+
+            async def create():
+                reply = await client.post(
+                    path, json=body, headers={"Idempotency-Key": "export-one"}
+                )
+                assert reply.status_code == 202, reply.text
+                return reply.json()
+
+            def outage(*args):
+                raise OSError("fixture publication unavailable")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(target, "open_verified", outage)
+                first, second = await asyncio.gather(create(), create())
+                assert first == second
+                assert await wait(first) == "failed"
+            status = first["status_url"]
+            failed = (await client.get(status)).json()
+            assert (failed["generation"], failed["delivery"]) == ("ready", "failed"), (
+                failed
+            )
+            original = list(target.directory.glob("gc-*.zip"))
+            assert len(original) == 1
+            inode = original[0].stat().st_ino
+            with monkeypatch.context() as patch:
+                patch.setattr(target, "store", outage)
+                for i in range(2):
+                    retry = await client.post(
+                        status + "/retry",
+                        json={},
+                        headers={"Idempotency-Key": f"retry-{i}"},
+                    )
+                    assert retry.status_code == 202, retry.text
+                    assert await wait(retry.json()) == "completed"
+            assert original[0].stat().st_ino == inode
+            assert before == (
+                len(provider_twin.capture_requests),
+                len(provider_twin.model_requests),
+            )
+            ready = (await client.get(status)).json()
+            archive = await client.get(ready["download_url"])
+            assert (
+                hashlib.sha256(archive.content).hexdigest()
+                == ready["digest"]
+                == failed["digest"]
+            )
+            with ZipFile(BytesIO(archive.content)) as bundle:
+                page = bundle.read("sources/0001/index.html")
+                assert b"Original capture" in page and b"evil()" not in page
+            from tests.service.test_cli import _cli_ns
+
+            monkeypatch.setenv("GROKTOCRAWL_API_KEY", key)
+            cli = _cli_ns["Client"](server=url)
+            destination = tmp_path / "download.zip"
+            await asyncio.to_thread(
+                cli.save_export, first["export_id"], str(destination)
+            )
+            assert destination.read_bytes() == archive.content
+            monkeypatch.syspath_prepend(
+                str(Path(__file__).resolve().parents[2] / "mcp-svc")
+            )
+            from groktocrawl_client import GroktocrawlClient
+
+            mcp_client = GroktocrawlClient(base_url=url, api_key=key)
+            try:
+                assert (
+                    await mcp_client.offline_bytes(first["export_id"], 2 * 1024 * 1024)
+                    == archive.content
+                )
+            finally:
+                await mcp_client.close()
+            wrong = await client.get(
+                ready["download_url"], headers={"Authorization": "Bearer wrong"}
+            )
+            assert wrong.status_code == 403
+            conflict = await client.post(
+                path,
+                json={**body, "formats": ["html"]},
+                headers={"Idempotency-Key": "export-one"},
+            )
+            assert conflict.status_code == 409
+            single = await client.post(
+                path,
+                json={**body, "snapshots": ["source-1"], "formats": ["html"]},
+                headers={"Idempotency-Key": "single"},
+            )
+            assert await wait(single.json()) == "completed"
+            await client.delete(base + "/research/" + run["research_id"])
+            assert (await client.get(ready["download_url"])).status_code == 404
+            await collect_exports(db, target)
+            assert not target.stored_ids()
+    finally:
+        await tracker.shutdown()
+        store.redis.close()
+        await app.state.output_service.redis.aclose()

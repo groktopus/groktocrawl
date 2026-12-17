@@ -95,13 +95,22 @@ contract](specs/pagewise-pdf-extraction.md) and [rollout runbook](runbooks/pagew
 These are target contracts until the implementation and production verification
 are recorded; the current synchronous parse route alone is not resumable.
 
-## Proposed output destinations
+## Output destinations
 
 [ADR-0085](adr/0085-add-opt-in-output-destination-adapters.md) proposes an opt-in
 dispatcher for published syntheses and extracted pages. Its diagram shows the
 handoff from scheduled research or direct collection to a LightRAG adapter.
 The [output destination specification](specs/output-destinations.spec.md)
 defines the proposed routing and delivery behavior.
+
+[Offline evidence](guides/offline-evidence.md) uses an independent private
+destination in the same output configuration. Opt-in HTML capture stores bytes
+in the schema 16 offline extension and a reference in the acquisition receipt.
+A leased Valkey job builds a deterministic ZIP on a private volume. PostgreSQL
+tracks generation, publication and the current research lifetime. Each download
+checks scope, retention and file integrity. The API, CLI and MCP use the same
+export record. The text queue never transports archives. See
+[ADR-0086](adr/0086-package-retained-evidence-offline.md) for the tradeoffs.
 
 ## Scraping pipeline
 
