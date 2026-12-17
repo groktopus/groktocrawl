@@ -267,3 +267,19 @@ def test_unknown_legacy_policy_and_incomplete_page():
         )
         == "unknown"
     )
+
+
+def test_scope_controls_title_identity_and_unknown_coverage():
+    data = observed()
+    data.pages = data.pages[:2]
+    for i, page in enumerate(data.pages):
+        page.final_url = ROOT + "same?q=" + str(i)
+        page.links = []
+        page.images = None
+        page.headings = None
+    report = audit.analyze(
+        {"id": "policy", "payload": {"ignore_query_parameters": True}}, data
+    )
+    assert report.coverage.partial
+    assert report.summary["duplicate_title"] == 0
+    assert audit.analyze(META, data).summary["duplicate_title"] == 1

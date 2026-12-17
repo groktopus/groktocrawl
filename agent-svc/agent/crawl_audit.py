@@ -299,7 +299,7 @@ def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Fin
     for page in pages:
         if page.title and page.title.strip() and page.metadata_source == "discovery":
             groups[" ".join(page.title.casefold().split())].add(
-                page.final_url or page.url
+                identity(page.final_url or page.url)
             )
         if page.images and page.images.missing:
             add("missing_alt", [page.url], count=page.images.missing)
@@ -406,6 +406,7 @@ def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAud
         or omissions
         or evidence.reason
         or not pages
+        or any(p.images is None or p.links is None or p.headings is None for p in pages)
         or any(
             p.outcome not in ("retained", "duplicate_content", "duplicate_canonical")
             for p in pages
