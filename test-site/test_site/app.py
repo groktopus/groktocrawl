@@ -843,3 +843,33 @@ async def gutendex_book(book_id: int):
             "download_count": 51000,
         }
     )
+
+
+@app.get("/responsive-images", response_class=HTMLResponse)
+async def responsive_images():
+    """Art-directed image plus a static fallback, entirely on the fixture origin."""
+    return (
+        """<!doctype html><html><head><base href="/variants/">
+    <title>Responsive garden field notes</title></head><body><article>
+    <h1>Choosing a garden photograph</h1>
+    <picture>
+      <source media="(min-width: 1px)" type="image/svg+xml" srcset="screen.svg 1x">
+      <img src="small.svg" srcset="large.svg 1200w" alt="Lettuce" width="64" height="64">
+    </picture><img alt="Seedling" srcset="seed.svg 1x, seed-large.svg 2x">
+    """
+        + "".join(
+            f"<p>Field note {i}. Young lettuce leaves grow in a shallow tray beside the window. "
+            "The photograph shows the new leaves and the roots developing below the surface.</p>"
+            for i in range(8)
+        )
+        + "</article></body></html>"
+    )
+
+
+@app.get("/variants/{name}.svg")
+async def responsive_asset(name: str):
+    return Response(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'
+        '<circle cx="32" cy="32" r="20" fill="green"/></svg>',
+        media_type="image/svg+xml",
+    )

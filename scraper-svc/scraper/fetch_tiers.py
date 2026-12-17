@@ -249,9 +249,49 @@ async def _is_private_url(url: str) -> tuple[bool, str]:
     return (True, "Private or internal URL") if is_private_host(url) else (False, "")
 
 
+# Capture the DOM and browser choices together. No DOM mutation, new context,
+# additional navigation, or candidate requests. A changed DOM loses only hints.
+_IMAGE_SNAPSHOT = """(() => {
+    const images = [];
+    let remaining = 524288;
+    if (document.images.length <= 4096) {
+        for (const img of document.images) {
+            const src = img.getAttribute("src") || "";
+            const set = img.getAttribute("srcset") || "";
+            const current = img.currentSrc || "";
+            remaining -= src.length + set.length + current.length;
+            if (remaining < 0) { images.length = 0; break; }
+            images.push({src, set, current});
+        }
+    }
+    return {html: document.documentElement.outerHTML, images};
+})()"""
+
+
+def _image_hints(snapshot: object, html: str) -> dict:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("html"), str):
+        return {}
+    if not snapshot["html"] or not html.endswith(snapshot["html"]):
+        return {}
+    images = snapshot.get("images")
+    if (
+        not isinstance(images, list)
+        or len(images) > 4096
+        or not all(
+            isinstance(item, dict)
+            and all(isinstance(item.get(key), str) for key in ("src", "set", "current"))
+            for item in images
+        )
+    ):
+        return {}
+    return {"_observed_images": images}
+
+
 async def _playwright_fetch_with_proxy(
     url: str,
     proxy: dict | None,
+    *,
+    capture_images: bool = False,
 ) -> dict | None:
     """Run one bounded browser lifecycle, retaining capacity if cleanup is uncertain."""
     readiness = browser_readiness()
@@ -282,7 +322,12 @@ async def _playwright_fetch_with_proxy(
         if readiness["admission"] != "available":
             raise BrowserUnavailableError(str(readiness["reason"]))
         operation = asyncio.create_task(
-            _playwright_fetch_unbounded(url, proxy), name="scraper-playwright-lifecycle"
+            (
+                _playwright_fetch_unbounded(url, proxy, capture_images=True)
+                if capture_images
+                else _playwright_fetch_unbounded(url, proxy)
+            ),
+            name="scraper-playwright-lifecycle",
         )
         done, _ = await asyncio.wait(
             {operation}, timeout=_BROWSER_LIFECYCLE_TIMEOUT_SECONDS
@@ -358,6 +403,8 @@ async def _playwright_fetch_with_proxy(
 async def _playwright_fetch_unbounded(
     url: str,
     proxy: dict | None,
+    *,
+    capture_images: bool = False,
 ) -> dict | None:
     """Inner playwright fetch, called with or without proxy.
 
@@ -730,8 +777,18 @@ async def _playwright_fetch_unbounded(
                                 "source": "barrier-detection",
                                 "url": url,
                             }
+                        hints = {}
+                        if capture_images:
+                            try:
+                                hints = _image_hints(
+                                    await page.evaluate(_IMAGE_SNAPSHOT), html
+                                )
+                            except Exception:
+                                logger.debug("Image selection unavailable after render")
                         await store_cookies(url, context)
                         return {
+                            **hints,
+                            **({"_image_url": page.url} if capture_images else {}),
                             "markdown": markdown,
                             "source": "playwright",
                             "url": url,
@@ -860,7 +917,9 @@ async def fetch_via_content_negotiation(
     return None
 
 
-async def fetch_via_playwright(url: str) -> dict | None:
+async def fetch_via_playwright(
+    url: str, *, capture_images: bool = False
+) -> dict | None:
     """Tier 3: Render with stealth Playwright, then extract main content.
 
     Uses the same stealth configuration as browser-svc to avoid headless
@@ -876,8 +935,9 @@ async def fetch_via_playwright(url: str) -> dict | None:
     # In protected capture mode, never run page JavaScript in the scraper
     # process: it shares application/control connectivity. Delegate the same
     # navigation through the isolated browser renderer instead.
+    image_options = {"capture_images": True} if capture_images else {}
     if protected_source_mode():
-        return await _fetch_via_browser_svc(url)
+        return await _fetch_via_browser_svc(url, **image_options)
 
     try:
         pw_proxy = _get_playwright_proxy()
@@ -886,7 +946,7 @@ async def fetch_via_playwright(url: str) -> dict | None:
         # from unreachable proxies trigger the fail-open retry rather than
         # falling through to the generic "Tier 3 miss" handler
         try:
-            result = await _playwright_fetch_with_proxy(url, pw_proxy)
+            result = await _playwright_fetch_with_proxy(url, pw_proxy, **image_options)
         except Exception as e:
             if pw_proxy is None:
                 raise  # re-raise so outer handler can classify as browser_error
@@ -909,7 +969,7 @@ async def fetch_via_playwright(url: str) -> dict | None:
                 proxy_identity,
                 url,
             )
-            result = await _playwright_fetch_with_proxy(url, None)
+            result = await _playwright_fetch_with_proxy(url, None, **image_options)
             if result is not None:
                 result["_proxy_failover"] = True
                 result["_proxy_identity"] = proxy_identity
@@ -978,7 +1038,9 @@ _BROWSER_HTTP_TIMEOUT_SECONDS = _BROWSER_NAVIGATION_TIMEOUT_MS / 1000 + 10
 _BROWSER_CLEANUP_TIMEOUT_SECONDS = 20
 
 
-async def _fetch_via_browser_svc(url: str) -> dict | None:
+async def _fetch_via_browser_svc(
+    url: str, *, capture_images: bool = False
+) -> dict | None:
     """Fallback: use the browser-svc API to navigate and extract content.
 
     The browser-svc's Playwright configuration is able to handle sites
@@ -1030,11 +1092,18 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                 return _fallback_failure(url, "browser-svc", "extraction_failed")
 
             result = content_resp.json()["result"]
+            hints: dict = {}
             html = (
-                (await _get_browser_page_content(browser_svc_url, session_id))
+                (
+                    await _get_browser_page_content(browser_svc_url, session_id, hints)
+                    if capture_images
+                    else await _get_browser_page_content(browser_svc_url, session_id)
+                )
                 if result.get("html_length")
                 else ""
             )
+            if capture_images:
+                hints.update(_image_html=html, _image_url=result.get("url") or url)
             barrier = _classify_barrier(
                 str(navigation_result.get("title") or ""),
                 url,
@@ -1102,6 +1171,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": text,
                         "source": "browser-svc",
                         "url": url,
+                        **hints,
                     }
 
             # Fallback: get HTML and convert to markdown
@@ -1151,6 +1221,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": markdown,
                         "source": "browser-svc",
                         "url": url,
+                        **hints,
                     }
 
             if type(navigation_status) is int and navigation_status >= 400:
@@ -1176,7 +1247,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
 
 
 async def _get_browser_page_content(
-    browser_svc_url: str, session_id: str
+    browser_svc_url: str, session_id: str, hints: dict | None = None
 ) -> str | None:
     """Get the full page HTML from a browser-svc session via executeScript."""
     try:
@@ -1187,11 +1258,19 @@ async def _get_browser_page_content(
                 f"{browser_svc_url}/browsers/{session_id}/execute",
                 json={
                     "action": "executeScript",
-                    "script": "document.documentElement.outerHTML",
+                    "script": _IMAGE_SNAPSHOT
+                    if hints is not None
+                    else "document.documentElement.outerHTML",
                 },
             )
             if resp.json().get("success"):
-                return resp.json()["result"].get("script_result", "")
+                value = resp.json()["result"].get("script_result", "")
+                if hints is not None and isinstance(value, dict):
+                    html = value.get("html")
+                    if isinstance(html, str):
+                        hints.update(_image_hints(value, html))
+                        return html
+                return value if isinstance(value, str) else None
     except Exception:
         pass
     return None

@@ -593,7 +593,10 @@ async def smart_scrape(
         if blocked:
             return blocked
 
-        result = await fetch_via_playwright(url)
+        if scrape_options and "images" in scrape_options.get("formats", []):
+            result = await fetch_via_playwright(url, capture_images=True)
+        else:
+            result = await fetch_via_playwright(url)
         if result:
             if result.get("error_code") == "HTTP_STATUS_ERROR":
                 return await _enrich_with_politeness(result, url)

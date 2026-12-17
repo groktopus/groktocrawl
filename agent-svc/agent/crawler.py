@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import collections.abc
 import contextlib
+import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -923,18 +925,30 @@ class CrawlEngine:
             self._last_scrape_start = time.monotonic()
 
             # ── Cache check ──────────────────────────────────────
-            cache_max_age_ms: int | None = None
-            cache_min_age_ms: int | None = None
-            if self.options.scrape_options:
-                cache_max_age_ms = self.options.scrape_options.get("max_age")
-                cache_min_age_ms = self.options.scrape_options.get("min_age")
+            opts = self.options.scrape_options or {}
+            cache_max_age_ms = opts.get("maxAge", opts.get("max_age"))
+            cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
+            wants_images = "images" in opts.get("formats", [])
+            cache_url = url
+            if wants_images and (cache_max_age_ms or cache_min_age_ms):
+                # Legacy URL-only entries cannot establish image coverage. Keep
+                # age policy out of the identity so minAge can read maxAge writes.
+                projection = {
+                    k: v
+                    for k, v in opts.items()
+                    if k not in ("maxAge", "minAge", "max_age", "min_age")
+                }
+                digest = hashlib.sha256(
+                    json.dumps(projection, sort_keys=True).encode()
+                ).hexdigest()
+                cache_url = f"images-v1:{digest}:{url}"
 
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (
                 cache_max_age_ms is not None or cache_min_age_ms is not None
             ):
                 use_cached, cached_data, cache_err = self.crawl_cache.check_cache(
-                    url,
+                    cache_url,
                     max_age_ms=cache_max_age_ms,
                     min_age_ms=cache_min_age_ms,
                 )
@@ -1053,7 +1067,7 @@ class CrawlEngine:
                     and cache_max_age_ms > 0
                     and result.get("success")
                 ):
-                    self.crawl_cache.set(url, result, ttl_ms=cache_max_age_ms)
+                    self.crawl_cache.set(cache_url, result, ttl_ms=cache_max_age_ms)
 
             if not result.get("success"):
                 error_msg = result.get("error", "Unknown scrape error")
@@ -1262,6 +1276,9 @@ class CrawlEngine:
                 "scraped_at": scraped_at,
                 "duration_ms": scrape_duration_ms,
             }
+
+            if wants_images and isinstance(data.get("images"), list):
+                page["images"] = data["images"]
 
             # ── Content-level dedup checks ──────────────────────────
             # Layer 2: Canonical tag check (runs first).

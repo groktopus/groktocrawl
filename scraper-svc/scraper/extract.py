@@ -9,6 +9,7 @@ import logging
 import re
 from dataclasses import dataclass
 
+from .responsive_images import DiscoveredImage, discover_images
 from .settings import load_settings
 
 logger = logging.getLogger(__name__)
@@ -628,7 +629,9 @@ def filter_sections(
 # ── Extras extraction ──────────────────────────────────────────
 
 
-def extract_extras(html: str, options) -> dict:
+def extract_extras(
+    html: str, options, *, records: list[DiscoveredImage] | None = None
+) -> dict:
     """Extract links, images, and code blocks from raw HTML.
 
     Args:
@@ -681,9 +684,9 @@ def extract_extras(html: str, options) -> dict:
     # ── Image links ────────────────────────────────────────────
     if options.imageLinks is not None and options.imageLinks > 0:
         images: list[str] = []
-        for img in soup.find_all("img", src=True):
-            src: str = str(img["src"]).strip()  # type: ignore
-            if not src or src.startswith("data:"):
+        for record in records if records is not None else discover_images(html):
+            src = record.select_primary_url(remove_data=True)
+            if not src:
                 continue
             if src not in images:
                 images.append(src)
@@ -725,74 +728,40 @@ def extract_images(
     html: str,
     base_url: str = "",
     remove_base64_images: bool = False,
+    *,
+    records: list[DiscoveredImage] | None = None,
 ) -> list[dict]:
-    """Extract structured image metadata from raw HTML.
-
-    Parses ``<img>`` tags from the DOM, capturing ``src``, ``alt``,
-    ``width``, ``height``, and their document-order position.
-    Relative URLs are resolved against ``base_url`` when provided.
-    When ``remove_base64_images`` is True, data URIs are excluded
-    from the output.
-
-    Args:
-        html: Raw HTML string from the page.
-        base_url: Page URL used to resolve relative image sources.
-        remove_base64_images: When True, skip ``data:image/...`` URIs.
-
-    Returns:
-        List of dicts with keys: ``url``, ``alt``, ``width``,
-        ``height``, ``position``.
-    """
-    try:
-        from urllib.parse import urljoin
-
-        from bs4 import BeautifulSoup
-    except ImportError:
-        logger.warning("BeautifulSoup not available for image extraction")
-        return []
-
-    if not html or not html.strip():
-        return []
-
-    soup = BeautifulSoup(html, "html.parser")
+    """Project one record per usable img, retaining the legacy five fields."""
     images: list[dict] = []
-    position = 0
-
-    for img in soup.find_all("img"):
-        src = str(img.get("src") or "").strip()
+    for record in records if records is not None else discover_images(html, base_url):
+        src = record.select_primary_url(remove_base64_images)
         if not src:
             continue
-
-        if remove_base64_images and src.startswith("data:"):
-            continue
-
-        if base_url and not src.startswith(("http:", "https:", "data:")):
-            with contextlib.suppress(Exception):
-                src = urljoin(base_url, src)
-
-        width = None
-        height = None
-        for attr_name in ("width",):
-            raw = img.get(attr_name)
-            if raw is not None:
-                with contextlib.suppress(ValueError, TypeError):
-                    width = int(str(raw))
-
-        for attr_name in ("height",):
-            raw = img.get(attr_name)
-            if raw is not None:
-                with contextlib.suppress(ValueError, TypeError):
-                    height = int(str(raw))
-
-        position += 1
-        images.append(
-            {
-                "url": src,
-                "alt": str(img.get("alt") or "").strip(),
-                "width": width,
-                "height": height,
-                "position": position,
-            }
-        )
-
+        img = record.tag
+        image: dict = {
+            "url": src,
+            "alt": str(img.get("alt") or "").strip(),
+            "width": None,
+            "height": None,
+            "position": len(images) + 1,
+        }
+        for key in ("width", "height"):
+            with contextlib.suppress(ValueError):
+                image[key] = int(str(img.get(key)))
+        variants = [
+            {key: value for key, value in vars(candidate).items() if value is not None}
+            for candidate in record.sources + record.own
+            if not (remove_base64_images and candidate.url.lower().startswith("data:"))
+        ]
+        if variants:
+            image["variants"] = variants
+        if (
+            record.current
+            and (variants or record.current != src)
+            and not (
+                remove_base64_images and record.current.lower().startswith("data:")
+            )
+        ):
+            image["currentSrc"] = record.current
+        images.append(image)
     return images
