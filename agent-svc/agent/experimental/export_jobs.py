@@ -42,7 +42,7 @@ class Exports(OfflineStorage):
         revision: str,
         key: str,
         webhook: str | None,
-    ) -> tuple[UUID, UUID]:
+    ) -> tuple[UUID, UUID, bool]:
         key_hash = digest(key.encode())
         payload_hash = digest(
             json.dumps([str(run), selection, revision, webhook]).encode()
@@ -86,7 +86,8 @@ class Exports(OfflineStorage):
                     """INSERT INTO research_staging.offline_requests
                 (scope_id,request_digest,export_id,payload_digest,job_id) VALUES (%s,%s,%s,%s,%s)
                 ON CONFLICT(scope_id,request_digest) DO UPDATE SET request_digest=excluded.request_digest
-                RETURNING export_id,payload_digest,job_id""",
+                RETURNING export_id,payload_digest,job_id,
+                    requested_at > now() - interval '24 hours' AS within_job_window""",
                     (scope, key_hash, row["export_id"], payload_hash, uuid4()),
                 )
             ).fetchone()
@@ -96,7 +97,7 @@ class Exports(OfflineStorage):
                 or request["export_id"] != row["export_id"]
             ):
                 raise ExportConflictError
-            return row["export_id"], request["job_id"]
+            return row["export_id"], request["job_id"], request["within_job_window"]
 
     @staticmethod
     async def _lookup(
@@ -215,7 +216,7 @@ class Exports(OfflineStorage):
             await asyncio.to_thread(self._verify, target, reference(row))
             await self._lookup(conn, scope, identity, target.revision)
             await conn.execute(
-                "UPDATE research_staging.offline_exports SET delivery='available' WHERE export_id=%s",
+                "UPDATE research_staging.offline_exports SET delivery='available',failure=NULL WHERE export_id=%s",
                 (identity,),
             )
 
@@ -224,13 +225,13 @@ class Exports(OfflineStorage):
         with target.open_verified(ref):
             pass
 
-    async def failed(self, scope: UUID, identity: UUID) -> None:
+    async def failed(self, scope: UUID, identity: UUID, reason: str) -> None:
         async with self._transaction() as conn:
             await conn.execute(
                 """UPDATE research_staging.offline_exports SET
                 generation=CASE WHEN generation='ready' THEN generation ELSE 'failed' END,
-                delivery='failed' WHERE scope_id=%s AND export_id=%s AND delivery!='available'""",
-                (scope, identity),
+                delivery='failed',failure=%s WHERE scope_id=%s AND export_id=%s AND delivery!='available'""",
+                (reason, scope, identity),
             )
 
 
@@ -250,20 +251,34 @@ async def process_export(app: Any, job_id: str, payload: dict[str, Any]) -> None
         or os.environ.get("DURABLE_RESEARCH_POSTGRES_DSN", "")
     )
     try:
+        if (
+            payload.get("version") != 1
+            or payload.get("media_type") != "application/zip"
+        ):
+            raise UnavailableError
         target = app.state.output_service.artifact_destination
         if (
             not auth.AUTH_ENABLED
             or not _artifact_authority_enabled()
             or not target
+            or payload["media_type"] not in target.accepts
             or target.revision != payload["revision"]
         ):
             raise UnavailableError
         await db.generate(scope, identity, target)
         await db.publish(scope, identity, target)
-    except Exception:
-        with contextlib.suppress(Exception):
-            await db.failed(scope, identity)
+    except Exception as exc:
         error = "Offline export unavailable. Inspect generation and delivery status."
+        if isinstance(exc, ValueError) and str(exc) in {
+            "no selected representation available",
+            "source count",
+            "archive exceeds budget",
+            "evidence exceeds input budget",
+            "evidence input exceeds budget",
+        }:
+            error = str(exc)
+        with contextlib.suppress(Exception):
+            await db.failed(scope, identity, error)
         intent = build_webhook_intent(
             callback, "failed", job_id, result, success=False, error=error
         )

@@ -38,7 +38,11 @@ class OfflineStorage(SourceStore):
                 )
             ).fetchone()
             if not row or not row["installed"]:
-                sql = Path(__file__).with_name("migrations").joinpath("offline_v1.sql")
+                sql = (
+                    Path(__file__)
+                    .with_name("migrations")
+                    .joinpath("optional", "offline_v1.sql")
+                )
                 await conn.execute(sql.read_text(), prepare=False)
             await self._check_extension(conn)
 

@@ -228,6 +228,7 @@ async def run_live(record: Any, app: Any):
                     lightweight_only=True,
                     **({"preserve_html": True} if preserve else {}),
                 )
+            retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             data = result.get("data") or {}
             extra = {}
             if (
@@ -239,17 +240,18 @@ async def run_live(record: Any, app: Any):
                 and data.get("preserved_html")
             ):
                 try:
-                    extra["capture"] = await record.artifact_authority.stage_html(
-                        uuid5(
-                            NAMESPACE_URL,
-                            f"groktocrawl-x:research-scope:{record.scope_id}",
-                        ),
-                        UUID(record.research_id),
-                        url,
-                        data.get("preserved_url") or url,
-                        data["markdown"],
-                        data["preserved_html"],
-                    )
+                    async with asyncio.timeout(2):
+                        extra["capture"] = await record.artifact_authority.stage_html(
+                            uuid5(
+                                NAMESPACE_URL,
+                                f"groktocrawl-x:research-scope:{record.scope_id}",
+                            ),
+                            UUID(record.research_id),
+                            url,
+                            data.get("preserved_url") or url,
+                            data["markdown"],
+                            data["preserved_html"],
+                        )
                 except Exception:
                     # Optional preservation may fail without invalidating acquisition.
                     extra["capture"] = None
@@ -261,7 +263,7 @@ async def run_live(record: Any, app: Any):
                     "data": {"markdown": (result.get("data") or {}).get("markdown")},
                 },
                 "blocked": is_block_flagged(result),
-                "retrieved_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                "retrieved_at": retrieved_at,
             }
 
         result = await effect(

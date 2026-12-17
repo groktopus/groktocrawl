@@ -118,6 +118,16 @@ def test_private_route_requires_auth_and_live_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     assert client.get(path).status_code == 403
     lookup.assert_not_called()
+    rejected = client.post(
+        "/experimental/research/v1/exports",
+        json={"run_id": str(uuid4())},
+        headers={
+            **headers,
+            "Idempotency-Key": "reject",
+            "X-GroktoCrawl-Output-Destinations": "lightrag",
+        },
+    )
+    assert rejected.status_code == 422 and "ZIP" in rejected.text
     response = client.get(path, headers=headers)
     assert response.content == b"fixture"
     assert response.headers["cache-control"] == "private, no-store"

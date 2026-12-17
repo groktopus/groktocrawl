@@ -80,6 +80,8 @@ async def lookup(request: Request, export_id: UUID):
 
 async def start(request: Request, run: UUID, selection: str, webhook: str | None):
     db, scope, target = context(request)
+    if "X-GroktoCrawl-Output-Destinations" in request.headers:
+        raise HTTPException(422, "Text destinations cannot receive ZIP exports")
     key = request.headers.get("Idempotency-Key", "").strip()
     if not 1 <= len(key) <= 200:
         raise HTTPException(400, "Idempotency-Key required")
@@ -91,7 +93,7 @@ async def start(request: Request, run: UUID, selection: str, webhook: str | None
         except WebhookDestinationValidationError as exc:
             raise HTTPException(422, "Invalid webhook") from exc
     try:
-        identity, job = await db.admit(
+        identity, job, within_job_window = await db.admit(
             scope, run, selection, target.revision, key, webhook
         )
     except ExportConflictError as exc:
@@ -103,6 +105,8 @@ async def start(request: Request, run: UUID, selection: str, webhook: str | None
     except Exception as exc:
         raise HTTPException(503, "Export storage unavailable") from exc
     payload = {
+        "version": 1,
+        "media_type": "application/zip",
         "scope": str(scope),
         "export_id": str(identity),
         "revision": target.revision,
@@ -110,7 +114,7 @@ async def start(request: Request, run: UUID, selection: str, webhook: str | None
     }
     store = request.app.state.job_store
     job_id = str(job)
-    created = await asyncio.to_thread(
+    created = within_job_window and await asyncio.to_thread(
         store.create_job, "offline_export", payload, reserved_id=job_id
     )
     if created:
@@ -160,6 +164,7 @@ async def export_status(export_id: UUID, request: Request):
                 "delivery",
                 "expires_at",
                 "omissions",
+                "failure",
                 "size",
                 "digest",
             )

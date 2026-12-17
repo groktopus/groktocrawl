@@ -28,6 +28,7 @@ CREATE TABLE research_staging.offline_exports (
     revision text NOT NULL,
     generation text NOT NULL CHECK(generation IN ('pending','ready','failed')),
     delivery text NOT NULL CHECK(delivery IN ('pending','available','failed')),
+    failure text,
     digest text,
     size integer,
     omissions jsonb NOT NULL DEFAULT '[]',
@@ -40,6 +41,7 @@ CREATE TABLE research_staging.offline_exports (
 CREATE TABLE research_staging.offline_requests (
     scope_id uuid NOT NULL,
     request_digest text NOT NULL,
+    requested_at timestamptz NOT NULL DEFAULT now(),
     payload_digest text NOT NULL,
     job_id uuid NOT NULL,
     export_id uuid NOT NULL REFERENCES research_staging.offline_exports ON DELETE CASCADE,
