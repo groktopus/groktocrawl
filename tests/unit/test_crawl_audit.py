@@ -195,3 +195,30 @@ def test_published_examples_stay_in_sync():
     jsonschema.validate(json.loads(sample), json.loads(SCHEMA.read_text()))
     assert audit.render(report) == SCHEMA.with_name("legacy.md").read_bytes()
     assert report.coverage.partial and not report.findings
+
+
+def test_observation_bounds_and_utf8_projection():
+    data = observed()
+    page = data.pages[0]
+    for key, value in (
+        ("title", "a" * 513),
+        ("description", "a" * 1025),
+        ("headings", [{"level": 1, "text": "x"}] * 33),
+        ("links", [page.links[0]] * 33),
+        ("redirects", [ROOT] * 21),
+    ):
+        with pytest.raises(ValidationError):
+            audit.Observation.model_validate({**page.model_dump(), key: value})
+    page.links.extend([page.links[0]] * 33)
+    with pytest.raises(ValidationError):
+        audit.analyze(META, data)
+    evidence = observed()
+    evidence.pages = [audit.unknown(ROOT + str(i), "retained") for i in range(128)]
+    for row in evidence.pages:
+        row.headings = [audit.Heading(level=1, text="雪" * 256)] * 32
+    reduced = audit.bounded_projection(evidence)
+    assert len(reduced.model_dump_json().encode()) <= audit.MAX_PROJECTION
+    assert "projection_limit" in reduced.omissions and len(reduced.pages) < 128
+    report = audit.analyze(META, evidence)
+    assert report.coverage.partial and "projection_limit" in report.coverage.omissions
+    assert len(report.pages) == len(reduced.pages)

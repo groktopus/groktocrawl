@@ -230,6 +230,7 @@
         "description": {
           "anyOf": [
             {
+              "maxLength": 1024,
               "type": "string"
             },
             {
@@ -256,6 +257,7 @@
               "items": {
                 "$ref": "#/$defs/Heading"
               },
+              "maxItems": 32,
               "type": "array"
             },
             {
@@ -280,6 +282,7 @@
               "items": {
                 "$ref": "#/$defs/Link"
               },
+              "maxItems": 32,
               "type": "array"
             },
             {
@@ -337,6 +340,7 @@
                 "maxLength": 1024,
                 "type": "string"
               },
+              "maxItems": 20,
               "type": "array"
             },
             {
@@ -376,6 +380,7 @@
         "title": {
           "anyOf": [
             {
+              "maxLength": 512,
               "type": "string"
             },
             {
@@ -611,6 +616,7 @@
       "items": {
         "$ref": "#/$defs/Observation"
       },
+      "maxItems": 128,
       "title": "Pages",
       "type": "array"
     },

@@ -41,7 +41,9 @@ class AuditLimitError(ValueError):
 
 
 class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    model_config = ConfigDict(
+        extra="forbid", strict=True, allow_inf_nan=False, validate_assignment=True
+    )
 
 
 class Scope(Strict):
@@ -94,14 +96,14 @@ class Observation(Strict):
     status: int | None = Field(ge=100, le=599)
     status_source: Literal["discovery", "origin_error"] | None
     final_url: Url | None
-    redirects: list[Url] | None
+    redirects: list[Url] | None = Field(max_length=20)
     canonical: Url | None
-    title: str | None
-    description: str | None
+    title: str | None = Field(max_length=512)
+    description: str | None = Field(max_length=1024)
     metadata_source: Literal["discovery", "legacy"] | None
-    headings: list[Heading] | None
+    headings: list[Heading] | None = Field(max_length=MAX_EDGES)
     images: ImageCounts | None
-    links: list[Link] | None
+    links: list[Link] | None = Field(max_length=MAX_EDGES)
     omissions: list[str]
 
 
@@ -140,7 +142,7 @@ class CrawlAuditV1(Strict):
     coverage: Coverage
     summary: dict[str, int]
     findings: list[Finding]
-    pages: list[Observation]
+    pages: list[Observation] = Field(max_length=MAX_URLS)
 
 
 def fingerprint(value: str) -> str:
@@ -274,13 +276,33 @@ def historical(data: dict) -> Evidence:
                 ):
                     row.status, row.status_source = code, "origin_error"
             rows[url] = row
-    return Evidence(
-        version="crawl-observations/1",
-        pages=list(rows.values()),
-        counts=result_counts(summary),
-        reason=summary.get("reason"),
-        omissions=sorted(limited),
+    return bounded_projection(
+        Evidence(
+            version="crawl-observations/1",
+            pages=list(rows.values()),
+            counts=result_counts(summary),
+            reason=summary.get("reason"),
+            omissions=sorted(limited),
+        )
     )
+
+
+def bounded_projection(evidence: Evidence) -> Evidence:
+    """Keep a stable URL prefix and account for UTF-8 and JSON escaping."""
+    header = evidence.model_copy(
+        update={"pages": [], "omissions": list(evidence.omissions)}
+    )
+    remaining = MAX_PROJECTION - len(header.model_dump_json().encode()) - 32
+    if remaining < 0:
+        raise AuditLimitError("Observation metadata exceeds projection limit")
+    for page in sorted(evidence.pages, key=lambda row: row.url):
+        size = len(page.model_dump_json().encode()) + 1
+        if size > remaining:
+            header.omissions.append("projection_limit")
+            break
+        header.pages.append(page)
+        remaining -= size
+    return header
 
 
 def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Finding]:
@@ -359,10 +381,9 @@ def _findings(pages: list[Observation], scope: Scope, limited: bool) -> list[Fin
 
 def analyze(meta: dict, evidence: Evidence, *, legacy: bool = False) -> CrawlAuditV1:
     """Analyze an immutable input. Results are stable across discovery order."""
+    evidence = bounded_projection(Evidence.model_validate(evidence.model_dump()))
     scope = scope_for(meta.get("payload") or {})
-    pages = sorted(
-        (p.model_copy(deep=True) for p in evidence.pages), key=lambda p: p.url
-    )
+    pages = evidence.pages
     for page in pages:
         page.omissions.sort()
         if page.links:
