@@ -28,7 +28,7 @@ jobs:
       - name: Test Jev integration and upgrade gate
         env:
           PYTHONPATH: agent-svc:.
-        run: uv run --no-sync pytest -n 0 --no-cov tests/service/test_jev_filter.py tests/unit/test_jev_compatibility.py
+        run: uv run --no-sync pytest -n 0 --no-cov tests/service/test_jev_filter.py tests/unit/test_jev_compatibility.py tests/unit/test_jev_proposal_workflow.py
       - name: Resolve stable alias and compare the exact model
         id: probe
         env:
@@ -46,6 +46,8 @@ jobs:
       pull-requests: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Open a reviewable pin update
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,11 +80,27 @@ jobs:
               raise SystemExit("Expected exactly one pinned Jev model")
           path.write_text(updated)
           PY
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git switch -c "$branch"
-          git add agent-svc/agent/research/jev_filter.py
-          git commit -m "chore: pin Jev to $CANDIDATE"
-          git push origin "HEAD:refs/heads/$branch"
+          pin_file=agent-svc/agent/research/jev_filter.py
+          remote_ref="refs/heads/$branch"
+          existing=$(git ls-remote origin "$remote_ref")
+          if [[ -n "$existing" ]]; then
+            # Recover a branch from a prior push whose PR creation failed.
+            git fetch origin "$remote_ref"
+            proposal=$(git rev-parse FETCH_HEAD)
+            if git rev-parse --verify -q "$proposal^2" >/dev/null ||
+               ! git merge-base --is-ancestor "$proposal^" HEAD ||
+               [[ "$(git diff "$proposal^" "$proposal" --)" != "$(git diff HEAD -- "$pin_file")" ]]; then
+              echo "Existing proposal branch does not match the tested pin change."
+              exit 1
+            fi
+            echo "Reusing the existing verified proposal branch."
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git switch -c "$branch"
+            git add "$pin_file"
+            git commit -m "chore: pin Jev to $CANDIDATE"
+            git push origin "HEAD:$remote_ref"
+          fi
           gh pr create --head "$branch" --base main --title "chore: pin Jev to $CANDIDATE" \
             --body "Resolved jev-latest to $CANDIDATE and passed the exact-version compatibility gate in [this CI run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Review the source-retention results and run the repository's required checks before merging."

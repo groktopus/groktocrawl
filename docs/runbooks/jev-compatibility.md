@@ -14,7 +14,9 @@ upstream default branch. It can also be run manually on `main`.
    would be dropped, or a known distractor leaks through relative to the
    incumbent. This is a smoke gate, not a general benchmark.
 3. A pass opens one PR per version, limited to the central model pin. A
-   previously closed PR is not recreated. A maintainer may need to approve the
+   previously closed PR is not recreated. If a push succeeds but PR creation
+   fails, a rerun reuses the existing branch only if its entire patch matches
+   the compatibility-tested pin change. It never force-pushes. A maintainer may need to approve the
    PR's Actions runs because it was opened by `GITHUB_TOKEN`. Review the
    findings and normal required checks before merging and deploying. No
    automatic merge, deployment, or endpoint change is performed.
