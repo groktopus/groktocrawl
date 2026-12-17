@@ -352,6 +352,8 @@ services:
     # 8080 (see slopsearx note re: shared-host port collisions).
     ports:
       - "${AGENT_PORT:-8080}:8080"
+    volumes:
+      - offline_evidence:/var/lib/groktocrawl
     env_file:
       - .env
     depends_on:
@@ -492,6 +494,7 @@ services:
       - GROKTOCRAWL_API_KEY=${GROKTOCRAWL_API_KEY:-}
       - MCP_PORT=${MCP_PORT:-8002}
       - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-}
+      - MCP_PRIVATE_EXPORTS=${MCP_PRIVATE_EXPORTS:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
       - SESSION_TTL=${SESSION_TTL:-3600}
       - SESSION_SWEEP_INTERVAL=${SESSION_SWEEP_INTERVAL:-300}
@@ -507,6 +510,7 @@ secrets:
     file: ${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:-/dev/null}
 
 volumes:
+  offline_evidence:
   parse_state:
   research_postgres_data:
   valkey_data:

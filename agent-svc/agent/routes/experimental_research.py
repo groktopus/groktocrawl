@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
 from common.url import (
@@ -71,8 +71,16 @@ class CreateResearchRunRequest(BaseModel):
     protocol_version: Literal["research/1"] = "research/1"
     objective: str = Field(min_length=1, max_length=10_000)
     source_scope: SourceScope | None = None
+    preserve_html: bool = Field(default=False, strict=True)
     as_of: datetime | None = None
     webhook: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if not self.preserve_html:
+            data.pop("preserve_html", None)
+        return data
 
 
 class AttachResearchSessionRequest(BaseModel):
@@ -112,6 +120,7 @@ class _RunRecord:
     webhook_requested: bool = False
     execution_mode: str = "fixture"
     output_routing: dict[str, Any] | None = None
+    captures: dict[str, str] = field(default_factory=dict)
     app: Any = None
 
 
@@ -962,6 +971,7 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
                     for report in result.reports
                 },
                 knowledge=result.knowledge_bytes,
+                **({"captures": record.captures} if record.captures else {}),
                 evidence={
                     source.reference.snapshot_id: (source.body, source.media_type)
                     for source in result.sources
@@ -1118,11 +1128,27 @@ def capability_document() -> dict[str, Any]:
 
 
 @router.get(f"{_ROUTE_PREFIX}/capabilities")
-async def get_experimental_research_capabilities() -> dict[str, Any]:
+async def get_experimental_research_capabilities(request: Request) -> dict[str, Any]:
     """Advertise the opt-in protocol without implying unavailable operations."""
     if not is_enabled("experimental_research"):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
-    return capability_document()
+    document = capability_document()
+    from .offline_exports import context
+
+    try:
+        db, _, _ = context(request)
+        await db.ensure_offline()
+    except Exception:
+        return document
+    document["operations"]["offline_exports"] = {
+        "available": True,
+        "formats": ["html", "markdown"],
+        "packaging": ["zip"],
+        "preserve_html": document["live_research_available"],
+        "max_sources": 64,
+        "retrieval": ["authenticated_download"],
+    }
+    return document
 
 
 @router.post(f"{_ROUTE_PREFIX}/runs", status_code=202)
@@ -1203,9 +1229,20 @@ async def admit_research_run(
                 status_code=503,
                 detail="Artifact evidence schema 16 required before admission",
             ) from exc
-    admitted_input = payload.model_dump_json(
-        exclude={"source_scope"} if payload.source_scope is None else None
-    ).encode()
+    excluded = {"source_scope"} if payload.source_scope is None else set()
+    if payload.preserve_html:
+        from .offline_exports import context
+
+        context(request)
+        if fixture or not authority:
+            raise HTTPException(503, "Private capture unavailable")
+        try:
+            await authority.ensure_offline()
+        except Exception as exc:
+            raise HTTPException(503, "Offline storage unavailable") from exc
+    else:
+        excluded.add("preserve_html")
+    admitted_input = payload.model_dump_json(exclude=excluded).encode()
     if selected_sources:
         admitted_input += json.dumps(
             [asdict(source) for source in selected_sources], sort_keys=True
@@ -1242,6 +1279,8 @@ async def admit_research_run(
             "webhook": payload.webhook,
             "events": [accepted_event.model_dump(mode="json")],
         }
+        if payload.preserve_html:
+            admitted_payload["preserve_html"] = True
         if output_routing is not None:
             admitted_payload["output_routing"] = output_routing
         if payload.source_scope is not None:
