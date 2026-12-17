@@ -1,0 +1,88 @@
+name: Weekly Jev Compatibility
+
+on:
+  schedule:
+    - cron: '23 15 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jev-compatibility
+  cancel-in-progress: false
+
+jobs:
+  compatibility:
+    if: github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      candidate: ${{ steps.probe.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --python 3.12 --locked --no-dev --group fast-tests
+      - name: Test Jev integration and upgrade gate
+        env:
+          PYTHONPATH: agent-svc:.
+        run: uv run --no-sync pytest -n 0 --no-cov tests/service/test_jev_filter.py tests/unit/test_jev_compatibility.py
+      - name: Resolve stable alias and compare the exact model
+        id: probe
+        env:
+          PYTHONPATH: agent-svc:.
+          JEV_CI_API_KEY: ${{ secrets.JEV_CI_API_KEY }}
+        run: uv run --no-sync python scripts/check_jev_compatibility.py
+
+  propose:
+    needs: compatibility
+    if: needs.compatibility.outputs.candidate != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Open a reviewable pin update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ needs.compatibility.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE" =~ ^jev-[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          branch="automation/pin-$CANDIDATE"
+          if [[ -n "$(gh pr list --head "$branch" --base main --state all --json number --jq '.[].number')" ]]; then
+            echo "A proposal already exists for $CANDIDATE."
+            exit 0
+          fi
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" != "$GITHUB_SHA" ]]; then
+            echo "main advanced during testing; rerun the check on the current code."
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          path = Path("agent-svc/agent/research/jev_filter.py")
+          updated, count = re.subn(
+              r'^PINNED_JEV_MODEL = "jev-[0-9]+\.[0-9]+\.[0-9]+"$',
+              f'PINNED_JEV_MODEL = "{os.environ["CANDIDATE"]}"',
+              path.read_text(),
+              flags=re.MULTILINE,
+          )
+          if count != 1:
+              raise SystemExit("Expected exactly one pinned Jev model")
+          path.write_text(updated)
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$branch"
+          git add agent-svc/agent/research/jev_filter.py
+          git commit -m "chore: pin Jev to $CANDIDATE"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --head "$branch" --base main --title "chore: pin Jev to $CANDIDATE" \
+            --body "Resolved jev-latest to $CANDIDATE and passed the exact-version compatibility gate in [this CI run](https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Review the source-retention results and run the repository's required checks before merging."
