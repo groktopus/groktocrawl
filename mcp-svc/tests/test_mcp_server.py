@@ -474,6 +474,21 @@ class TestContentBlocks:
         assert content_blocks[0].type == "text"
         assert len(content_blocks[0].text) > 0
 
+    async def test_responsive_images_survive_tool_serialization(self, monkeypatch):
+        images = [
+            {
+                "url": "https://example.test/a",
+                "variants": [{"url": "https://example.test/b", "density": 2}],
+            }
+        ]
+        _patch_client(
+            monkeypatch, {"scrape": {"success": True, "data": {"images": images}}}
+        )
+        result = await mcp.call_tool(
+            "scrape", {"url": "https://example.test", "formats": ["images"]}
+        )
+        assert json.loads(result[0][0].text)["data"]["images"] == images
+
     async def test_crawl_returns_json_with_id(self, monkeypatch):
         """Crawl (job-creating tool) returns JSON with id and success."""
         _patch_client(

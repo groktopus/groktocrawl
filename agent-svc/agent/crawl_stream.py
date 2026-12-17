@@ -160,6 +160,16 @@ async def crawl_event_stream(
         await page_queue.put(error)
 
     engine = CrawlEngine(scraper, store=store, options=options)
+    if scrape_options and any(
+        scrape_options.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
+    ):
+        from .crawl_cache import CrawlCache
+        from .settings import load_settings
+
+        settings = load_settings()
+        engine.crawl_cache = CrawlCache(
+            f"redis://{settings.valkey_host}:{settings.valkey_port}/{settings.valkey_db}"
+        )
 
     crawl_task: asyncio.Task[CrawlResult] | None = None
     pages_yielded = 0
@@ -235,6 +245,8 @@ async def crawl_event_stream(
                 "markdown": page_data.get("markdown", ""),
                 "metadata": page_data.get("metadata", {}),
             }
+            if "images" in page_data:
+                page_payload["images"] = page_data["images"]
             timing.on_first_event()
             event_id += 1
             yield f"id: {event_id}\ndata: {json.dumps(page_payload)}\n\n"

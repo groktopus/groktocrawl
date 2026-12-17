@@ -467,6 +467,8 @@ async def stream_crawl(request: Request, job_id: str) -> Any:
                 "markdown": page.get("markdown", ""),
                 "metadata": page.get("metadata", {}),
             }
+            if "images" in page:
+                page_payload["images"] = page["images"]
             yield f"id: {event_id}\ndata: {json.dumps(page_payload)}\n\n"
 
         # Replay errors

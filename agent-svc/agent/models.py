@@ -136,7 +136,7 @@ class ScrapeOptions(BaseModel):
     Attributes:
         formats: List of output formats to return. Allowed values:
             ``markdown`` (default), ``html``, ``links``, ``screenshot``,
-            ``rawHtml``, ``screenshot@fullPage``.
+            ``rawHtml``, ``screenshot@fullPage``, ``images``.
         only_main_content: When True, strip navigation, header, footer and
             other boilerplate from the extracted content (default: True).
         include_tags: If set, only content from these CSS/tag selectors is
@@ -421,6 +421,10 @@ class ScrapeOptions(BaseModel):
 
 
 class ScrapeRequest(BaseModel):
+    contents: ContentsOptions | None = None
+    remove_base64_images: bool = Field(default=False, alias="removeBase64Images")
+    model_config = ConfigDict(populate_by_name=True)
+
     url: str
     formats: list[str] = ["markdown"]
     only_main_content: bool = True
@@ -436,14 +440,26 @@ class DownloadData(BaseModel):
     data_url: str | None = None
 
 
+class ImageVariant(BaseModel):
+    url: str
+    width: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    density: float | None = Field(default=None, exclude_if=lambda value: value is None)
+    media: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    type: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class ImageData(BaseModel):
-    """Structured image metadata matching the Firecrawl v2 contract."""
+    """GroktoCrawl structured image metadata."""
 
     url: str
     alt: str = ""
     width: int | None = None
     height: int | None = None
     position: int = 0
+    variants: list[ImageVariant] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    currentSrc: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ScrapeData(BaseModel):
@@ -452,6 +468,9 @@ class ScrapeData(BaseModel):
     download: DownloadData | None = None
     quality: dict[str, Any] | None = None
     images: list[ImageData] | None = None
+    extras: dict[str, Any] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     recovery: dict[str, Any] | None = None
 
 
