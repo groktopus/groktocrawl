@@ -17,6 +17,7 @@ import hashlib
 import logging
 import time
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from urllib.parse import urlparse
 
 import httpx
@@ -247,6 +248,50 @@ async def _is_private_url(url: str) -> tuple[bool, str]:
         return (False, "") if is_public else (True, "Private or internal URL")
 
     return (True, "Private or internal URL") if is_private_host(url) else (False, "")
+
+
+# asyncio inherits this request flag across proxy retries and lifecycle tasks.
+preservation: ContextVar[dict[str, str] | None] = ContextVar(
+    "preservation", default=None
+)
+capture_images = ContextVar("capture_images", default=False)
+
+# Capture the DOM and browser choices together. No DOM mutation, new context,
+# additional navigation, or candidate requests. A changed DOM loses only hints.
+_IMAGE_SNAPSHOT = """(() => {
+    const images = [];
+    let remaining = 524288;
+    if (document.images.length <= 4096) {
+        for (const img of document.images) {
+            const src = img.getAttribute("src") || "";
+            const set = img.getAttribute("srcset") || "";
+            const current = img.currentSrc || "";
+            remaining -= src.length + set.length + current.length;
+            if (remaining < 0) { images.length = 0; break; }
+            images.push({src, set, current});
+        }
+    }
+    return {html: document.documentElement.outerHTML, images};
+})()"""
+
+
+def _image_hints(snapshot: object, html: str) -> dict:
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("html"), str):
+        return {}
+    if not snapshot["html"] or not html.endswith(snapshot["html"]):
+        return {}
+    images = snapshot.get("images")
+    if (
+        not isinstance(images, list)
+        or len(images) > 4096
+        or not all(
+            isinstance(item, dict)
+            and all(isinstance(item.get(key), str) for key in ("src", "set", "current"))
+            for item in images
+        )
+    ):
+        return {}
+    return {"_observed_images": images}
 
 
 async def _playwright_fetch_with_proxy(
@@ -730,8 +775,20 @@ async def _playwright_fetch_unbounded(
                                 "source": "barrier-detection",
                                 "url": url,
                             }
+                        hints = {}
+                        if capture_images.get():
+                            hints["_image_url"] = page.url
+                            try:
+                                hints.update(
+                                    _image_hints(
+                                        await page.evaluate(_IMAGE_SNAPSHOT), html
+                                    )
+                                )
+                            except Exception:
+                                logger.debug("Image selection unavailable after render")
                         await store_cookies(url, context)
                         return {
+                            **hints,
                             "markdown": markdown,
                             "source": "playwright",
                             "url": url,
@@ -847,7 +904,13 @@ async def fetch_via_content_negotiation(
                         # Stored as a native int — consumers read it directly.
                         "source_html_size": len(resp.text),
                     }
-                    # Pass through ETag/Last-Modified for intelligent caching
+                    capture = preservation.get()
+                    if capture is not None and len(resp.text.encode()) <= 524288:
+                        capture.update(
+                            markdown=markdown,
+                            html=resp.text,
+                            final_url=str(getattr(resp, "url", None) or url),
+                        )
                     etag = resp.headers.get("etag")
                     lm = resp.headers.get("last-modified")
                     if etag:
@@ -1030,11 +1093,18 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                 return _fallback_failure(url, "browser-svc", "extraction_failed")
 
             result = content_resp.json()["result"]
+            hints: dict = {}
             html = (
-                (await _get_browser_page_content(browser_svc_url, session_id))
+                (
+                    await _get_browser_page_content(browser_svc_url, session_id, hints)
+                    if capture_images.get()
+                    else await _get_browser_page_content(browser_svc_url, session_id)
+                )
                 if result.get("html_length")
                 else ""
             )
+            if capture_images.get():
+                hints.update(_image_html=html, _image_url=result.get("url") or url)
             barrier = _classify_barrier(
                 str(navigation_result.get("title") or ""),
                 url,
@@ -1102,6 +1172,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": text,
                         "source": "browser-svc",
                         "url": url,
+                        **hints,
                     }
 
             # Fallback: get HTML and convert to markdown
@@ -1151,6 +1222,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": markdown,
                         "source": "browser-svc",
                         "url": url,
+                        **hints,
                     }
 
             if type(navigation_status) is int and navigation_status >= 400:
@@ -1176,7 +1248,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
 
 
 async def _get_browser_page_content(
-    browser_svc_url: str, session_id: str
+    browser_svc_url: str, session_id: str, hints: dict | None = None
 ) -> str | None:
     """Get the full page HTML from a browser-svc session via executeScript."""
     try:
@@ -1187,11 +1259,19 @@ async def _get_browser_page_content(
                 f"{browser_svc_url}/browsers/{session_id}/execute",
                 json={
                     "action": "executeScript",
-                    "script": "document.documentElement.outerHTML",
+                    "script": _IMAGE_SNAPSHOT
+                    if hints is not None
+                    else "document.documentElement.outerHTML",
                 },
             )
             if resp.json().get("success"):
-                return resp.json()["result"].get("script_result", "")
+                value = resp.json()["result"].get("script_result", "")
+                if hints is not None and isinstance(value, dict):
+                    html = value.get("html")
+                    if isinstance(html, str):
+                        hints.update(_image_hints(value, html))
+                        return html
+                return value if isinstance(value, str) else None
     except Exception:
         pass
     return None

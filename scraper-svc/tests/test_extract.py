@@ -189,10 +189,10 @@ class TestFilterSections:
 class FakeExtrasOptions:
     """Minimal options object matching ExtrasOptions interface for tests."""
 
-    def __init__(self, links=None, image_links=None, code_blocks=None):
+    def __init__(self, links=None, **extras):
         self.links = links
-        self.imageLinks = image_links
-        self.codeBlocks = code_blocks
+        self.imageLinks = extras.get("imageLinks")
+        self.codeBlocks = extras.get("codeBlocks")
 
 
 class TestExtractExtras:

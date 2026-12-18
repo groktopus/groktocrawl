@@ -14,6 +14,7 @@ from common.stage_metrics import StreamTiming
 
 from ..exceptions import CitationValidationError
 from ..models import CitationStyle
+from ..outputs.service import capture_synthesis
 from ..research_cache_metrics import record_execution, record_rejection
 from .citations import _apply_citation_style
 from .loop import run_research_stream
@@ -111,6 +112,7 @@ async def stream_cached_artifact(
         done_payload["source_details"] = sources
     done_event = f"data: {json.dumps(done_payload)}\n\n"
     record_execution("stream", "replay", freshness, started=stream_start)
+    await capture_synthesis(done_payload)
     yield done_event
 
     # ── Stale-while-revalidate: await the single-flight refresh ──
@@ -140,6 +142,7 @@ async def stream_cached_artifact(
                 refreshed_payload["sources_compact"] = refreshed.get(
                     "sources_compact", []
                 )
+            await capture_synthesis(refreshed_payload)
             yield f"data: {json.dumps(refreshed_payload)}\n\n"
 
     yield "data: [DONE]\n\n"
@@ -312,12 +315,15 @@ async def stream_research_live(
                 done_payload["evidence_session_id"] = client_recovery[
                     "evidence_session_id"
                 ]
-            if include_source_content or client_recovery.get(
-                "evidence_recovery", {}
-            ).get("status") == "unavailable":
+            if (
+                include_source_content
+                or client_recovery.get("evidence_recovery", {}).get("status")
+                == "unavailable"
+            ):
                 done_payload["source_contents"] = client_recovery.get(
                     "source_contents", {}
                 )
+            await capture_synthesis(done_payload)
             yield f"data: {json.dumps(done_payload)}\n\n"
         elif event["type"] == "error":
             payload: dict[str, Any] = {

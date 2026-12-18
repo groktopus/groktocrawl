@@ -321,6 +321,11 @@ class JobExecutionCoordinator:
                 )
                 continue
             if execution.get("state") == "queued":
+                if record.get("kind") == "offline_export" and not getattr(
+                    self.app.state, "offline_ready", False
+                ):
+                    # The ordinary recovery scan revisits this unclaimed job.
+                    continue
                 try:
                     coro = self._rebuild(record)
                 except (KeyError, TypeError, ValueError) as exc:
@@ -330,7 +335,15 @@ class JobExecutionCoordinator:
                         f"Queued job cannot be reconstructed safely ({type(exc).__name__}); submit it again explicitly.",
                     )
                     continue
-                self.submit(job_id, coro)
+                output_service = getattr(self.app.state, "output_service", None)
+                if output_service is None:
+                    self.submit(job_id, coro)
+                else:
+                    payload = record.get("payload") or {}
+                    with output_service.bind(
+                        output_service.restore(payload.get("output_routing"))
+                    ):
+                        self.submit(job_id, coro)
                 continue
             if execution.get("state") == "running":
                 expires = execution.get("lease_expires_at") or 0
@@ -354,6 +367,10 @@ class JobExecutionCoordinator:
         kind = record.get("kind")
         payload = record.get("payload") or {}
         webhook = payload.get("webhook")
+        if kind == "offline_export":
+            from .experimental.export_jobs import process_export
+
+            return process_export(self.app, job_id, payload)
         if kind == "crawl":
             return worker._process_crawl_async(
                 job_id=job_id,
@@ -369,6 +386,7 @@ class JobExecutionCoordinator:
                 include_paths=payload.get("include_paths"),
                 exclude_paths=payload.get("exclude_paths"),
                 regex_on_full_url=payload.get("regex_on_full_url", False),
+                audit=payload.get("audit", False),
                 verbose=payload.get("verbose", False),
                 sitemap_mode=payload.get("sitemap", "include"),
                 crawl_entire_domain=payload.get("crawl_entire_domain", False),

@@ -23,8 +23,12 @@ coverage.
 
 On a provider-reported context-window error, split source-labeled evidence
 blocks and hierarchically produce notes from every block, then retry synthesis
-with those notes. Splitting is driven by provider feedback rather than a
-configured application character cap. Preserve original source text outside
+with those notes. By default, splitting is driven by provider feedback. Operators behind a gateway
+that loses context rejections in an already-open stream may set
+`LLM_RESEARCH_CONTEXT_CHARS` as a conservative evidence-body character guard
+for each Agent synthesis/reduction call. Zero disables proactive reduction.
+This is a per-call sizing proxy, not a token count or an aggregate evidence
+cap; leave room for instructions, output, and fallback-model limits. Preserve original source text outside
 model context, cite original sources, and disclose direct versus hierarchical
 processing in completion coverage. If evidence cannot be reduced to fit, return
 a structured context-limit error and no partial answer.

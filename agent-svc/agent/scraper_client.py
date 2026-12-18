@@ -9,6 +9,7 @@ import httpx
 from .admission import AdmissionRejectedError, get_admission
 from .cancel import JobCancelledError, raise_if_cancelled
 from .metrics import METRICS
+from .outputs.service import capture_page, captures_sources
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,9 @@ class ScraperClient:
         scrape_options: dict | None = None,
         lightweight_only: bool = False,
         contents: dict | None = None,
+        *,
+        include_error_details: bool = True,
+        preserve_html: bool = False,
     ) -> dict:
         """Scrape a URL via the scraper service.
 
@@ -68,6 +72,9 @@ class ScraperClient:
         When ``scrape_options`` is set, it is forwarded as-is to the
         scraper-svc ``/scrape`` endpoint so that per-page extraction
         options (formats, content filtering, viewport, etc.) are applied.
+
+        Set ``include_error_details`` to false for isolated fetches whose URL
+        and transport error text should stay out of ordinary diagnostics.
         """
         raise_if_cancelled()
         resource_class = "browser" if force_browser else "lightweight_fetch"
@@ -83,7 +90,10 @@ class ScraperClient:
 
         start = time.monotonic()
         try:
+            export_source = captures_sources()
             body: dict = {"url": url}
+            if preserve_html:
+                body["preserve_html"] = True
             if force_browser:
                 body["force_browser"] = True
             if lightweight_only:
@@ -96,6 +106,8 @@ class ScraperClient:
                 body["scrape_options"] = scrape_options
             if contents:
                 body["contents"] = contents
+            if contents and export_source:
+                body["include_output_markdown"] = True
             resp = await self._client.post(
                 f"{self.base_url}/scrape",
                 json=body,
@@ -111,23 +123,39 @@ class ScraperClient:
             METRICS.counter("scrapes_total", "Total scrapes by tier", ["tier"]).inc(
                 {"tier": source}
             )
+            if export_source and result.get("success"):
+                from .barrier_guard import is_block_flagged
+
+                data = result.get("data") or {}
+                markdown = data.pop("output_markdown", data.get("markdown"))
+                if isinstance(markdown, str) and not is_block_flagged(result):
+                    title = (data.get("metadata") or {}).get("title")
+                    await capture_page(
+                        url, markdown, title=title if isinstance(title, str) else ""
+                    )
             return result  # type: ignore[no-any-return]
         except JobCancelledError:
             raise
         except httpx.TimeoutException:
             elapsed = time.monotonic() - start
-            logger.warning("Scraper timed out for %s", url)
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]
             ).observe({"tier": "timeout"}, elapsed)
-            return {"success": False, "error": f"Scraper timed out for {url}"}
+            if include_error_details:
+                logger.warning("Scraper timed out for %s", url)
+                return {"success": False, "error": f"Scraper timed out for {url}"}
+            logger.warning("Isolated scraper request timed out")
+            return {"success": False, "error": "Scraper request timed out"}
         except Exception as e:
             elapsed = time.monotonic() - start
-            logger.error("Scraper client error for %s: %s", url, e)
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]
             ).observe({"tier": "error"}, elapsed)
-            return {"success": False, "error": str(e)}
+            if include_error_details:
+                logger.error("Scraper client error for %s: %s", url, e)
+                return {"success": False, "error": str(e)}
+            logger.error("Isolated scraper request failed (%s)", type(e).__name__)
+            return {"success": False, "error": "Scraper request failed"}
         finally:
             self._admission.release(resource_class, weight=weight)
 

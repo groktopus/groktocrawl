@@ -201,7 +201,9 @@ def _initialize_pyramid_capture(output_dir: str, *, command: str, query: str) ->
         os.close(fd)
 
 
-def _append_acquired_source(output_dir: str, *, query: str, event: dict[str, Any]) -> None:
+def _append_acquired_source(
+    output_dir: str, *, query: str, event: dict[str, Any]
+) -> None:
     """Durably append one opt-in acquisition event without rewriting prior bodies."""
     record = {
         "schema_version": 1,
@@ -393,9 +395,7 @@ def _write_pyramid(
     l2_files: list[str] = []
 
     if sources:
-        dossier_prefix = (
-            "acquired" if research_status != "completed" else "consulted"
-        )
+        dossier_prefix = "acquired" if research_status != "completed" else "consulted"
         # Group sources by domain
         from urllib.parse import urlparse
 
@@ -966,11 +966,14 @@ class Client:
         idempotency_key: str,
         webhook: str | None = None,
         source_scope: dict[str, Any] | None = None,
+        preserve_html: bool = False,
     ) -> dict[str, Any]:
         """Admit one bounded research run in the server-configured mode."""
         body: dict[str, Any] = {"objective": objective}
         if webhook:
             body["webhook"] = webhook
+        if preserve_html:
+            body["preserve_html"] = True
         if source_scope is not None:
             body["source_scope"] = source_scope
         return self._request(
@@ -997,6 +1000,49 @@ class Client:
         return self._request(
             "GET", f"/experimental/research/v1/artifacts/{artifact_id}"
         )
+
+    def save_export(self, export_id: str, output: str) -> None:
+        import hashlib
+        import tempfile
+        from uuid import UUID
+
+        import requests
+
+        path = f"/experimental/research/v1/exports/{UUID(export_id)}"
+        if self.dry_run:
+            return
+        status = self._request("GET", path)
+        if status.get("delivery") != "available":
+            die("Export is not available for download")
+        key = os.getenv("GROKTOCRAWL_API_KEY") or os.getenv("API_KEY")
+        if not key:
+            die("Set GROKTOCRAWL_API_KEY before downloading")
+        with requests.get(
+            self._url(path + "/download"),
+            headers={"Authorization": f"Bearer {key}"},
+            stream=True,
+            allow_redirects=False,
+            timeout=120,
+        ) as response:
+            if response.status_code != 200:
+                die(f"Download failed (HTTP {response.status_code})")
+            digest = hashlib.sha256()
+            with tempfile.NamedTemporaryFile(
+                dir=os.path.dirname(os.path.abspath(output))
+            ) as tmp:
+                for chunk in response.iter_content(65536):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                    if tmp.tell() > status["size"]:
+                        die("Archive size exceeded")
+                if (
+                    tmp.tell() != status["size"]
+                    or digest.hexdigest() != status["digest"]
+                ):
+                    die("Archive verification failed")
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.link(tmp.name, output)
 
     def experimental_research_artifact_bytes(self, artifact_id: str) -> bytes:
         """Download exact server-retained artifact bytes."""
@@ -1144,7 +1190,7 @@ class Client:
         path: str,
         json_data: dict[str, Any],
         operation: str,
-        timeout: int = 300,
+        timeout: int | tuple[int, int | None] = 300,
     ) -> Any:
         """POST *json_data* expecting an SSE stream, retrying rate-limited 429s.
 
@@ -1555,7 +1601,11 @@ class Client:
             data["include_images"] = True
         if include_source_content:
             data["include_source_content"] = True
-        resp = self._post_stream_with_retry("/agent", data, "agent", timeout=300)
+        # Synthesis can remain quiet for minutes. Bound connection setup only;
+        # the client must not abandon a healthy stream for missing progress.
+        resp = self._post_stream_with_retry(
+            "/agent", data, "agent", timeout=(300, None)
+        )
         return {"_stream": resp}
 
     def agent_status(self, job_id: str) -> dict[str, Any]:
@@ -2192,6 +2242,52 @@ def cmd_map(client: Client, args: argparse.Namespace) -> None:
     print()
 
 
+def cmd_audit(client: Client, args: argparse.Namespace) -> None:
+    """Print a complete server report or publish a new private file atomically."""
+    from uuid import UUID
+
+    import requests
+
+    if client.dry_run:
+        return
+    try:
+        path = f"/crawl/{UUID(args.job_id)}/audit"
+        key = os.getenv("GROKTOCRAWL_API_KEY") or os.getenv("API_KEY")
+        with requests.get(
+            client._url(path),
+            params={"format": args.format},
+            headers={"Authorization": f"Bearer {key}"} if key else {},
+            timeout=120,
+            stream=True,
+            allow_redirects=False,
+        ) as response:
+            if response.status_code != 200:
+                die(f"Audit unavailable (HTTP {response.status_code})")
+            import hashlib
+            import shutil
+
+            expected = response.headers.get("X-Audit-Sha256")
+            digest = hashlib.sha256()
+            directory = (
+                os.path.dirname(os.path.abspath(args.output)) if args.output else None
+            )
+            with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+                for chunk in response.iter_content(65536):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                if digest.hexdigest() != expected:
+                    die("Audit integrity check failed")
+                tmp.flush()
+                if args.output:
+                    os.fsync(tmp.fileno())
+                    os.link(tmp.name, args.output)
+                else:
+                    tmp.seek(0)
+                    shutil.copyfileobj(tmp, sys.stdout.buffer)
+    except (ValueError, OSError, requests.RequestException) as exc:
+        die(f"Cannot retrieve or save audit ({type(exc).__name__})")
+
+
 def cmd_crawl(client: Client, args: argparse.Namespace) -> None:
     if client.dry_run:
         emit(
@@ -2201,6 +2297,8 @@ def cmd_crawl(client: Client, args: argparse.Namespace) -> None:
 
     try:
         extra: dict[str, Any] = {}
+        if getattr(args, "audit", False) is True:
+            extra["audit"] = True
         crawl_format = getattr(args, "format", None)
         if isinstance(crawl_format, list) and crawl_format:
             extra["scrape_options"] = {"formats": crawl_format}
@@ -2387,8 +2485,53 @@ def cmd_research(client: Client, args: argparse.Namespace) -> None:
                 idempotency_key=args.idempotency_key,
                 webhook=args.webhook,
                 source_scope=source_scope,
+                **({"preserve_html": True} if args.preserve_html else {}),
             )
             emit(f"Research run admitted: {result.get('run_id', '?')}", result)
+        elif action in {"export", "export-status", "export-retry", "export-download"}:
+            from uuid import UUID
+
+            route = "/experimental/research/v1/exports"
+            try:
+                if action == "export":
+                    body = {
+                        "run_id": str(UUID(args.run_id)),
+                        "formats": args.format or ["html", "markdown"],
+                        "snapshots": args.snapshot,
+                        "webhook": args.webhook,
+                    }
+                    result = client._request(
+                        "POST",
+                        route,
+                        json_data=body,
+                        request_headers={"Idempotency-Key": args.idempotency_key},
+                    )
+                else:
+                    route += f"/{UUID(args.export_id)}"
+                    if action == "export-retry":
+                        result = client._request(
+                            "POST",
+                            route + "/retry",
+                            json_data={"webhook": args.webhook},
+                            request_headers={"Idempotency-Key": args.idempotency_key},
+                        )
+                    elif action == "export-status":
+                        result = client._request("GET", route)
+                        deadline = time.monotonic() + 120
+                        while (
+                            args.wait
+                            and time.monotonic() < deadline
+                            and not client.dry_run
+                            and result.get("delivery") == "pending"
+                        ):
+                            time.sleep(1)
+                            result = client._request("GET", route)
+                    else:
+                        client.save_export(args.export_id, args.output)
+                        result = {"path": args.output, "dry_run": client.dry_run}
+            except (ValueError, OSError) as exc:
+                die(str(exc))
+            emit(json.dumps(result, indent=2), result)
         elif action in {"status", "watch"}:
             if client.dry_run:
                 result = client.experimental_research_status(args.run_id)
@@ -2476,7 +2619,9 @@ def cmd_evidence(client: Client, args: argparse.Namespace) -> None:
 def _evidence_budget_arg(value: str) -> int:
     number = int(value)
     if number < 256:
-        raise argparse.ArgumentTypeError("Evidence budget must be at least 256 characters")
+        raise argparse.ArgumentTypeError(
+            "Evidence budget must be at least 256 characters"
+        )
     return number
 
 
@@ -2620,8 +2765,16 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                     failure_data = {
                         "status": "failed",
                         "error": err_msg,
-                        **({"errorCode": status["errorCode"]} if status.get("errorCode") else {}),
-                        **({"errorDetails": status["errorDetails"]} if status.get("errorDetails") else {}),
+                        **(
+                            {"errorCode": status["errorCode"]}
+                            if status.get("errorCode")
+                            else {}
+                        ),
+                        **(
+                            {"errorDetails": status["errorDetails"]}
+                            if status.get("errorDetails")
+                            else {}
+                        ),
                     }
                     _checkpoint_terminal_response(
                         output_dir,
@@ -2637,7 +2790,15 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                         citations=[],
                         research_status="failed",
                     )
-                    emit(path, {"job_id": job_id, "status": "failed", "pyramid": path, "error": err_msg})
+                    emit(
+                        path,
+                        {
+                            "job_id": job_id,
+                            "status": "failed",
+                            "pyramid": path,
+                            "error": err_msg,
+                        },
+                    )
                     sys.exit(1)
                 if JSON_OUTPUT:
                     emit(
@@ -2686,7 +2847,9 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                 if event["type"] == "sources_pending":
                     if event.get("sources"):
                         if pyramid_mode:
-                            known_urls = {item.get("url") for item in agent_search_results}
+                            known_urls = {
+                                item.get("url") for item in agent_search_results
+                            }
                             for item in event["sources"]:
                                 if item.get("url") not in known_urls:
                                     agent_search_results.append(item)
@@ -2712,7 +2875,9 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             event=event,
                         )
                         agent_source_details = [
-                            item for item in agent_source_details if item.get("url") != url
+                            item
+                            for item in agent_source_details
+                            if item.get("url") != url
                         ] + [
                             {
                                 "url": url,
@@ -2721,8 +2886,10 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             }
                         ]
                         agent_sources = [
-                            item for item in agent_sources
-                            if (item.get("url") if isinstance(item, dict) else item) != url
+                            item
+                            for item in agent_sources
+                            if (item.get("url") if isinstance(item, dict) else item)
+                            != url
                         ] + [{"url": url, "title": event.get("source", url)}]
                         if isinstance(event.get("markdown"), str):
                             agent_source_contents[url] = event["markdown"]
@@ -2748,7 +2915,11 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                                 for item in agent_sources
                             }
                             for source in event["sources"]:
-                                source_url = source.get("url") if isinstance(source, dict) else source
+                                source_url = (
+                                    source.get("url")
+                                    if isinstance(source, dict)
+                                    else source
+                                )
                                 if source_url not in known_urls:
                                     agent_sources.append(source)
                         else:
@@ -2811,8 +2982,16 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                         failure = {
                             "status": "failed",
                             "error": event.get("content", "Agent stream failed"),
-                            **({"errorCode": event["error_code"]} if event.get("error_code") else {}),
-                            **({"errorDetails": event["details"]} if event.get("details") else {}),
+                            **(
+                                {"errorCode": event["error_code"]}
+                                if event.get("error_code")
+                                else {}
+                            ),
+                            **(
+                                {"errorDetails": event["details"]}
+                                if event.get("details")
+                                else {}
+                            ),
                             "source_details": agent_source_details,
                             "sources": agent_sources,
                             "search_results": agent_search_results,
@@ -2837,9 +3016,19 @@ def cmd_agent(client: Client, args: argparse.Namespace) -> None:
                             research_status="failed",
                         )
                         if JSON_OUTPUT:
-                            emit(path, {"success": False, "error": failure["error"], "pyramid": path})
+                            emit(
+                                path,
+                                {
+                                    "success": False,
+                                    "error": failure["error"],
+                                    "pyramid": path,
+                                },
+                            )
                         else:
-                            print(f"\nError: {failure['error']}\nPartial acquisition bundle: {path}", flush=True)
+                            print(
+                                f"\nError: {failure['error']}\nPartial acquisition bundle: {path}",
+                                flush=True,
+                            )
                         sys.exit(1)
                     if JSON_OUTPUT and not pyramid_mode:
                         payload = {
@@ -4063,7 +4252,14 @@ def make_parser() -> argparse.ArgumentParser:
     )
     p_map.add_argument("--search", "-s", help="Filter mapped URLs by search term")
 
+    p_audit = subparsers.add_parser("audit", help="Read a completed crawl report")
+    p_audit.add_argument("job_id")
+    p_audit.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p_audit.add_argument("--output", help="Save to a new file without overwriting")
     p_crawl = subparsers.add_parser("crawl", help="Crawl a website")
+    p_crawl.add_argument(
+        "--audit", action="store_true", help="Capture observations for audit"
+    )
     p_crawl.add_argument("url", help="Site URL to crawl")
     p_crawl.add_argument(
         "--limit",
@@ -4224,6 +4420,28 @@ def make_parser() -> argparse.ArgumentParser:
     p_research_create = p_research_sub.add_parser(
         "create", help="Admit a bounded research run"
     )
+    p_research_create.add_argument(
+        "--preserve-html",
+        action="store_true",
+        help="Preserve eligible HTML for private offline review",
+    )
+    for operation in ("export", "export-status", "export-retry", "export-download"):
+        command = p_research_sub.add_parser(
+            operation, help="Private offline evidence archive"
+        )
+        command.add_argument("run_id" if operation == "export" else "export_id")
+        if operation in {"export", "export-retry"}:
+            command.add_argument("--idempotency-key", required=True)
+            command.add_argument("--webhook")
+        if operation == "export":
+            command.add_argument("--snapshot", action="append")
+            command.add_argument(
+                "--format", action="append", choices=["markdown", "html"]
+            )
+        elif operation == "export-download":
+            command.add_argument("--output", required=True)
+        elif operation == "export-status":
+            command.add_argument("--wait", action="store_true")
     p_research_create.add_argument("objective", help="Research objective")
     p_research_create.add_argument(
         "--idempotency-key", required=True, help="Stable key for safe admission retries"
@@ -4609,6 +4827,7 @@ def main() -> None:
         "search": cmd_search,
         "map": cmd_map,
         "crawl": cmd_crawl,
+        "audit": cmd_audit,
         "agent": cmd_agent,
         "research": cmd_research,
         "document": cmd_document,

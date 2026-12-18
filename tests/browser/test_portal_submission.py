@@ -35,10 +35,11 @@ def test_query_submission_without_navigation(browser_name, entry):
                     {"type": "token", "content": "Research result"},
                     {"type": "done", "result": "Research result", "sources": []},
                 ]
-                route.fulfill(
-                    content_type="text/event-stream",
-                    body="".join(f"data: {json.dumps(event)}\n\n" for event in events),
-                )
+                # A token-only stream followed by the protocol sentinel is also terminal.
+                stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+                if entry == "recent":
+                    stream = f"data: {json.dumps(events[0])}\n\ndata: [DONE]\n\n"
+                route.fulfill(content_type="text/event-stream", body=stream)
             elif "marked" in request.url:
                 route.fulfill(
                     content_type="application/javascript",
@@ -76,4 +77,57 @@ def test_query_submission_without_navigation(browser_name, entry):
         assert ("num_sources" in requests[0].post_data) == (entry != "deep")
         assert navigations == []
         assert errors == []
+        browser.close()
+
+
+@pytest.mark.parametrize("browser_name", ["firefox", "chromium"])
+@pytest.mark.parametrize(
+    ("entry", "stream", "message"),
+    [
+        (
+            "ask",
+            'event: error\r\ndata: {"error":"Invalid or missing API key."}\r\n\r\n',
+            "Invalid or missing API key.",
+        ),
+        (
+            "deep",
+            'event: error\ndata: {"type":"error","content":"<b>Backend rejected it</b>"}\n\n',
+            "<b>Backend rejected it</b>",
+        ),
+        (
+            "deep",
+            'data: {"type":"status","state":"searching"}\n\n',
+            "The research stream ended before a result arrived.",
+        ),
+    ],
+)
+def test_research_failure_is_visible_and_clears_loading(
+    browser_name, entry, stream, message
+):
+    html = (
+        Path(__file__).resolve().parents[2] / "portal-svc/portal/templates/index.html"
+    ).read_text()
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, browser_name).launch()
+        page = browser.new_page()
+
+        def respond(route):
+            if route.request.url == "http://portal.test/":
+                route.fulfill(content_type="text/html", body=html)
+            elif route.request.url.startswith("http://portal.test/ask"):
+                route.fulfill(content_type="text/event-stream", body=stream)
+            else:
+                route.abort()
+
+        page.route("**/*", respond)
+        page.goto("http://portal.test/")
+        page.locator("#queryInput").fill("test query")
+        page.locator("#deepBtn" if entry == "deep" else "#askBtn").click()
+        expect(page.locator("#answerArea")).to_have_text(
+            f"Error: {message}", timeout=1500
+        )
+        expect(page.locator("#askBtn")).to_be_enabled()
+        expect(page.locator("#deepBtn")).to_be_enabled()
+        expect(page.locator("#spinner")).not_to_be_visible()
+        assert page.locator("#answerArea b").count() == 0
         browser.close()

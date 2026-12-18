@@ -95,6 +95,31 @@ contract](specs/pagewise-pdf-extraction.md) and [rollout runbook](runbooks/pagew
 These are target contracts until the implementation and production verification
 are recorded; the current synchronous parse route alone is not resumable.
 
+## Database upgrades
+
+[ADR-0087](adr/0087-automatic-additive-migrations.md) requires every persistent
+schema change to include a versioned upgrade and read-only verification path.
+The agent uses `experimental/migration_runner.py` at startup for registered
+additions. Offline evidence v1 is the first step. See the
+[upgrade and rollback guide](guides/offline-evidence.md#upgrading-an-existing-installation).
+
+## Output destinations
+
+[ADR-0085](adr/0085-add-opt-in-output-destination-adapters.md) proposes an opt-in
+dispatcher for published syntheses and extracted pages. Its diagram shows the
+handoff from scheduled research or direct collection to a LightRAG adapter.
+The [output destination specification](specs/output-destinations.spec.md)
+defines the proposed routing and delivery behavior.
+
+[Offline evidence](guides/offline-evidence.md) uses an independent private
+destination in the same output configuration. Opt-in HTML capture stores bytes
+in the schema 16 offline extension and a reference in the acquisition receipt.
+A leased Valkey job builds a deterministic ZIP on a private volume. PostgreSQL
+tracks generation, publication and the current research lifetime. Each download
+checks scope, retention and file integrity. The API, CLI and MCP use the same
+export record. The text queue never transports archives. See
+[ADR-0086](adr/0086-package-retained-evidence-offline.md) for the tradeoffs.
+
 ## Scraping pipeline
 
 ```mermaid
@@ -185,3 +210,29 @@ Stage-level latency and capacity signals are recorded with bounded labels and ex
 ## Decisions
 
 Accepted decisions describe the architecture currently relied upon; proposed ADRs describe possible future work and are not implementation commitments. See the [ADR index](adr/README.md), especially accepted ADRs for adapters, webhooks, observability, crawl, settings, lifecycle management, and SlopSearX migration.
+
+## Crawl audit design
+
+[ADR-0088](adr/0088-retain-crawl-observations.md) and
+[ADR-0089](adr/0089-render-versioned-crawl-audits.md) describe the
+[whole-crawl reporting contract](specs/crawl-audit.spec.md).
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Agent
+    participant Crawler
+    participant Valkey
+    Client->>Agent: Submit crawl with optional capture
+    Agent->>Crawler: Existing leased crawl worker
+    Crawler->>Crawler: Observe before deduplication and filtering
+    Crawler->>Valkey: Complete job with optional observations
+    Client->>Agent: Request audit by ID and format
+    Agent->>Valkey: Check parent and read all retained evidence
+    alt Expired, unfinished or capacity unavailable
+        Agent-->>Client: Typed error
+    else Observations or historical page summaries
+        Agent->>Agent: Analyze once and render selected format
+        Agent-->>Client: Stream complete report with explicit coverage
+    end
+```

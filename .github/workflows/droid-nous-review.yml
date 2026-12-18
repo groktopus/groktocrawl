@@ -1,0 +1,105 @@
+name: Droid Nous Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      pull_request:
+        description: Same-repository pull request opened by a maintainer
+        required: true
+        type: number
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+permissions: {}
+
+concurrency:
+  group: droid-nous-${{ github.event.pull_request.number || inputs.pull_request }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: >-
+      github.run_attempt == 1 &&
+      ((github.event_name == 'workflow_dispatch' && github.actor == 'magnus919' && github.ref_name == github.event.repository.default_branch) ||
+      (vars.DROID_AUTO_REVIEW_ENABLED == 'true' &&
+      github.actor == 'magnus919' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      head: ${{ steps.patch.outputs.head }}
+      result: ${{ steps.review.outputs.result }}
+    env:
+      PR: ${{ github.event.pull_request.number || inputs.pull_request }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - name: Read exact PR metadata and bounded patch
+        id: patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          pr_json="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg owner "magnus919" --arg expected "$EXPECTED_HEAD" '
+            .state == "open" and .draft == false and .head.repo.full_name == $repo and
+            .user.login == $owner and (.head.sha|test("^[0-9a-f]{40}$")) and
+            ($expected == "" or .head.sha == $expected) and .changed_files > 0 and .changed_files <= 30
+          ' <<<"$pr_json" >/dev/null
+          head="$(jq -r .head.sha <<<"$pr_json")"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=31" |
+            jq -e -c 'if (length == 0 or length > 30 or any(.[]; .status != "renamed" and (.patch|type) != "string"))
+              then error("missing or oversized patch") else map({filename, status, patch}) end' > "$RUNNER_TEMP/droid-nous-patch.json"
+          test "$(wc -c < "$RUNNER_TEMP/droid-nous-patch.json")" -le 60000
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)" = "$head"
+          echo "head=$head" >> "$GITHUB_OUTPUT"
+      - name: Install pinned Droid CLI
+        working-directory: scripts/droid-nous
+        run: |
+          npm ci --include=optional --ignore-scripts --no-fund --no-audit
+          test "$(./node_modules/@factory/cli-linux-x64/bin/droid --version)" = 1.29.0
+      - name: Run review and validation through Nous
+        id: review
+        env:
+          NOUS_API_KEY: ${{ secrets.NOUS_API_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/droid-nous/droid_nous_review.py scripts/droid-nous/node_modules/@factory/cli-linux-x64/bin/droid \
+            "$RUNNER_TEMP/droid-nous-patch.json" "$RUNNER_TEMP/droid-nous-result.json"
+          printf 'result=%s\n' "$(base64 -w0 "$RUNNER_TEMP/droid-nous-result.json")" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: review
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR: ${{ github.event.pull_request.number || inputs.pull_request }}
+      REVIEW_HEAD: ${{ needs.review.outputs.head }}
+      REVIEW_DATA: ${{ needs.review.outputs.result }}
+    steps:
+      - name: Publish advisory only, bound to exact commit
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$REVIEW_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          test -n "$REVIEW_DATA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq 'select(.state == "open") | .head.sha')" = "$REVIEW_HEAD"
+          printf '%s' "$REVIEW_DATA" | base64 -d |
+            jq --arg sha "$REVIEW_HEAD" 'def safe: gsub("[@`~\r\n]"; " "); {
+              commit_id:$sha, event:"COMMENT",
+              body: ("Droid review via Nous (candidate and validation passes)\n\n" +
+                (if length == 0 then "No verified findings." else
+                  ("~~~text\n" + (map((.path|safe) + ": " + (.summary|safe))|join("\n")) + "\n~~~")
+                end))
+            }' |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --jq '{id,commit_id,state,html_url}'
