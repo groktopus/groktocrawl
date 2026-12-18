@@ -21,6 +21,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -36,6 +37,9 @@ from .models import ScrapeOptions
 from .scraper_client import ScraperClient
 from .sitemap_parser import SitemapParser
 from .store import JobStore
+
+if TYPE_CHECKING:
+    from .crawl_observations import CrawlObservations
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +223,7 @@ class CrawlOptions:
     ignore_robots_txt: bool = False
     robots_user_agent: str | None = None
     scrape_options: dict | None = None
+    audit: bool = False
 
 
 @dataclass
@@ -232,6 +237,7 @@ class CrawlResult:
     robots_blocked: list[dict] = field(default_factory=list)
     filtered_out: list[dict] = field(default_factory=list)
     outcome_summary: dict = field(default_factory=dict)
+    audit: str | None = None
 
 
 # ── Exceptions ──────────────────────────────────────────────────
@@ -492,6 +498,7 @@ class CrawlEngine:
     ):
         self.scraper = scraper_client
         self.store = store
+        self._audit: CrawlObservations | None = None
         self.options = options or CrawlOptions()
         self.crawl_cache = crawl_cache
         self._image_cache_prefix = ""
@@ -544,12 +551,32 @@ class CrawlEngine:
             return 1
         return min(self.options.max_concurrency, self.MAX_CONCURRENCY_CAP)
 
+    async def _audit_json(self) -> str | None:
+        if self._audit:
+            try:
+                return await asyncio.to_thread(
+                    self._audit.finish,
+                    self._pages,
+                    self._errors,
+                    self._filtered_out,
+                    self._outcome_summary(),
+                    bool(self._queue),
+                )
+            except Exception:
+                logger.warning("Crawl observations unavailable")
+        return None
+
     async def _get_html(self, url: str) -> str | None:
         """Get HTML for a URL, using an internal persistent client."""
         if self._html_client is None:
             self._html_client = httpx.AsyncClient(follow_redirects=True, timeout=15.0)
         try:
             resp = await self._html_client.get(url)
+            if self._audit:
+                try:
+                    await self._audit.response(url, resp)
+                except Exception:
+                    self._audit.omissions.add("observation_failed")
             if resp.status_code == 200:
                 return resp.text
             return None
@@ -593,6 +620,10 @@ class CrawlEngine:
         Returns:
             A ``CrawlResult`` with scraped pages, totals, and errors.
         """
+        if self.options.audit:
+            from .crawl_observations import CrawlObservations
+
+            self._audit = CrawlObservations(start_url, self.options)
         parsed_start = urlparse(start_url)
         base_domain = parsed_start.hostname.lower() if parsed_start.hostname else ""
         raise_if_cancelled()
@@ -740,6 +771,7 @@ class CrawlEngine:
                                 robots_blocked=self._robots_blocked,
                                 filtered_out=self._filtered_out,
                                 outcome_summary=self._outcome_summary(),
+                                audit=await self._audit_json(),
                             )
                             return result_obj
                         except Exception as exc:
@@ -779,6 +811,7 @@ class CrawlEngine:
                 robots_blocked=self._robots_blocked,
                 filtered_out=self._filtered_out,
                 outcome_summary=self._outcome_summary(),
+                audit=await self._audit_json(),
             )
         finally:
             # Deterministic teardown on success, cooperative cancel, and
@@ -1160,9 +1193,13 @@ class CrawlEngine:
                         await asyncio.sleep(backoff_delay)
                         self._queue.appendleft((url, depth, from_sitemap))
                     else:
+                        if self._audit:
+                            self._audit.failure(url, result)
                         logger.info("Failed after 2 retries — skipping %s", url)
                     return
 
+                if self._audit:
+                    self._audit.failure(url, result)
                 # Critical failure: user-provided start URL cannot be scraped
                 raise StartUrlScrapeError(url, error_msg)
 

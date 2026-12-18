@@ -17,8 +17,9 @@ on that file. No credentials or live site are required.
 | Duplicate title groups expected | 1 | 0 |
 | Missing and empty alt counts expected | 1 each | 1 each |
 
-The alias /old redirects to /a and has identical content. /later occurs
-at the depth boundary and must not be probed. /private is denied and /skip
+The alias /old redirects to /a and has identical content. At the depth
+boundary the child-only policy excludes /later from /a. A second link
+to /a/later is eligible but unvisited. Neither target may be probed. /private is denied and /skip
 is filtered. The external lookalike host is outside scope. /b canonicalizes
 to /gone. The repair restores /gone and changes /b's title.
 
