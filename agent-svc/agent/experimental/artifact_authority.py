@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from .source_store import SourceStore, StorageConflictError
+from .offline_storage import OfflineStorage
+from .source_store import StorageConflictError
 
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ARTIFACT_BYTES = 10 * 1024 * 1024
@@ -64,17 +65,8 @@ class ArtifactLifecycleError(StorageConflictError):
         self.status_code = status_code
 
 
-class ArtifactAuthority(SourceStore):
+class ArtifactAuthority(OfflineStorage):
     """Atomic, scoped storage boundary; callers establish scope authorization."""
-
-    @staticmethod
-    async def _lock_execution(conn, scope: UUID, research: UUID) -> None:
-        key = int.from_bytes(
-            hashlib.sha256(f"{scope}:{research}".encode()).digest()[:8],
-            "big",
-            signed=True,
-        )
-        await conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
 
     @asynccontextmanager
     async def execution_lock(self, scope: UUID, research: UUID):
@@ -175,6 +167,7 @@ class ArtifactAuthority(SourceStore):
         artifacts: Mapping[str, tuple[str, bytes]],
         evidence: Mapping[str, tuple[bytes, str]] | None = None,
         knowledge: bytes | None = None,
+        captures: dict[str, str] | None = None,
     ) -> RetainedArtifactSet:
         manifest_digest, retained, set_digest, total = self._validate(
             manifest, artifacts
@@ -296,6 +289,8 @@ class ArtifactAuthority(SourceStore):
                     "INSERT INTO research_staging.research_artifact_evidence(scope_id,research_id,snapshot_id,body,content_digest,media_type) VALUES (%s,%s,%s,%s,%s,%s)",
                     (scope, research, snapshot, body, _sha256(body), media_type),
                 )
+            if captures and knowledge:
+                await self.bind_html(conn, scope, research, captures, knowledge)
             return RetainedArtifactSet(
                 scope,
                 research,

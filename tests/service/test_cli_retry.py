@@ -326,6 +326,12 @@ class TestStreamingRetry:
             result = client.create_agent_stream(prompt="p", retry=True)
         assert result["_stream"] is ok
         assert post.call_count == 2
+        # Both the first request and the rate-limit retry retain the connect
+        # timeout without imposing a deadline on reads from Agent streams.
+        assert [call.kwargs["timeout"] for call in post.call_args_list] == [
+            (300, None),
+            (300, None),
+        ]
 
     def test_stream_exhaustion_raises_structured_error(self, client, monkeypatch):
         import requests as requests_module
@@ -341,3 +347,46 @@ class TestStreamingRetry:
                 client.answer(query="q", stream=True, retry=True)
         assert exc.value.attempts == 3
         assert post.call_count == 3
+
+
+def test_image_formats_preserve_variants_and_download_only_primary(
+    monkeypatch, tmp_path, capsys
+):
+    from types import SimpleNamespace
+
+    url = "https://example.test/a.jpg"
+    images = [
+        {
+            "url": url,
+            "alt": "Garden",
+            "variants": [{"url": url + "?large", "density": 2}],
+        }
+    ]
+    client = MagicMock(dry_run=False)
+    client.scrape.return_value = {
+        "success": True,
+        "data": {"markdown": "Text", "images": images},
+    }
+    args = SimpleNamespace(
+        url="https://example.test",
+        contents=None,
+        format=["markdown", "images"],
+        only_main_content=True,
+        timeout=1000,
+        output=None,
+        download_images=False,
+    )
+    monkeypatch.setitem(_cli_ns, "JSON_OUTPUT", True)
+    _cli_ns["cmd_scrape"](client, args)
+    assert json.loads(capsys.readouterr().out)["images"] == images
+    monkeypatch.setitem(_cli_ns, "JSON_OUTPUT", False)
+    monkeypatch.chdir(tmp_path)
+    args.output = "result.md"
+    args.download_images = True
+    with patch("requests.get") as get:
+        get.return_value.headers = {"content-type": "image/jpeg"}
+        get.return_value.content = b"fixture"
+        _cli_ns["cmd_scrape"](client, args)
+        assert [call.args[0] for call in get.call_args_list] == [url]
+    assert (tmp_path / "result.md").read_text() == "Text"
+    assert "Garden" in capsys.readouterr().out

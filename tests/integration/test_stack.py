@@ -768,6 +768,7 @@ NVD_DETAIL = f"https://nvd.nist.gov/vuln/detail/{CVE_KNOWN}"
 CVEORG_URL = f"https://cve.org/CVERecord?id={CVE_KNOWN}"
 
 
+@pytest.mark.external
 def test_nvd_adapter_known_cve():
     """Known CVE detail page should return structured markdown via NVD adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": NVD_DETAIL}, timeout=120)
@@ -781,6 +782,7 @@ def test_nvd_adapter_known_cve():
     assert len(md_full) > 100, f"Expected >100 chars, got {len(md_full)}"
 
 
+@pytest.mark.external
 def test_nvd_adapter_bare_cve_id():
     """Bare CVE ID (cve: prefix) should be handled by the NVD adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": f"cve:{CVE_KNOWN}"}, timeout=120)
@@ -790,6 +792,7 @@ def test_nvd_adapter_bare_cve_id():
     assert CVE_KNOWN in md, f"Expected {CVE_KNOWN} in response"
 
 
+@pytest.mark.external
 def test_cveorg_adapter_known_cve():
     """Known CVE on cve.org should return structured markdown via CVE Program adapter."""
     r = httpx.post(SCRAPER + "/scrape", json={"url": CVEORG_URL}, timeout=120)
@@ -11194,3 +11197,59 @@ if __name__ == "__main__":
             capture_output=False,
         ).returncode
     )
+
+
+def test_responsive_scrape_and_crawl():
+    """One fixture exercises browser selection, API serialization and crawl delivery."""
+    import json
+
+    url = TEST_SITE + "/responsive-images"
+    formats = ["markdown", "images"]
+    response = httpx.post(
+        AGENT + "/v2/scrape",
+        json={
+            "url": url,
+            "formats": formats,
+            "contents": {"extras": {"imageLinks": 1}},
+        },
+        timeout=120,
+    )
+    response.raise_for_status()
+    data = response.json()["data"]
+    images = data["images"]
+    assert data["markdown"] and len(images) == 2
+    assert data["extras"]["imageLinks"] == [TEST_SITE + "/variants/small.svg"]
+    assert images[0]["currentSrc"] == TEST_SITE + "/variants/screen.svg"
+    assert images[0]["variants"][1]["width"] == 1200
+    assert images[1]["url"].endswith(("/seed.svg", "/seed-large.svg"))
+
+    crawl = {
+        "url": url,
+        "limit": 1,
+        "maxDepth": 0,
+        "sitemap": "skip",
+        "scrapeOptions": {"formats": formats},
+    }
+    created = httpx.post(AGENT + "/v2/crawl", json=crawl, timeout=120)
+    created.raise_for_status()
+    status_url = AGENT + "/v2/crawl/" + created.json()["id"]
+    deadline = time.monotonic() + 150
+    while True:
+        status = httpx.get(status_url, timeout=20).json()
+        if status["status"] in ("completed", "failed"):
+            break
+        assert time.monotonic() < deadline, status
+        time.sleep(1)
+    assert status["status"] == "completed", status
+    assert status["data"][0]["images"] == images
+    for stream in (
+        httpx.get(status_url + "/stream", timeout=120),
+        httpx.post(AGENT + "/v2/crawl", json={**crawl, "stream": True}, timeout=150),
+    ):
+        stream.raise_for_status()
+        events = [
+            json.loads(line[6:])
+            for line in stream.iter_lines()
+            if line.startswith("data: {")
+        ]
+        assert [e["images"] for e in events if e["type"] == "page"] == [images]

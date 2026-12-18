@@ -10,6 +10,18 @@ Run the repository CLI as `./groktocrawl`. It requires `requests`; `uv run ./gro
 ./groktocrawl --server http://localhost:8080 --json search "web extraction" --limit 3
 ```
 
+## Responsive images
+
+```bash
+./groktocrawl --json scrape https://example.org/article --format markdown images
+./groktocrawl --json crawl https://example.org/article --format images --limit 1
+```
+
+JSON preserves [image variants and browser selection](api.md#responsive-images).
+The text summary uses the primary image. For downloads, run without `--json`
+and add `--download-images`. Only primary URLs are downloaded.
+The MCP scrape tool accepts the same `formats` array.
+
 ## Authentication
 
 Set `API_KEY` on the server to require API authentication. The CLI sends `Authorization: Bearer <key>` when `GROKTOCRAWL_API_KEY` is set; this preferred client setting falls back to `API_KEY` when it is not set.
@@ -37,6 +49,8 @@ When the server has no `API_KEY`, it intentionally accepts unauthenticated reque
 | `download` | Save binary content, optionally extracting text where supported. |
 
 The checked [CLI inventory](../reference/public-surface.md#cli-commands) tracks top-level command additions. Use `./groktocrawl <command> --help` for authoritative flags and subcommand requirements.
+
+Agent streams keep the connection timeout but do not impose a CLI read timeout. Use `agent --sync --no-poll` to submit a background job and get its ID without waiting.
 
 ## Examples
 

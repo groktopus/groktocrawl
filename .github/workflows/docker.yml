@@ -433,7 +433,36 @@ jobs:
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'pull_request'
+        shell: bash
         run: |
+          previous_images=$(
+            while IFS= read -r image; do
+              [[ "$image" == ghcr.io/groktopus/groktocrawl-* ]] || continue
+              if old_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null); then
+                printf '%s %s\n' "$image" "$old_id"
+              fi
+            done < <(docker compose --profile indexing --profile durable-research config --images)
+          )
+
+          # A pull can leave the image previously held by a service tag dangling.
+          # Reclaim only GroktoCrawl IDs displaced by this pull. Docker rejects
+          # removal while a container still refers to the image.
+          remove_displaced_images() {
+            local image old_id new_id metadata
+            local inspect_format='{{index .Config.Labels "org.opencontainers.image.source"}} {{len .RepoTags}}'
+            while read -r image old_id; do
+              [[ -n "$old_id" ]] || continue
+              new_id=$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null) || continue
+              [[ "$old_id" != "$new_id" ]] || continue
+              metadata=$(docker image inspect --format "$inspect_format" "$old_id" 2>/dev/null) || continue
+              [[ "$metadata" == 'https://github.com/groktopus/groktocrawl 0' ]] || continue
+              if docker image rm --no-prune "$old_id" >/dev/null 2>&1; then
+                printf 'Removed superseded CI image for %s\n' "$image"
+              fi
+            done <<< "$previous_images"
+          }
+          trap remove_displaced_images EXIT
+
           # Best-effort refresh of the published image set. A service may not
           # have a published tag yet (e.g. a newly added service), which fails
           # its manifest lookup; tolerate that and let the build/up steps build
@@ -831,6 +860,10 @@ jobs:
           for script in ci_fork_pr_guard.py enforce-branch-protection.py reconcile-jobs.py; do
             docker cp "scripts/$script" "$svc:/app/scripts/$script"
           done
+          # The milestone service tests import the isolated benchmark entry points.
+          for script in scripts/*m13*.py; do
+            docker cp "$script" "$svc:/app/scripts/"
+          done
           # Copy the stdlib benchmark harness so tests/service/test_benchmark_harness.py
           # can `from benchmarks.run_benchmarks import ...` inside the container.
           docker compose exec -T agent-svc mkdir -p /app/benchmarks
@@ -887,7 +920,7 @@ jobs:
 
       - name: Install critical test dependencies
         run: |
-          uv export --locked --only-group fast-tests --no-dev --no-emit-project --no-emit-workspace --no-header --format requirements.txt --output-file runtime-test-requirements.txt
+          uv export --locked --group fast-tests --no-dev --no-emit-project --no-emit-workspace --no-header --format requirements.txt --output-file runtime-test-requirements.txt
           svc=$(docker compose ps -q agent-svc)
           docker cp runtime-test-requirements.txt "$svc:/tmp/runtime-test-requirements.txt"
           docker compose exec -T agent-svc python3 -m pip install --require-hashes -r /tmp/runtime-test-requirements.txt -q
@@ -1008,7 +1041,7 @@ jobs:
 
       - name: Run integration tests
         run: |
-          uv export --locked --only-group fast-tests --no-dev --no-emit-project --no-emit-workspace --no-header --format requirements.txt --output-file runtime-test-requirements.txt
+          uv export --locked --group fast-tests --no-dev --no-emit-project --no-emit-workspace --no-header --format requirements.txt --output-file runtime-test-requirements.txt
           svc=$(docker compose ps -q agent-svc)
           docker cp runtime-test-requirements.txt "$svc:/tmp/runtime-test-requirements.txt"
           docker compose exec -T agent-svc python3 -m pip install --require-hashes -r /tmp/runtime-test-requirements.txt -q
@@ -1263,7 +1296,7 @@ jobs:
           docker compose \
             --profile fixture \
             --profile indexing \
-            --profile durable-research down --volumes --remove-orphans --timeout 30
+            --profile durable-research down --volumes --remove-orphans --rmi local --timeout 30
 
   research-runtime:
     uses: ./.github/workflows/runtime.yml

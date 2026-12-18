@@ -207,3 +207,22 @@ bounds, enforcement status, engine identity and warnings. Results retain
 failed acquisition, or out-of-range result fails closed rather than returning an
 unbounded success. Deploy the compatible search backend before this client.
 This contract does not establish publication-date coverage for general news.
+
+## Responsive images
+
+Use `{"formats":["markdown","images"],"contents":{"extras":{"imageLinks":3}}}`
+alongside `url` on scrape, or `"scrapeOptions":{"formats":["images"]}` on crawl.
+Polling, live page events and replay preserve image records. [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
+uses URL strings and separate `imageDetails`. GroktoCrawl keeps structured
+`images`. For unique primary URLs without data URIs, use the independently
+limited `data.extras.imageLinks` when HTML is available.
+
+A usable `src` stays primary. Missing sources, recognized transparent spacers
+and filtered data URIs fall back to observed `currentSrc`, then the first usable
+img candidate, then a picture source. Set `removeBase64Images` on scrape or
+inside crawl's `scrapeOptions` to filter data URIs throughout.
+
+Optional `variants` retain resolved URLs, width or density and media/type hints.
+Discovery adds no downloads. Limits include 64 candidates per image, 65,536
+characters per set and a shared 524,288-unit input and metadata budget.
+Image crawl cache entries match scrape options excluding age controls.

@@ -70,6 +70,7 @@ PATH_TO_MCP_TOOL: dict[str, str] = {
     "GET /v2/crawl/active": "get_active_crawls",
     "GET /v2/crawl/{job_id}": "get_crawl_status",
     "DELETE /v2/crawl/{job_id}": "cancel_crawl",
+    "GET /v2/crawl/{job_id}/audit": "get_crawl_audit",
     "GET /v2/crawl/{job_id}/errors": "get_crawl_errors",
     "POST /v2/enrich": "enrich",
     "POST /v2/extract": "extract",

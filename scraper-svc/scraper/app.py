@@ -215,6 +215,8 @@ class ScrapeRequest(BaseModel):
     ignore_robots_txt: bool = False
     robots_user_agent: str | None = None
     scrape_options: dict | None = None
+    include_output_markdown: bool = False
+    preserve_html: bool = False
 
 
 class DownloadData(BaseModel):
@@ -373,11 +375,16 @@ async def scrape(request: ScrapeRequest):
         formats = scrape_opts.get("formats", [])
         needs_images = "images" in formats
 
+        from .fetch_tiers import preservation
+
+        captured: dict[str, str] = {}
+        token = preservation.set(captured if request.preserve_html else None)
         scrape_started = time.monotonic()
         try:
             result = await smart_scrape(
                 request.url,
-                force_browser=request.force_browser or needs_images,
+                force_browser=(request.force_browser or needs_images)
+                and not request.lightweight_only,
                 lightweight_only=request.lightweight_only,
                 ignore_robots_txt=request.ignore_robots_txt,
                 robots_user_agent=request.robots_user_agent,
@@ -399,6 +406,8 @@ async def scrape(request: ScrapeRequest):
                 {"tier": "unknown", "outcome": "error"},
             )
             raise
+        finally:
+            preservation.reset(token)
         # Bounded tier/outcome telemetry (tier is an enum-like source string).
         tier = result.get("source", "unknown")
         if result.get("error"):
@@ -470,7 +479,20 @@ async def scrape(request: ScrapeRequest):
                 ),
             )
         markdown = result.get("markdown", "")
+        output_markdown = markdown
         raw_html = result.get("raw_html_start", "")
+
+        records = None
+        image_html = result.get("_image_html") or raw_html
+        extras = request.contents.extras if request.contents else None
+        if image_html and (needs_images or (extras and (extras.imageLinks or 0) > 0)):
+            from .responsive_images import discover_images
+
+            records = discover_images(
+                image_html,
+                result.get("_image_url") or result.get("url") or request.url,
+                result.get("_observed_images"),
+            )
 
         # ── Content extraction options (ADR pending) ─────────────
         extras_data: dict | None = None
@@ -529,8 +551,10 @@ async def scrape(request: ScrapeRequest):
             if request.contents.extras:
                 from .extract import extract_extras
 
-                if raw_html:
-                    extras_data = extract_extras(raw_html, request.contents.extras)
+                if image_html:
+                    extras_data = extract_extras(
+                        image_html, request.contents.extras, records=records
+                    )
 
         data = {
             "markdown": markdown,
@@ -542,20 +566,30 @@ async def scrape(request: ScrapeRequest):
         }
         if extras_data:
             data["extras"] = extras_data
+        if (
+            captured
+            and outcome == "success"
+            and captured["markdown"] == output_markdown
+        ):
+            data["preserved_html"] = captured["html"]
+            data["preserved_url"] = captured["final_url"]
+        if request.include_output_markdown:
+            data["output_markdown"] = output_markdown
         if result.get("download"):
             data["download"] = result["download"]
 
         # ── Image extraction (when requested via scrape_options.formats) ──
-        scrape_opts = request.scrape_options or {}
-        formats = scrape_opts.get("formats", [])
-        if "images" in formats and raw_html:
+        if needs_images and image_html:
             from .extract import extract_images
 
-            remove_base64 = scrape_opts.get("remove_base64_images", False)
+            remove_base64 = scrape_opts.get(
+                "removeBase64Images", scrape_opts.get("remove_base64_images", False)
+            )
             images = extract_images(
-                raw_html,
+                image_html,
                 base_url=request.url,
                 remove_base64_images=remove_base64,
+                records=records,
             )
             data["images"] = images
         METRICS.counter("scrape_calls_total", "Total scrape requests", ["status"]).inc(

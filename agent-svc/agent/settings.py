@@ -52,6 +52,10 @@ class AgentSettings(BaseModel):
     # longer than this as long as tokens keep arriving. Raise it (e.g. 300)
     # when pointing LLM_MODEL at reasoning models whose long thinking
     # pauses exceed the default.
+    # Optional deployment guard; zero preserves provider-driven reduction.
+    llm_research_context_chars: int = Field(
+        default=0, alias="LLM_RESEARCH_CONTEXT_CHARS", ge=0
+    )
     llm_call_timeout: float = Field(default=120.0, alias="LLM_CALL_TIMEOUT", gt=0)
     # Compatibility alias for X deployments. Used under LLM_TOKEN_PARAMETER
     # only when its corresponding explicit budget has not been configured.

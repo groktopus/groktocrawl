@@ -14,6 +14,8 @@ from .sources import SourceArtifact
 
 logger = logging.getLogger(__name__)
 
+PINNED_JEV_MODEL = "jev-1.13.0"
+
 _QUESTION = (
     "Does the scraped page contain at least one concrete, source-grounded fact, "
     "result, qualification, limitation, contradiction, or other useful facet "
@@ -48,7 +50,7 @@ class JevContributionFilter:
         self,
         api_key: str,
         *,
-        model: str = "jev-1.13.0",
+        model: str = PINNED_JEV_MODEL,
         min_score: float = 0.10,
         timeout_seconds: float = 30.0,
         max_in_flight: int = 4,
