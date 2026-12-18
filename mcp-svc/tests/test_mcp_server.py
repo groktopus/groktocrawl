@@ -138,12 +138,12 @@ class TestToolDiscovery:
     """VAL-MCP-B01: tools/list returns the complete MCP tool surface."""
 
     async def test_tool_count(self):
-        """tools/list returns exactly 77 tools."""
+        """tools/list returns exactly 78 tools."""
         tools = await mcp.list_tools()
-        assert len(tools) == 77, f"Expected 77 tools, got {len(tools)}"
+        assert len(tools) == 78, f"Expected 78 tools, got {len(tools)}"
 
     async def test_all_tool_names(self):
-        """All 52 expected tool names are present."""
+        """All expected tool names are present."""
         tools = await mcp.list_tools()
         names = {t.name for t in tools}
         expected = {
@@ -152,6 +152,7 @@ class TestToolDiscovery:
             "crawl",
             "get_crawl_status",
             "cancel_crawl",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "map",
@@ -357,6 +358,7 @@ class TestToolAnnotations:
             "get_crawl_status",
             "get_agent_status",
             "get_extract_status",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "get_activity",

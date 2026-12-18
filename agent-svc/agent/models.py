@@ -664,6 +664,11 @@ class CrawlRequest(BaseModel):
     include_paths: list[str] | None = None
     exclude_paths: list[str] | None = None
     regex_on_full_url: bool = False
+    audit: bool = Field(
+        default=False,
+        strict=True,
+        description="Capture crawl observations for audit reports",
+    )
     verbose: bool = False
     webhook: dict[str, Any] | None = None
     crawl_entire_domain: bool = False
