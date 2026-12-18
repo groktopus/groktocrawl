@@ -15,7 +15,7 @@ from tests.service.test_job_execution_recovery import valkey_url as valkey_url
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("audit", [None, False, True])
-async def test_cache_ledger(audit_app, audit):
+async def test_cache_ledger(audit_app, audit, monkeypatch):
     state = audit_app.state
     site = state.site
     options = {"scrape_options": {"maxAge": 60000, "formats": ["markdown"]}}
@@ -43,7 +43,37 @@ async def test_cache_ledger(audit_app, audit):
             store = state.job_store
             ttl = store.redis.pttl(key)
             assert (ttl > 0) == bool(audit)
-            report = (await client.get(path + "/audit?format=json")).json()
+            # The pre-audit reader consumes only these ordinary JSON keys.
+            meta = store.redis.get(f"job:{job}:meta")
+            data = store.redis.get(f"job:{job}:data")
+            assert json.loads(meta)["status"] == "completed"
+            assert len(json.loads(data)["pages"]) == 4
+            assert "_crawl_observations" not in data
+            assert not list(store.redis.scan_iter(f"job:{job}:audit-stage:*"))
+            before = site.scrapes.copy(), site.discovery.copy()
+            writes = store.redis.info("persistence")["rdb_changes_since_last_save"]
+            calls = []
+
+            def deny(self, request, calls=calls):
+                calls.append(request.url.host)
+                raise AssertionError("report attempted outbound transport")
+
+            with monkeypatch.context() as guard:
+                guard.setattr(httpx.HTTPTransport, "handle_request", deny)
+                guard.setattr(httpx.AsyncHTTPTransport, "handle_async_request", deny)
+                for fmt in ("markdown", "json"):
+                    route = path + "/audit?format=" + fmt
+                    first = await client.get(route)
+                    assert first.status_code == 200
+                    assert (await client.get(route)).content == first.content
+                report = first.json()
+            assert not calls
+            assert before == (site.scrapes, site.discovery)
+            assert (
+                store.redis.info("persistence")["rdb_changes_since_last_save"] == writes
+            )
+            assert store.redis.get(f"job:{job}:meta") == meta
+            assert store.redis.get(f"job:{job}:data") == data
             assert report["coverage"]["source"] == ("observed" if audit else "legacy")
             assert store.redis.pttl(key) <= ttl
             assert (await client.get(path)).json() == ordinary
