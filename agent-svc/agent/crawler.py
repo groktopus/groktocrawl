@@ -566,7 +566,7 @@ class CrawlEngine:
                 logger.warning("Crawl observations unavailable")
         return None
 
-    async def _get_html(self, url: str, depth: int = 0) -> str | None:
+    async def _get_html(self, url: str) -> str | None:
         """Get HTML for a URL, using an internal persistent client."""
         if self._html_client is None:
             self._html_client = httpx.AsyncClient(follow_redirects=True, timeout=15.0)
@@ -574,7 +574,7 @@ class CrawlEngine:
             resp = await self._html_client.get(url)
             if self._audit:
                 try:
-                    await self._audit.response(url, resp, depth)
+                    await self._audit.response(url, resp)
                 except Exception:
                     self._audit.omissions.add("observation_failed")
             if resp.status_code == 200:
@@ -1332,11 +1332,7 @@ class CrawlEngine:
 
             # Fetch HTML for canonical checking (also reused for link
             # extraction below if needed).
-            html = (
-                await self._get_html(url, depth)
-                if self._audit
-                else await self._get_html(url)
-            )
+            html = await self._get_html(url)
 
             if html:
                 canonical_dup_url = self.dedup_manager.check_canonical(html, url)
@@ -1435,11 +1431,7 @@ class CrawlEngine:
                 # Reuse the HTML fetched for canonical check if available;
                 # otherwise fetch it now for link extraction only.
                 if html is None and depth < self.options.max_depth:
-                    html = (
-                        await self._get_html(url, depth)
-                        if self._audit
-                        else await self._get_html(url)
-                    )
+                    html = await self._get_html(url)
                 if html:
                     child_links = extract_links(html, url)
                     child_links = filter_links(

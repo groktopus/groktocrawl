@@ -31,7 +31,6 @@ def _links(
     seed: str,
     options: CrawlOptions,
     row: Observation,
-    depth: int,
 ) -> list[Link]:
     found: dict[str, Link] = {}
     for raw in links_from_soup(soup, base, preserve_empty_query=True):
@@ -59,8 +58,7 @@ def _links(
         eligible = bool(
             allowed
             and (
-                depth >= options.max_depth
-                or options.crawl_entire_domain
+                options.crawl_entire_domain
                 or CrawlEngine._filter_child_paths(allowed, row.url)
             )
             and _match_path(
@@ -82,7 +80,6 @@ def _markup(
     raw_url: str,
     seed: str,
     options: CrawlOptions,
-    depth: int,
 ) -> None:
     soup = BeautifulSoup(html, "html.parser")
     base_tag = soup.find("base", href=True)
@@ -122,7 +119,7 @@ def _markup(
         else:
             images.present += 1
     row.images = images
-    row.links = _links(soup, base, seed, options, row, depth)
+    row.links = _links(soup, base, seed, options, row)
     row.metadata_source = "discovery"
 
 
@@ -145,7 +142,7 @@ class CrawlObservations:
             self.rows[url] = unknown(url, outcome)
         return self.rows[url]
 
-    async def response(self, url: str, resp: httpx.Response, depth: int = 0) -> None:
+    async def response(self, url: str, resp: httpx.Response) -> None:
         row = self._row(url, "retained")
         if not row:
             return
@@ -167,7 +164,6 @@ class CrawlObservations:
                     str(resp.url),
                     self.seed,
                     self.options,
-                    depth,
                 )
 
     def failure(self, url: str, result: dict) -> None:

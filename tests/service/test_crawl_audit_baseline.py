@@ -36,7 +36,7 @@ class Site:
             <a href="/private">Private</a><a href="/skip">Excluded</a>
             <a href="https://migration.test.invalid/">External</a>"""
         elif path == "/a":
-            body = '<title>Handbook</title><a href="/later">Deep</a>'
+            body = '<title>Handbook</title><a href="/later">Sibling</a><a href="/a/later">Deep</a>'
         elif path == "/b":
             title = "Revised" if self.fixed else TITLE
             body = f'<title>{title}</title><link rel="canonical" href="/gone">'
@@ -111,7 +111,10 @@ async def test_migration_baseline(fixed, audit):
         assert pages[ROOT].description == "A site"
         assert [h.level for h in pages[ROOT].headings] == [1, 3]
         assert pages[ROOT + "old"].redirects == [ROOT + "a"]
-        assert pages[ROOT + "a"].links[0].outcome == "unvisited"
+        assert {link.url: link.outcome for link in pages[ROOT + "a"].links} == {
+            ROOT + "later": "excluded",
+            ROOT + "a/later": "unvisited",
+        }
         assert report.summary["links_robots_blocked"] == 1
         assert "BODY_SENTINEL" not in result.audit
 
