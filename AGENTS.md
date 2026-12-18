@@ -247,29 +247,33 @@ See `.env.sample` for all configurable variables. The `.env` file is loaded by `
 
 ## graphify
 
-A local knowledge graph may be available at graphify-out/ with god nodes, community
-structure, and cross-file relationships. If its report or graph is absent, state
-that limitation and use current source and ADRs; do not assert unavailable
-artifacts were read.
+For codebase questions, first run `sh scripts/graphify-local.sh query "<question>"`
+from the checkout root unless the user opts out or the task concerns incorrect
+graph output. The helper builds an absent or empty graph on first use with
+`graphify update .` (local code analysis only). Keep `graphify-out/` ignored
+and private to this worktree. Never copy or link another checkout's graph.
+
+If Graphify is unavailable, fails, or lacks useful context, continue directly
+with current source and ADRs. Mention the limitation only if it materially
+affects the answer. Never claim to have read unavailable artifacts.
 
 When the user types `/graphify`, invoke the `skill` tool with `skill: "graphify"` before doing anything else.
 
 Rules:
-- For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
-- Dirty graphify-out/ files are expected after hooks or incremental updates; dirty graph files are not a reason to skip graphify. Only skip graphify if the task is about stale or incorrect graph output, or the user explicitly says not to use it.
+- Use the same helper with `path "<A>" "<B>"` for relationships and `explain "<concept>"` for focused concepts. Dirty generated files are expected.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
-- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- Read graphify-out/GRAPH_REPORT.md if present and only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `sh scripts/graphify-local.sh update` to keep the graph current (AST-only, no API cost).
 
 ### Query tuning for this repo
 
 The graph's node labels are code identifiers and doc headings, not natural language. `graphify query` matches labels one-directionally, so wording mismatches return noise. Verified patterns (see `graphify-out/memory/` for seeded Q&As):
 
-- **Expand vocabulary to graph labels first.** The label set is small; grep it before querying when a question uses non-identifier words. Examples: "deduplication" → `dedup` / `DedupManager`; "crawl engine" → `CrawlEngine`; "link extraction" → `extract_links()`. Ask `graphify explain "<symbol>"` to confirm exact names.
+- **Expand vocabulary to graph labels first.** The label set is small; grep it before querying when a question uses non-identifier words. Examples: "deduplication" → `dedup` / `DedupManager`; "crawl engine" → `CrawlEngine`; "link extraction" → `extract_links()`. Ask `sh scripts/graphify-local.sh explain "<symbol>"` to confirm exact names.
 - **Avoid generic terms that exact-match endpoint names.** `crawl()`, `search()`, `map()`, `agent()` in `mcp-svc/mcp_server.py` get an exact-match bonus and flood results with the whole MCP endpoint community. Prefer file/module names (`crawler.py`) or specific classes (`CrawlEngine`).
-- **`--context import` for dependency questions** (edges filtered to imports only; e.g. `graphify query "dedup manager" --context import` returns ~19 focused nodes instead of 400+). `--context call` works for call chains. Requires graphify >= 0.6.7 — older versions silently ignore the flag.
+- **`--context import` for dependency questions** (edges filtered to imports only; e.g. `sh scripts/graphify-local.sh query "dedup manager" --context import` returns ~19 focused nodes instead of 400+). `--context call` works for call chains. Requires graphify >= 0.6.7 — older versions silently ignore the flag.
 - **`--dfs` traces a chain; `--budget N` raises the output cap** (default 2000 tokens). Neither fixes bad seeds — fix seeds first via vocabulary.
-- **After answering a graph question, run `graphify save-result --question "<verbatim question>" --answer "<answer>" --nodes <labels cited>`** so the Q&A becomes a node on the next `graphify update` (feedback loop, no API cost).
+- **After answering a graph question with Graphify, run `sh scripts/graphify-local.sh save-result --question "<verbatim question>" --answer "<answer>" --nodes <labels cited>`** so the Q&A becomes a node on the next `graphify update` (feedback loop, no API cost).
 
 
 ## Experimental research substrate
