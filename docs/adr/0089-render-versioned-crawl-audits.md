@@ -30,9 +30,10 @@ Serve clients through one authenticated route with bounded retrieval.
 
 ## Consequences
 
-Each read recomputes the report. Cap concurrent work and input before decoding,
+Each read recomputes the report. Limit concurrent work, stream complete documents,
 and keep blocking storage and analysis off the event loop. Fail explicitly
-when a safe complete representation cannot be returned. No silent truncation
+when resources are unavailable. Never sample the observed graph to fit
+a response buffer. No silent truncation
 or inference of success from missing observations.
 
 ## Links

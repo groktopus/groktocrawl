@@ -1,4 +1,4 @@
-# Retain bounded audit observations with the crawl
+# Retain complete audit observations with the crawl
 
 - Status: proposed
 - Date: 2026-12-17
@@ -12,7 +12,7 @@ Reconstructing those facts from a Markdown page would mislead a site owner.
 
 ## Decision drivers
 
-One traversal, honest partial results, bounded storage, compatible clients
+One traversal, honest partial results, job-scoped storage, compatible clients
 and the same lifetime and access controls as the originating crawl.
 
 ## Considered options
@@ -29,13 +29,14 @@ job fence. An opt-in projection can use a sibling Valkey key because the normal
 job value includes unbounded bodies. Write it with terminal success under the
 same fence. Bound its lifetime by the parent and require the live completed
 parent on every read. Ignore unknown versions safely. No new persistent schema.
-Retain only facts with known provenance. Without a projection use bounded
-legacy reads and identify unavailable facts.
+Retain only facts with known provenance. Without a projection read
+the retained historical records and identify unavailable facts.
 
 ## Consequences
 
-Audit capture costs CPU and memory even though it adds no requests. Limit
-observations independently of traversal. Historical jobs can be incomplete.
+Audit capture costs CPU and memory even though it adds no requests. The crawl
+policy alone controls scope. Preserve every captured observation, including
+links and headings beyond the first transport chunk. Historical jobs can be incomplete.
 Workers must understand the option before admission is enabled. A failure to
 observe an optional field must not fail a crawl or change normal outputs.
 
