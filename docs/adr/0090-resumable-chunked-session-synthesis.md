@@ -1,6 +1,6 @@
 # Resume source-grounded synthesis in bounded outline chunks
 
-- Status: proposed
+- Status: proposed (256-source rule superseded by [ADR-0091](0091-require-justified-resource-limits.md))
 - Date: 2026-11-15
 - Scope: explicit source-snapshot synthesis through `/v2/session`; `/v2/agent` and legacy job recovery remain unchanged
 - Related: ADR-0072, ADR-0076, ADR-0081, ADR-0083
