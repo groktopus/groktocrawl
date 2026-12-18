@@ -114,3 +114,54 @@ async def test_migration_baseline(fixed, audit):
         assert pages[ROOT + "a"].links[0].outcome == "unvisited"
         assert report.summary["links_robots_blocked"] == 1
         assert "BODY_SENTINEL" not in result.audit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["response", "finish"])
+async def test_audit_failures_preserve_ordinary_crawl(monkeypatch, failure):
+    from unittest.mock import AsyncMock, Mock
+
+    from agent.crawl_audit import Evidence
+    from agent.crawl_observations import CrawlObservations
+
+    fault = AsyncMock if failure == "response" else Mock
+    monkeypatch.setattr(
+        CrawlObservations, failure, fault(side_effect=ValueError("fixture fault"))
+    )
+    site = Site(fixed=True)
+    result = await site.run(audit=True)
+    assert site.scrapes == EXPECTED
+    assert site.discovery == Counter({"/": 1, "/a": 2, "/b": 1, "/old": 1, "/gone": 1})
+    assert result.completed == 4
+    if failure == "response":
+        evidence = Evidence.model_validate_json(result.audit)
+        assert "observation_failed" in evidence.omissions
+        assert all(p.metadata_source is None for p in evidence.pages)
+    else:
+        assert result.audit is None
+
+
+@pytest.mark.asyncio
+async def test_terminal_seed_error_preserves_origin_status(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from agent.crawl_audit import Evidence
+
+    site = Site()
+    monkeypatch.setattr(
+        site,
+        "scrape",
+        AsyncMock(
+            return_value={
+                "success": False,
+                "error_code": "UPSTREAM_ERROR",
+                "details": {"http_status": 410},
+                "error": "Gone",
+            }
+        ),
+    )
+    result = await site.run(audit=True)
+    assert result.completed == 0 and not site.discovery
+    evidence = Evidence.model_validate_json(result.audit)
+    assert evidence.pages[0].status == 410
+    assert evidence.pages[0].status_source == "origin_error"
