@@ -79,7 +79,9 @@ def _is_context_limit_payload(payload: object) -> bool:
     )
 
 
-def _token_budget_params(*, health: bool = False) -> dict[str, int]:
+def _token_budget_params(
+    *, health: bool = False, max_output_tokens: int | None = None
+) -> dict[str, int]:
     """Return the configured budget under exactly the selected provider field."""
     settings = load_settings()
     if health:
@@ -95,6 +97,14 @@ def _token_budget_params(*, health: bool = False) -> dict[str, int]:
             and settings.llm_max_output_tokens is not None
         ):
             budget = settings.llm_max_output_tokens
+        if max_output_tokens is not None:
+            if type(max_output_tokens) is not int or max_output_tokens < 1:
+                raise ValueError("max_output_tokens must be a positive integer")
+            if max_output_tokens > budget:
+                raise ValueError(
+                    "max_output_tokens cannot exceed configured provider budget"
+                )
+            budget = max_output_tokens
     return {settings.llm_token_parameter: budget}
 
 
@@ -152,6 +162,11 @@ def _completion_content(result: object) -> str:
             raise OutputTruncatedError(details=diagnostics)
         if finish_reason == "content_filter":
             raise ProviderFilteredOutputError(details=diagnostics)
+        if finish_reason != "stop":
+            raise ProviderOutputError(
+                detail="LLM provider returned an incomplete response",
+                details=diagnostics,
+            )
         content = message.get("content")
     except (KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ProviderOutputError(
@@ -517,6 +532,7 @@ class LLMClient:
                     "type": "error",
                     "classification": "truncated",
                     "error_code": "LLM_STREAM_INCOMPLETE",
+                    "details": diagnostics,
                     "content": "LLM provider stream ended before [DONE]",
                 }
                 return
@@ -571,6 +587,7 @@ class LLMClient:
         context: str | None = None,
         schema: dict | None = None,
         stage: str = "other",
+        max_output_tokens: int | None = None,
     ) -> str:
         """Generate a response from the LLM.
 
@@ -580,6 +597,9 @@ class LLMClient:
             context: Optional scraped context to include.
             schema: Optional JSON Schema for structured output.
             stage: Bounded stage identifier for latency telemetry.
+            max_output_tokens: Optional per-call output ceiling, never above the
+                configured provider output budget. This does not change the
+                input/context budget.
 
         Returns:
             The LLM's response text.
@@ -591,6 +611,7 @@ class LLMClient:
             schema,
             stage,
             legacy_error_details=True,
+            max_output_tokens=max_output_tokens,
         )
         return result.content
 
@@ -603,11 +624,13 @@ class LLMClient:
         stage: str = "other",
         *,
         legacy_error_details: bool = False,
+        max_output_tokens: int | None = None,
         strict_schema_name: str | None = None,
     ) -> LLMCompletion:
         """Return provider provenance with sanitized failures by default."""
         if strict_schema_name is not None and not (schema and any(schema)):
             raise ValueError("A strict response format requires a schema")
+        token_params = _token_budget_params(max_output_tokens=max_output_tokens)
         raise_if_cancelled()
         llm_weight = self._admission.weight_for("llm")
         try:
@@ -636,7 +659,7 @@ class LLMClient:
             "messages": messages,
             "temperature": 0.3,
         }
-        body.update(_token_budget_params())
+        body.update(token_params)
 
         # Only enable thinking/reasoning for providers that support it
         # (Anthropic/DeepSeek). Default is off; omit the param otherwise.
