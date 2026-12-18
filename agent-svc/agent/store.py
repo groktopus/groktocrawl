@@ -363,11 +363,13 @@ class JobStore:
         concurrent ``cancel_job()`` (e.g., via ``DELETE /v2/crawl/{id}``)
         is silently overwritten.
         """
+        context = _EXECUTION_CONTEXT.get()
         audit = ""
         if "_crawl_observations" in data:
+            if context is None or context[0] != job_id:
+                raise RuntimeError("Audit publication requires the job execution lease")
             data = data.copy()
             audit = data.pop("_crawl_observations")
-        context = _EXECUTION_CONTEXT.get()
         if context is not None and context[0] == job_id:
             staging = (
                 f"job:{job_id}:audit-stage:{uuid.uuid4()}"

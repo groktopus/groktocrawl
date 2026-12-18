@@ -148,6 +148,10 @@ async def test_read_guards(audit_app):
         assert (await client.get(path)).status_code == 409
         other = store.create_job("agent")
         assert (await client.get(path.replace(job, other))).status_code == 404
+        with pytest.raises(RuntimeError, match="lease"):
+            store.complete_job(job, {"_crawl_observations": "unleased"})
+        assert store.get_job(job)["status"] == "processing"
+        assert not store.redis.exists(f"job:{job}:audit")
         assert store.complete_job(job, {"pages": [{"url": ROOT}]})
         report = (await client.get(path + "?format=json")).json()
         assert "observations_unavailable" in report["coverage"]["omissions"]
