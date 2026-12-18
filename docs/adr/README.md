@@ -127,7 +127,8 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full ADR workflow: when to 
 | 0087 | [Automate reviewed additive database migrations](0087-automatic-additive-migrations.md) | accepted |
 | 0088 | [Retain complete audit observations with the crawl](0088-retain-crawl-observations.md) | proposed |
 | 0089 | [Render crawl audits from a single versioned model](0089-render-versioned-crawl-audits.md) | proposed |
-| 0090 | [Resume source-grounded synthesis in bounded outline chunks](0090-resumable-chunked-session-synthesis.md) | proposed |
+| 0090 | [Resume source-grounded synthesis in bounded outline chunks](0090-resumable-chunked-session-synthesis.md) | proposed, source-count rule superseded by ADR-0091 |
+| 0091 | [Require a reason for every workload limit](0091-require-justified-resource-limits.md) | accepted |
 
 ## Implementation observations (November 16, 2026)
 
