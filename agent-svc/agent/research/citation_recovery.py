@@ -234,13 +234,21 @@ async def generate_with_context_fallback(
                 + notes
             )
             try:
-                answer = await llm.generate(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    context=notes_context,
-                    schema=schema,
-                    **({"stage": stage} if include_stage else {}),
-                )
+                if include_stage:
+                    answer = await llm.generate(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        context=notes_context,
+                        schema=schema,
+                        stage=stage,
+                    )
+                else:
+                    answer = await llm.generate(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        context=notes_context,
+                        schema=schema,
+                    )
                 return answer
             except ContextLimitError:
                 shorter_notes = await _reduce_evidence_context(

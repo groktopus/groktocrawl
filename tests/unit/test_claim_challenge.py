@@ -277,7 +277,10 @@ async def test_qualified_verifier_sends_strict_schema_without_fallback(
         json={
             "model": "actual-verifier",
             "choices": [
-                {"message": {"content": json.dumps(evidence_verdict | unexpected)}}
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": json.dumps(evidence_verdict | unexpected)},
+                }
             ],
         },
     )
