@@ -163,7 +163,7 @@ def public_url(raw: str) -> str | None:
             url = normalize_url(plain)
             if parsed.path.endswith("/") and not url.endswith("/"):
                 url += "/"
-        if query:
+        if "?" in raw.partition("#")[0]:
             url += "?redacted=" + fingerprint(query)
         return url
     except (TypeError, ValueError, UnicodeError):

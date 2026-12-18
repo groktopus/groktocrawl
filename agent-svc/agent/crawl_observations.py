@@ -34,7 +34,7 @@ def _links(
     depth: int,
 ) -> list[Link]:
     found: dict[str, Link] = {}
-    for raw in links_from_soup(soup, base):
+    for raw in links_from_soup(soup, base, preserve_empty_query=True):
         url = public_url(raw)
         if not url:
             row.omissions.append("invalid_link")

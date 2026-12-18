@@ -72,3 +72,26 @@ async def test_complete_capture():
     assert len(large.headings) == 50 and large.title == "T" * 600
     assert not page.omissions and not large.omissions
     assert error.status == 410
+
+
+@pytest.mark.asyncio
+async def test_empty_query_is_a_distinct_audit_identity():
+    from agent.crawl_audit import analyze
+
+    seed = "https://fixture.test/"
+    capture = CrawlObservations(seed, CrawlOptions())
+    await capture.response(
+        seed,
+        httpx.Response(
+            200,
+            text='<a href="/page">one</a><a href="/page?#top">two</a>',
+            request=httpx.Request("GET", seed),
+        ),
+    )
+    capture.failure(seed + "page?", {"http_status": 404})
+    data = Evidence.model_validate_json(capture.finish([], [], [], {}, False))
+    report = analyze({"id": "test", "payload": {"url": seed}}, data)
+    assert [(link.url, link.outcome) for link in report.pages[0].links] == [
+        (seed + "page", "unvisited"),
+        (seed + "page?redacted=1", "broken"),
+    ]
