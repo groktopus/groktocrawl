@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "graphify hook-check 2>/dev/null || true"
+            "command": "if graphify --help 2>/dev/null | grep -Eq '^[[:space:]]*hook-check([[:space:]]|$)'; then graphify hook-check; fi"
           }
         ]
       }
