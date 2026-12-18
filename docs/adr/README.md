@@ -122,3 +122,8 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full ADR workflow: when to 
 | 0083 | [Classify and recover legacy provider output failures](0083-classify-and-recover-legacy-provider-output-failures.md) | proposed |
 
 | 0084 | [Preserve provider-aware barrier diagnostics before extraction gates](0084-provider-aware-barrier-diagnostics.md) | accepted |
+| 0085 | [Add opt-in output destination adapters](0085-add-opt-in-output-destination-adapters.md) | proposed |
+| 0086 | [Package retained evidence for offline review](0086-package-retained-evidence-offline.md) | proposed |
+| 0087 | [Automate reviewed additive database migrations](0087-automatic-additive-migrations.md) | accepted |
+| 0088 | [Retain complete audit observations with the crawl](0088-retain-crawl-observations.md) | proposed |
+| 0089 | [Render crawl audits from a single versioned model](0089-render-versioned-crawl-audits.md) | proposed |

@@ -138,12 +138,12 @@ class TestToolDiscovery:
     """VAL-MCP-B01: tools/list returns the complete MCP tool surface."""
 
     async def test_tool_count(self):
-        """tools/list returns exactly 74 tools."""
+        """tools/list returns exactly 78 tools."""
         tools = await mcp.list_tools()
-        assert len(tools) == 74, f"Expected 74 tools, got {len(tools)}"
+        assert len(tools) == 78, f"Expected 78 tools, got {len(tools)}"
 
     async def test_all_tool_names(self):
-        """All 52 expected tool names are present."""
+        """All expected tool names are present."""
         tools = await mcp.list_tools()
         names = {t.name for t in tools}
         expected = {
@@ -152,6 +152,7 @@ class TestToolDiscovery:
             "crawl",
             "get_crawl_status",
             "cancel_crawl",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "map",
@@ -162,6 +163,9 @@ class TestToolDiscovery:
             "followup_execute",
             "research_create",
             "research_status",
+            "research_export_create",
+            "research_export_status",
+            "research_export_retry",
             "research_cancel",
             "research_show",
             "research_artifact",
@@ -354,6 +358,7 @@ class TestToolAnnotations:
             "get_crawl_status",
             "get_agent_status",
             "get_extract_status",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "get_activity",
@@ -473,6 +478,21 @@ class TestContentBlocks:
         content_blocks = result[0]
         assert content_blocks[0].type == "text"
         assert len(content_blocks[0].text) > 0
+
+    async def test_responsive_images_survive_tool_serialization(self, monkeypatch):
+        images = [
+            {
+                "url": "https://example.test/a",
+                "variants": [{"url": "https://example.test/b", "density": 2}],
+            }
+        ]
+        _patch_client(
+            monkeypatch, {"scrape": {"success": True, "data": {"images": images}}}
+        )
+        result = await mcp.call_tool(
+            "scrape", {"url": "https://example.test", "formats": ["images"]}
+        )
+        assert json.loads(result[0][0].text)["data"]["images"] == images
 
     async def test_crawl_returns_json_with_id(self, monkeypatch):
         """Crawl (job-creating tool) returns JSON with id and success."""

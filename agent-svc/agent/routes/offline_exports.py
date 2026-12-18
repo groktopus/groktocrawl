@@ -1,0 +1,214 @@
+"""Authenticated creation, delivery retry and retrieval of retained evidence."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from typing import Literal
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
+
+from common.url import (
+    WebhookDestinationDNSRetryableError,
+    WebhookDestinationValidationError,
+    validate_outbound_webhook_url,
+)
+
+from .. import auth
+from ..exceptions import OfflineSchemaUnavailableError
+from ..experimental.export_jobs import (
+    ExportConflictError,
+    Exports,
+    UnavailableError,
+    process_export,
+    reference,
+)
+from ..job_execution import submit_job
+from ..outputs.artifacts import PrivateDownload
+from . import experimental_research as research
+
+router = APIRouter()
+PREFIX = "/experimental/research/v1/exports"
+
+
+class Retry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    webhook: str | None = Field(default=None, max_length=2048)
+
+
+class Export(Retry):
+    run_id: UUID
+    snapshots: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    formats: list[Literal["html", "markdown"]] = Field(
+        default=["html", "markdown"], min_length=1, max_length=2
+    )
+    packaging: Literal["zip"] = "zip"
+
+
+def context(request: Request) -> tuple[Exports, UUID, PrivateDownload]:
+    research._require_runs()
+    if (
+        not auth.AUTH_ENABLED
+        or not auth.request_credential(request)
+        or (request.headers.get("Authorization") and request.headers.get("X-API-Key"))
+    ):
+        raise HTTPException(403, "Private exports require authentication")
+    target = getattr(
+        getattr(request.app.state, "output_service", None), "artifact_destination", None
+    )
+    dsn = getattr(request.app.state, "research_postgres_dsn", None) or os.environ.get(
+        "DURABLE_RESEARCH_POSTGRES_DSN"
+    )
+    if target and getattr(request.app.state, "offline_ready", None) is False:
+        raise OfflineSchemaUnavailableError()
+    if not research._artifact_authority_enabled() or not target or not dsn:
+        raise HTTPException(404, "Offline exports unavailable")
+    return Exports(dsn), research._scope_uuid(research._scope_id(request)), target
+
+
+async def lookup(request: Request, export_id: UUID):
+    db, scope, target = context(request)
+    try:
+        return await db.status(scope, export_id, target.revision), target
+    except UnavailableError as exc:
+        raise HTTPException(404, "Export unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Export storage unavailable") from exc
+
+
+async def start(request: Request, run: UUID, selection: str, webhook: str | None):
+    db, scope, target = context(request)
+    if "X-GroktoCrawl-Output-Destinations" in request.headers:
+        raise HTTPException(422, "Text destinations cannot receive ZIP exports")
+    key = request.headers.get("Idempotency-Key", "").strip()
+    if not 1 <= len(key) <= 200:
+        raise HTTPException(400, "Idempotency-Key required")
+    if webhook is not None:
+        try:
+            await asyncio.to_thread(validate_outbound_webhook_url, webhook)
+        except WebhookDestinationDNSRetryableError as exc:
+            raise HTTPException(503, "Webhook unavailable") from exc
+        except WebhookDestinationValidationError as exc:
+            raise HTTPException(422, "Invalid webhook") from exc
+    try:
+        identity, job, within_job_window = await db.admit(
+            scope, run, selection, target.revision, key, webhook
+        )
+    except ExportConflictError as exc:
+        raise HTTPException(
+            409, "Idempotency key already used for another export"
+        ) from exc
+    except UnavailableError as exc:
+        raise HTTPException(404, "Retained source or run unavailable") from exc
+    except Exception as exc:
+        raise HTTPException(503, "Export storage unavailable") from exc
+    payload = {
+        "version": 1,
+        "media_type": "application/zip",
+        "scope": str(scope),
+        "export_id": str(identity),
+        "revision": target.revision,
+        "webhook": {"url": webhook} if webhook else None,
+    }
+    store = request.app.state.job_store
+    job_id = str(job)
+    created = within_job_window and await asyncio.to_thread(
+        store.create_job, "offline_export", payload, reserved_id=job_id
+    )
+    if created:
+        submit_job(request, job_id, process_export(request.app, job_id, payload))
+    return {
+        "export_id": str(identity),
+        "job_id": job_id,
+        "status_url": f"{PREFIX}/{identity}",
+    }
+
+
+@router.post(f"{PREFIX}", status_code=202)
+async def create_export(payload: Export, request: Request):
+    snapshots = payload.snapshots or []
+    if (
+        any(not 1 <= len(s) <= 200 for s in snapshots)
+        or len(set(snapshots)) != len(snapshots)
+        or len(set(payload.formats)) != len(payload.formats)
+    ):
+        raise HTTPException(422, "Invalid or duplicate selection")
+    selection = json.dumps(
+        {
+            "snapshots": sorted(snapshots),
+            "formats": sorted(payload.formats),
+            "writer": "offline/1",
+        },
+        sort_keys=True,
+    )
+    return await start(request, payload.run_id, selection, payload.webhook)
+
+
+@router.post(f"{PREFIX}/{{export_id}}/retry", status_code=202)
+async def retry_export(export_id: UUID, payload: Retry, request: Request):
+    row, _ = await lookup(request, export_id)
+    return await start(request, row["run_id"], row["selection"], payload.webhook)
+
+
+@router.get(f"{PREFIX}/{{export_id}}")
+async def export_status(export_id: UUID, request: Request):
+    row, _ = await lookup(request, export_id)
+    return {
+        **{
+            k: row[k]
+            for k in (
+                "export_id",
+                "generation",
+                "delivery",
+                "expires_at",
+                "omissions",
+                "failure",
+                "size",
+                "digest",
+            )
+        },
+        "filename": f"evidence-{export_id}.zip",
+        "media_type": "application/zip",
+        "download_url": f"{PREFIX}/{export_id}/download"
+        if row["delivery"] == "available"
+        else None,
+    }
+
+
+@router.get(f"{PREFIX}/{{export_id}}/download")
+async def download_export(export_id: UUID, request: Request):
+    row, target = await lookup(request, export_id)
+    if row["delivery"] != "available":
+        raise HTTPException(409, "Export has not been published")
+    try:
+        stream = await asyncio.to_thread(target.open_verified, reference(row))
+    except OSError as exc:
+        raise HTTPException(503, "Stored archive unavailable") from exc
+    try:
+        await lookup(request, export_id)
+    except BaseException:
+        stream.close()
+        raise
+
+    def chunks():
+        with stream:
+            while chunk := stream.read(65536):
+                yield chunk
+
+    return StreamingResponse(
+        chunks(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="evidence-{export_id}.zip"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Length": str(row["size"]),
+            "X-Content-SHA256": row["digest"],
+        },
+        background=BackgroundTask(stream.close),
+    )

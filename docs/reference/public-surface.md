@@ -27,6 +27,7 @@ GET /v2/crawl/active
 POST /v2/crawl/params-preview
 GET /v2/crawl/{job_id}
 DELETE /v2/crawl/{job_id}
+GET /v2/crawl/{job_id}/audit
 GET /v2/crawl/{job_id}/errors
 GET /v2/crawl/{job_id}/stream
 POST /v2/enrich
@@ -69,6 +70,10 @@ GET /v2/session/{session_id}/documents/{ref_id}
 DELETE /v2/session/{session_id}/documents/{ref_id}
 DELETE /v2/session/{session_id}
 GET /experimental/research/v1/capabilities
+POST /experimental/research/v1/exports
+GET /experimental/research/v1/exports/{export_id}
+GET /experimental/research/v1/exports/{export_id}/download
+POST /experimental/research/v1/exports/{export_id}/retry
 POST /experimental/research/v1/runs
 GET /experimental/research/v1/runs/{run_id}
 GET /experimental/research/v1/runs/{run_id}/events
@@ -90,6 +95,7 @@ POST /experimental/research/v1/workspace/{run_id}/actions
 - agent
 - followup
 - answer
+- audit
 - batch-scrape
 - browser
 - crawl
@@ -187,10 +193,14 @@ configured private model endpoint; it does not permit private scrape targets.
 - FLARE_SOLVERR_URL
 - GITHUB_TOKEN
 - GROKTOCRAWL_API_KEY
+- GROKTOCRAWL_MIGRATIONS
+- GROKTOCRAWL_OUTPUTS_JSON
+- GROKTOCRAWL_OUTPUT_OPERATOR_KEY
 - GROKTOCRAWL_RETRY_FALLBACK_SECONDS
 - GROKTOCRAWL_RETRY_MAX_ATTEMPTS
 - GROKTOCRAWL_RETRY_MAX_WAIT_SECONDS
 - GROKTOCRAWL_REVISION
+- LIGHTRAG_API_KEY
 - HTTP_TIMEOUT
 - JOB_RETRY_FALLBACK_SECONDS
 - JOB_RETRY_MAX_ATTEMPTS
@@ -198,6 +208,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - LLM_API_KEY
 - LLM_BASE_URL
 - LLM_CALL_TIMEOUT
+- LLM_RESEARCH_CONTEXT_CHARS
 - LLM_ENABLE_THINKING
 - LLM_GATEWAY_PRIVATE_HOSTS
 - LLM_HEALTH_TOKEN_BUDGET
@@ -210,6 +221,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - LOG_LEVEL
 - MCP_ALLOWED_HOSTS
 - MCP_ALLOWED_ORIGINS
+- MCP_PRIVATE_EXPORTS
 - MCP_GRANT_DEPENDENCY_DOSSIER
 - MCP_GRANT_JOBS
 - MCP_GRANT_RESEARCH

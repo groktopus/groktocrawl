@@ -9,7 +9,10 @@ import json
 import logging
 import math
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -44,6 +47,10 @@ def _is_context_limit_response(resp: httpx.Response) -> bool:
         payload = resp.json()
     except (ValueError, json.JSONDecodeError):
         return False
+    return _is_context_limit_payload(payload)
+
+
+def _is_context_limit_payload(payload: object) -> bool:
     error = payload.get("error") if isinstance(payload, dict) else None
     if not isinstance(error, dict):
         return False
@@ -108,8 +115,7 @@ def _safe_provider_diagnostics(
     diagnostics: dict[str, Any] = {
         "finish_reason": (
             finish_reason
-            if isinstance(finish_reason, str)
-            and finish_reason in _SAFE_FINISH_REASONS
+            if isinstance(finish_reason, str) and finish_reason in _SAFE_FINISH_REASONS
             else "other"
         ),
         "refusal_present": bool(refusal_present),
@@ -141,9 +147,7 @@ def _completion_content(result: object) -> str:
             usage=result.get("usage"),
         )
         if refusal_present:
-            raise ProviderRefusalError(
-                details=diagnostics
-            )
+            raise ProviderRefusalError(details=diagnostics)
         if finish_reason == "length":
             raise OutputTruncatedError(details=diagnostics)
         if finish_reason == "content_filter":
@@ -179,6 +183,43 @@ class LLMReadiness(StrEnum):
     UNAVAILABLE = "unavailable"
     RATE_LIMITED = "rate_limited"
     REJECTED = "rejected"
+
+
+@dataclass(frozen=True)
+class LLMCompletion:
+    """A completion and the identity reported by its provider."""
+
+    content: str
+    resolved_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+@dataclass(frozen=True)
+class ProviderCall:
+    stage: str
+    requested_model: str
+    resolved_model: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+    outcome: str
+    elapsed_ms: int
+
+
+_provider_calls: ContextVar[list[ProviderCall] | None] = ContextVar(
+    "research_provider_calls", default=None
+)
+
+
+@contextmanager
+def collect_provider_calls() -> Iterator[list[ProviderCall]]:
+    """Collect transport receipts without copying prompts or model responses."""
+    calls: list[ProviderCall] = []
+    token = _provider_calls.set(calls)
+    try:
+        yield calls
+    finally:
+        _provider_calls.reset(token)
 
 
 class LLMClient:
@@ -380,6 +421,38 @@ class LLMClient:
                             chunk = json.loads(data_str)
                             if not isinstance(chunk, dict):
                                 raise ValueError("SSE payload is not an object")
+                            if _is_context_limit_payload(chunk):
+                                outcome = "context_limit"
+                                yield {
+                                    "type": "error",
+                                    "classification": "non_retryable",
+                                    "error_code": ContextLimitError.error_code,
+                                    "content": ContextLimitError.detail,
+                                }
+                                return
+                            error = chunk.get("error")
+                            if isinstance(error, dict) and (
+                                error.get("code") in (429, "429", "rate_limit_exceeded")
+                                or error.get("type") == "rate_limit_error"
+                            ):
+                                outcome = "rate_limited"
+                                yield {
+                                    "type": "error",
+                                    "classification": "retryable",
+                                    "retry_after_seconds": _parse_retry_after(
+                                        resp.headers.get("Retry-After")
+                                    ),
+                                    "content": "LLM provider rate limit exceeded",
+                                }
+                                return
+                            if error is not None:
+                                outcome = "provider_error"
+                                yield {
+                                    "type": "error",
+                                    "classification": "non_retryable",
+                                    "content": "LLM provider reported a streaming error",
+                                }
+                                return
                             if isinstance(chunk.get("usage"), dict):
                                 provider_usage = chunk["usage"]
                             choices = chunk.get("choices", [{}])
@@ -511,12 +584,38 @@ class LLMClient:
         Returns:
             The LLM's response text.
         """
+        result = await self.generate_with_provenance(
+            system_prompt,
+            user_prompt,
+            context,
+            schema,
+            stage,
+            legacy_error_details=True,
+        )
+        return result.content
+
+    async def generate_with_provenance(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        context: str | None = None,
+        schema: dict | None = None,
+        stage: str = "other",
+        *,
+        legacy_error_details: bool = False,
+        strict_schema_name: str | None = None,
+    ) -> LLMCompletion:
+        """Return provider provenance with sanitized failures by default."""
+        if strict_schema_name is not None and not (schema and any(schema)):
+            raise ValueError("A strict response format requires a schema")
         raise_if_cancelled()
         llm_weight = self._admission.weight_for("llm")
         try:
             await self._admission.acquire("llm", weight=llm_weight)
         except AdmissionRejectedError as exc:
-            return f"Error: LLM admission rejected: {exc}"
+            if legacy_error_details:
+                return LLMCompletion(f"Error: LLM admission rejected: {exc}")
+            raise ProviderOutputError(detail="LLM admission rejected") from exc
 
         started = time.monotonic()
         outcome = "success"
@@ -550,14 +649,21 @@ class LLMClient:
         if _llm_settings.llm_llama_cpp_disable_thinking:
             body["chat_template_kwargs"] = {"enable_thinking": False}
 
-        # If schema is provided, request structured JSON output
-        # Uses json_object mode (widely supported across providers) with
-        # schema injected into system prompt.  json_schema strict mode is
-        # provider-specific (DeepSeek, Anthropic, etc. may not support it).
-        # Empty schema {} is treated as no-schema — do not send response_format
+        # Keep JSON object mode on general routes. A route qualified for
+        # strict output can explicitly select the provider schema contract.
         if schema and any(schema):
-            body["response_format"] = {"type": "json_object"}
-            # Also inject schema into the system prompt as a fallback hint
+            if strict_schema_name is None:
+                body["response_format"] = {"type": "json_object"}
+            else:
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": strict_schema_name,
+                        "strict": True,
+                        "schema": schema,
+                    },
+                }
+            # Also inject the schema into the system prompt.
             messages[0]["content"] += (
                 f"\n\nYou MUST respond with valid JSON matching this schema:\n"
                 f"{json.dumps(schema, indent=2)}"
@@ -569,6 +675,10 @@ class LLMClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        resolved_model: str | None = None
+        input_tokens: int | None = None
+        output_tokens: int | None = None
+        cancelled = False
         try:
             resp = await self._client.post(
                 self._completion_url(),
@@ -577,7 +687,12 @@ class LLMClient:
             )
             if resp.status_code != 200:
                 outcome = "error"
-                logger.error("LLM API error %d: %s", resp.status_code, resp.text[:500])
+                if legacy_error_details:
+                    logger.error(
+                        "LLM API error %d: %s", resp.status_code, resp.text[:500]
+                    )
+                else:
+                    logger.error("LLM API error %d", resp.status_code)
                 if resp.status_code == 429:
                     raise RetryableRateLimitError(
                         detail="LLM provider rate limit exceeded",
@@ -598,9 +713,24 @@ class LLMClient:
                 raise ProviderOutputError(
                     detail="LLM provider returned malformed JSON"
                 ) from exc
-            return _completion_content(result)
+            model = result.get("model") if isinstance(result, dict) else None
+            resolved_model = (
+                model
+                if isinstance(model, str) and model.strip() and len(model) <= 200
+                else None
+            )
+            diagnostics = _safe_provider_diagnostics(
+                finish_reason=None,
+                refusal_present=False,
+                usage=result.get("usage") if isinstance(result, dict) else None,
+            )
+            input_tokens = diagnostics.get("prompt_tokens")
+            output_tokens = diagnostics.get("completion_tokens")
+            content = _completion_content(result)
+            return LLMCompletion(content, resolved_model, input_tokens, output_tokens)
 
-        except JobCancelledError:
+        except (JobCancelledError, asyncio.CancelledError):
+            cancelled = True
             raise
         except RetryableRateLimitError:
             outcome = "rate_limited"
@@ -625,9 +755,24 @@ class LLMClient:
             outcome = "error"
             # str(e) can be empty (e.g. httpx read timeouts); always log the
             # exception type name so failures stay diagnosable.
-            logger.error("LLM call failed (%s): %s", type(e).__name__, e)
-            return f"Error: LLM call failed: {e}"
+            if legacy_error_details:
+                logger.error("LLM call failed (%s): %s", type(e).__name__, e)
+                return LLMCompletion(f"Error: LLM call failed: {e}")
+            logger.error("LLM call failed (%s)", type(e).__name__)
+            raise ProviderOutputError(detail="LLM call failed") from e
         finally:
+            if (calls := _provider_calls.get()) is not None:
+                calls.append(
+                    ProviderCall(
+                        stage,
+                        self.model,
+                        resolved_model,
+                        input_tokens,
+                        output_tokens,
+                        "cancelled" if cancelled else outcome,
+                        int((time.monotonic() - started) * 1_000),
+                    )
+                )
             observe_elapsed(
                 _LLM_CALL_SECONDS, _LLM_CALL_SECONDS_HELP, {"stage": stage}, started
             )

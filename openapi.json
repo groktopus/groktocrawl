@@ -2346,7 +2346,9 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Metadata"
-          }
+          },
+          "images": {"anyOf": [{"items": {"$ref": "#/components/schemas/ImageData"}, "type": "array"}, {"type": "null"}], "title": "Images"},
+          "extras": {"anyOf": [{"additionalProperties": true, "type": "object"}, {"type": "null"}], "title": "Extras"}
         },
         "type": "object",
         "title": "ScrapeData"
@@ -2376,7 +2378,9 @@
             "type": "integer",
             "title": "Timeout",
             "default": 30000
-          }
+          },
+          "contents": {"anyOf": [{"$ref": "#/components/schemas/ContentsOptions"}, {"type": "null"}]},
+          "removeBase64Images": {"type": "boolean", "title": "Removebase64Images", "default": false}
         },
         "type": "object",
         "required": [
@@ -3191,6 +3195,56 @@
           "message"
         ],
         "title": "ErrorDetail"
+      },
+      "ContentsOptions": {
+        "properties": {
+          "text": {"anyOf": [{"type": "boolean"}, {"additionalProperties": true, "type": "object"}, {"type": "null"}], "title": "Text"},
+          "highlights": {"anyOf": [{"type": "boolean"}, {"additionalProperties": true, "type": "object"}, {"type": "null"}], "title": "Highlights"},
+          "summary": {"anyOf": [{"type": "boolean"}, {"additionalProperties": true, "type": "object"}, {"type": "null"}], "title": "Summary"},
+          "extras": {"anyOf": [{"$ref": "#/components/schemas/ExtrasOptions"}, {"type": "null"}]}
+        },
+        "type": "object",
+        "title": "ContentsOptions"
+      },
+      "ExtrasOptions": {
+        "properties": {
+          "links": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Links"},
+          "imageLinks": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Imagelinks"},
+          "codeBlocks": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Codeblocks"}
+        },
+        "type": "object",
+        "title": "ExtrasOptions"
+      },
+      "ImageData": {
+        "properties": {
+          "url": {"type": "string", "title": "Url"},
+          "alt": {"type": "string", "title": "Alt", "default": ""},
+          "width": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Width"},
+          "height": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Height"},
+          "position": {"type": "integer", "title": "Position", "default": 0},
+          "variants": {"anyOf": [{"items": {"$ref": "#/components/schemas/ImageVariant"}, "type": "array"}, {"type": "null"}], "title": "Variants"},
+          "currentSrc": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Currentsrc"}
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "ImageData",
+        "description": "GroktoCrawl structured image metadata."
+      },
+      "ImageVariant": {
+        "properties": {
+          "url": {"type": "string", "title": "Url"},
+          "width": {"anyOf": [{"type": "integer"}, {"type": "null"}], "title": "Width"},
+          "density": {"anyOf": [{"type": "number"}, {"type": "null"}], "title": "Density"},
+          "media": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Media"},
+          "type": {"anyOf": [{"type": "string"}, {"type": "null"}], "title": "Type"}
+        },
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "title": "ImageVariant"
       }
     }
   }

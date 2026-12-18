@@ -198,6 +198,16 @@ def create_app() -> FastAPI:
 
     # ── App state ───────────────────────────────────────────────
     app.state.redis = conn
+    output_config = os.environ.get("GROKTOCRAWL_OUTPUTS_JSON", "")
+    app.state.offline_ready = False
+    app.state.output_service = None
+    if output_config:
+        from .outputs.service import OutputRoutingMiddleware, OutputService
+
+        output_service = OutputService(redis_url, output_config)
+        if output_service.destinations or output_service.artifact_destination:
+            app.state.output_service = output_service
+            app.add_middleware(OutputRoutingMiddleware, service=output_service)
     app.state.job_store = store
     app.state.scraper_client = scraper_client
     app.state.searxng_client = searxng_client
@@ -276,6 +286,14 @@ def create_app() -> FastAPI:
                 }
                 result["status"] = "degraded"
             result.setdefault("checks", {})["slopsearx_provenance"] = provenance_health
+        if hasattr(app.state, "offline_detail"):
+            ready = app.state.offline_ready
+            result.setdefault("checks", {})["offline_schema"] = {
+                "status": "ok" if ready else "degraded",
+                "detail": app.state.offline_detail,
+            }
+            if not ready and result["status"] == "ok":
+                result["status"] = "degraded"
         # Record health check outcomes as metrics
         dh_gauge = METRICS.gauge(
             "dependency_health",
@@ -399,6 +417,17 @@ def create_app() -> FastAPI:
         from .job_execution import recover_legacy_jobs
         from .routes.experimental_research import recover_research_runs
 
+        if app.state.output_service is not None:
+            app.state.task_tracker.create_background_task(
+                app.state.output_service.run(app.state.task_tracker.shutdown_event)
+            )
+
+            target = app.state.output_service.artifact_destination
+            if target:
+                from .experimental.offline_startup import start_offline
+
+                await start_offline(app, target)
+
         if is_enabled("experimental_research_runs") and is_enabled(
             "experimental_research_durable"
         ):
@@ -432,6 +461,8 @@ def create_app() -> FastAPI:
         await app.state.task_tracker.shutdown(grace_period=5.0)
         await stop_research_runs(app)
         await stop_legacy_jobs(app)
+        if app.state.output_service is not None:
+            await app.state.output_service.redis.aclose()
         await app.state.research_memory.close()
         await app.state.scraper_client.close()
         await app.state.searxng_client.close()

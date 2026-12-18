@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import collections.abc
 import contextlib
+import hashlib
+import json
 import logging
 import posixpath
 import re
@@ -19,6 +21,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlunparse
 
 import httpx
@@ -30,9 +33,13 @@ from .cancel import raise_if_cancelled
 from .crawl_cache import CrawlCache
 from .dedup import DedupManager
 from .link_extractor import classify_links, extract_links, filter_links
+from .models import ScrapeOptions
 from .scraper_client import ScraperClient
 from .sitemap_parser import SitemapParser
 from .store import JobStore
+
+if TYPE_CHECKING:
+    from .crawl_observations import CrawlObservations
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +223,7 @@ class CrawlOptions:
     ignore_robots_txt: bool = False
     robots_user_agent: str | None = None
     scrape_options: dict | None = None
+    audit: bool = False
 
 
 @dataclass
@@ -229,6 +237,7 @@ class CrawlResult:
     robots_blocked: list[dict] = field(default_factory=list)
     filtered_out: list[dict] = field(default_factory=list)
     outcome_summary: dict = field(default_factory=dict)
+    audit: str | None = None
 
 
 # ── Exceptions ──────────────────────────────────────────────────
@@ -489,8 +498,23 @@ class CrawlEngine:
     ):
         self.scraper = scraper_client
         self.store = store
+        self._audit: CrawlObservations | None = None
         self.options = options or CrawlOptions()
         self.crawl_cache = crawl_cache
+        self._image_cache_prefix = ""
+        opts = self.options.scrape_options or {}
+        if "images" in opts.get("formats", []) and any(
+            opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
+        ):
+            # Queued recovery stores snake_case and live requests use camelCase.
+            # Hash the same projection for both, independently of the age policy.
+            projection = ScrapeOptions.model_validate(opts).model_dump(
+                mode="json", exclude={"max_age", "min_age"}
+            )
+            digest = hashlib.sha256(
+                json.dumps(projection, sort_keys=True).encode()
+            ).hexdigest()
+            self._image_cache_prefix = f"images-v1:{digest}:"
 
         # Resolve effective concurrency: delay forces sequential
         self._effective_concurrency = self._resolve_concurrency()
@@ -527,12 +551,32 @@ class CrawlEngine:
             return 1
         return min(self.options.max_concurrency, self.MAX_CONCURRENCY_CAP)
 
+    async def _audit_json(self) -> str | None:
+        if self._audit:
+            try:
+                return await asyncio.to_thread(
+                    self._audit.finish,
+                    self._pages,
+                    self._errors,
+                    self._filtered_out,
+                    self._outcome_summary(),
+                    bool(self._queue),
+                )
+            except Exception:
+                logger.warning("Crawl observations unavailable")
+        return None
+
     async def _get_html(self, url: str) -> str | None:
         """Get HTML for a URL, using an internal persistent client."""
         if self._html_client is None:
             self._html_client = httpx.AsyncClient(follow_redirects=True, timeout=15.0)
         try:
             resp = await self._html_client.get(url)
+            if self._audit:
+                try:
+                    await self._audit.response(url, resp)
+                except Exception:
+                    self._audit.omissions.add("observation_failed")
             if resp.status_code == 200:
                 return resp.text
             return None
@@ -576,6 +620,10 @@ class CrawlEngine:
         Returns:
             A ``CrawlResult`` with scraped pages, totals, and errors.
         """
+        if self.options.audit:
+            from .crawl_observations import CrawlObservations
+
+            self._audit = CrawlObservations(start_url, self.options)
         parsed_start = urlparse(start_url)
         base_domain = parsed_start.hostname.lower() if parsed_start.hostname else ""
         raise_if_cancelled()
@@ -723,6 +771,7 @@ class CrawlEngine:
                                 robots_blocked=self._robots_blocked,
                                 filtered_out=self._filtered_out,
                                 outcome_summary=self._outcome_summary(),
+                                audit=await self._audit_json(),
                             )
                             return result_obj
                         except Exception as exc:
@@ -762,6 +811,7 @@ class CrawlEngine:
                 robots_blocked=self._robots_blocked,
                 filtered_out=self._filtered_out,
                 outcome_summary=self._outcome_summary(),
+                audit=await self._audit_json(),
             )
         finally:
             # Deterministic teardown on success, cooperative cancel, and
@@ -923,22 +973,24 @@ class CrawlEngine:
             self._last_scrape_start = time.monotonic()
 
             # ── Cache check ──────────────────────────────────────
-            cache_max_age_ms: int | None = None
-            cache_min_age_ms: int | None = None
-            if self.options.scrape_options:
-                cache_max_age_ms = self.options.scrape_options.get("max_age")
-                cache_min_age_ms = self.options.scrape_options.get("min_age")
+            opts = self.options.scrape_options or {}
+            cache_max_age_ms = opts.get("maxAge", opts.get("max_age"))
+            cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
+            wants_images = "images" in opts.get("formats", [])
+            cache_url = self._image_cache_prefix + url
 
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (
                 cache_max_age_ms is not None or cache_min_age_ms is not None
             ):
                 use_cached, cached_data, cache_err = self.crawl_cache.check_cache(
-                    url,
+                    cache_url,
                     max_age_ms=cache_max_age_ms,
                     min_age_ms=cache_min_age_ms,
                 )
                 if cache_err:
+                    # Keep internal cache namespaces out of public error messages.
+                    cache_err = cache_err.replace(cache_url, url)
                     # minAge cache miss → record error, skip scrape
                     self._errors.append(
                         {
@@ -1053,7 +1105,7 @@ class CrawlEngine:
                     and cache_max_age_ms > 0
                     and result.get("success")
                 ):
-                    self.crawl_cache.set(url, result, ttl_ms=cache_max_age_ms)
+                    self.crawl_cache.set(cache_url, result, ttl_ms=cache_max_age_ms)
 
             if not result.get("success"):
                 error_msg = result.get("error", "Unknown scrape error")
@@ -1141,9 +1193,13 @@ class CrawlEngine:
                         await asyncio.sleep(backoff_delay)
                         self._queue.appendleft((url, depth, from_sitemap))
                     else:
+                        if self._audit:
+                            self._audit.failure(url, result)
                         logger.info("Failed after 2 retries — skipping %s", url)
                     return
 
+                if self._audit:
+                    self._audit.failure(url, result)
                 # Critical failure: user-provided start URL cannot be scraped
                 raise StartUrlScrapeError(url, error_msg)
 
@@ -1262,6 +1318,9 @@ class CrawlEngine:
                 "scraped_at": scraped_at,
                 "duration_ms": scrape_duration_ms,
             }
+
+            if wants_images and isinstance(data.get("images"), list):
+                page["images"] = data["images"]
 
             # ── Content-level dedup checks ──────────────────────────
             # Layer 2: Canonical tag check (runs first).
