@@ -190,6 +190,7 @@ def test_runtime_container_tests_use_hash_locked_fast_test_requirements(filename
     helper = (root / "scripts/install-runtime-test-deps.sh").read_text()
     assert "--locked --only-group fast-tests" in helper
     assert "exclude+=(--no-emit-package" in helper
+    assert 'if grep -Eq "^[[:alnum:]]" "$tmp/additions.txt"; then' in helper
     assert "pip install --require-hashes --no-deps" in helper
     assert "python3 -m pip check" in helper
     assert "from fastapi import FastAPI" in helper

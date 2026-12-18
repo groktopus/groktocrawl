@@ -57,7 +57,10 @@ while IFS= read -r package; do
 done < "$tmp/installed.txt"
 
 uv export "${export_flags[@]}" "${exclude[@]}" --output-file "$tmp/additions.txt" > /dev/null
-docker compose exec -T agent-svc python3 -m pip install --require-hashes --no-deps -q -r /dev/stdin < "$tmp/additions.txt"
+# A second invocation can find every locked package already installed.
+if grep -Eq "^[[:alnum:]]" "$tmp/additions.txt"; then
+  docker compose exec -T agent-svc python3 -m pip install --require-hashes --no-deps -q -r /dev/stdin < "$tmp/additions.txt"
+fi
 docker compose exec -T agent-svc python3 -m pip check
 docker compose exec -T agent-svc python3 -c 'from fastapi import FastAPI; assert FastAPI()'
 snapshot > "$tmp/after.json"
