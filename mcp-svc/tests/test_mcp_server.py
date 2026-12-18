@@ -138,12 +138,12 @@ class TestToolDiscovery:
     """VAL-MCP-B01: tools/list returns the complete MCP tool surface."""
 
     async def test_tool_count(self):
-        """tools/list returns exactly 74 tools."""
+        """tools/list returns exactly 79 tools."""
         tools = await mcp.list_tools()
-        assert len(tools) == 74, f"Expected 74 tools, got {len(tools)}"
+        assert len(tools) == 79, f"Expected 79 tools, got {len(tools)}"
 
     async def test_all_tool_names(self):
-        """All 52 expected tool names are present."""
+        """All expected tool names are present."""
         tools = await mcp.list_tools()
         names = {t.name for t in tools}
         expected = {
@@ -152,6 +152,7 @@ class TestToolDiscovery:
             "crawl",
             "get_crawl_status",
             "cancel_crawl",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "map",
@@ -162,6 +163,9 @@ class TestToolDiscovery:
             "followup_execute",
             "research_create",
             "research_status",
+            "research_export_create",
+            "research_export_status",
+            "research_export_retry",
             "research_cancel",
             "research_show",
             "research_artifact",
@@ -205,6 +209,7 @@ class TestToolDiscovery:
             "run_monitor",
             "delete_monitor",
             "create_research_session",
+            "import_session_evidence",
             "research_session_step",
             "get_research_session",
             "export_research_session",
@@ -354,6 +359,7 @@ class TestToolAnnotations:
             "get_crawl_status",
             "get_agent_status",
             "get_extract_status",
+            "get_crawl_audit",
             "get_crawl_errors",
             "get_active_crawls",
             "get_activity",
@@ -473,6 +479,21 @@ class TestContentBlocks:
         content_blocks = result[0]
         assert content_blocks[0].type == "text"
         assert len(content_blocks[0].text) > 0
+
+    async def test_responsive_images_survive_tool_serialization(self, monkeypatch):
+        images = [
+            {
+                "url": "https://example.test/a",
+                "variants": [{"url": "https://example.test/b", "density": 2}],
+            }
+        ]
+        _patch_client(
+            monkeypatch, {"scrape": {"success": True, "data": {"images": images}}}
+        )
+        result = await mcp.call_tool(
+            "scrape", {"url": "https://example.test", "formats": ["images"]}
+        )
+        assert json.loads(result[0][0].text)["data"]["images"] == images
 
     async def test_crawl_returns_json_with_id(self, monkeypatch):
         """Crawl (job-creating tool) returns JSON with id and success."""
@@ -968,6 +989,10 @@ class TestToolCallRouting:
             captured["step"] = kwargs
             return {"success": True, "step_index": 1}
 
+        async def _fake_import(session_id: str, sources: list[dict[str, Any]]) -> dict:
+            captured["import"] = (session_id, sources)
+            return {"success": True, "source_count": len(sources)}
+
         async def _fake_get(session_id: str) -> dict:
             captured["get"] = session_id
             return {"success": True, "session_id": session_id}
@@ -985,6 +1010,7 @@ class TestToolCallRouting:
             return {"success": True, "deleted": True}
 
         monkeypatch.setattr(mod._client, "create_research_session", _fake_create)
+        monkeypatch.setattr(mod._client, "import_session_evidence", _fake_import)
         monkeypatch.setattr(mod._client, "research_session_step", _fake_step)
         monkeypatch.setattr(mod._client, "get_research_session", _fake_get)
         monkeypatch.setattr(mod._client, "export_research_session", _fake_export)
@@ -992,6 +1018,13 @@ class TestToolCallRouting:
         monkeypatch.setattr(mod._client, "delete_research_session", _fake_delete)
 
         await mcp.call_tool("create_research_session", {"ttl": 900})
+        imported_sources = [
+            {"url": "https://example.test/a", "title": "A", "markdown": "Body A"}
+        ]
+        await mcp.call_tool(
+            "import_session_evidence",
+            {"session_id": "rs-1", "sources": imported_sources},
+        )
         await mcp.call_tool(
             "research_session_step",
             {
@@ -1011,6 +1044,7 @@ class TestToolCallRouting:
         await mcp.call_tool("delete_research_session", {"session_id": "rs-1"})
 
         assert captured["create"] == {"ttl": 900}
+        assert captured["import"] == ("rs-1", imported_sources)
         assert captured["step"] == {
             "session_id": "rs-1",
             "action": "search",
@@ -1022,6 +1056,95 @@ class TestToolCallRouting:
         assert captured["export"] == "rs-1"
         assert captured["resolve"] == ("rs-1", ["ref_1_1"])
         assert captured["delete"] == "rs-1"
+
+    async def test_research_session_synthesis_routing(self, monkeypatch):
+        """MCP can resume synthesis over previously imported evidence."""
+        import mcp_server as mod
+
+        captured: dict[str, Any] = {}
+
+        async def _fake_step(**kwargs: Any) -> dict:
+            captured.update(kwargs)
+            return {"success": True, "status": "outline_ready"}
+
+        monkeypatch.setattr(mod._client, "research_session_step", _fake_step)
+        await mcp.call_tool(
+            "research_session_step",
+            {
+                "session_id": "rs-1",
+                "action": "synthesize",
+                "question": "Trace the historical development",
+                "synthesis_id": "iraq-history-v1",
+                "ref_ids": ["evidence_a"],
+                "input_budget_chars": 48_000,
+                "output_budget_tokens": 1_024,
+            },
+        )
+        assert captured == {
+            "session_id": "rs-1",
+            "action": "synthesize",
+            "params": {
+                "question": "Trace the historical development",
+                "synthesis_id": "iraq-history-v1",
+                "ref_ids": ["evidence_a"],
+                "input_budget_chars": 48_000,
+                "output_budget_tokens": 1_024,
+            },
+            "parallel": False,
+            "idempotency_key": None,
+        }
+
+    async def test_research_session_synthesis_rejects_invalid_id(self, monkeypatch):
+        """Reject invalid synthesis IDs before sending an API request."""
+        import mcp_server as mod
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        async def _unexpected_step(**kwargs: Any) -> dict:
+            raise AssertionError(f"invalid synthesis request forwarded: {kwargs}")
+
+        monkeypatch.setattr(mod._client, "research_session_step", _unexpected_step)
+        with pytest.raises(ToolError, match="at least 8 characters"):
+            await mcp.call_tool(
+                "research_session_step",
+                {
+                    "session_id": "rs-1",
+                    "action": "synthesize",
+                    "question": "Trace the historical development",
+                    "synthesis_id": "short",
+                    "ref_ids": ["evidence_a"],
+                },
+            )
+
+    @pytest.mark.parametrize(
+        ("source", "message"),
+        [
+            (
+                {"url": "file:///etc/passwd", "markdown": "x"},
+                r"absolute credential-free HTTP\(S\) URL",
+            ),
+            (
+                {"url": "https://user:pass@example.test", "markdown": "x"},
+                r"absolute credential-free HTTP\(S\) URL",
+            ),
+            (
+                {
+                    "url": "https://example.test",
+                    "title": "x" * 2_001,
+                    "markdown": "x",
+                },
+                "title exceeds",
+            ),
+        ],
+    )
+    async def test_import_session_evidence_rejects_invalid_source_metadata(
+        self, source, message
+    ):
+        """Reject malformed URLs and oversized titles before API forwarding."""
+        with pytest.raises(Exception, match=message):
+            await mcp.call_tool(
+                "import_session_evidence",
+                {"session_id": "rs-1", "sources": [source]},
+            )
 
     @pytest.mark.parametrize(
         ("action", "arguments", "message"),

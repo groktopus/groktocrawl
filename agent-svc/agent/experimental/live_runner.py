@@ -12,6 +12,7 @@ import httpx
 
 from ..admission import get_admission
 from ..barrier_guard import is_block_flagged
+from ..outputs.service import capture_page, defer_source_capture
 from ..searxng_client import SearXNGClient
 from ..session_store import SessionStore
 from ..settings import load_settings
@@ -217,28 +218,66 @@ async def run_live(record: Any, app: Any):
             raise ValueError("search returned no usable sources")
         return tuple(result["urls"])
 
+    preserve = admitted.payload.get("preserve_html") is True
+
     async def acquire(url):
         async def fetch():
-            result = await app.state.scraper_client.scrape(url, lightweight_only=True)
+            with defer_source_capture():
+                result = await app.state.scraper_client.scrape(
+                    url,
+                    lightweight_only=True,
+                    **({"preserve_html": True} if preserve else {}),
+                )
+            retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            data = result.get("data") or {}
+            extra = {}
+            if (
+                preserve
+                and result.get("success")
+                and not result.get("warning")
+                and not is_block_flagged(result)
+                and data.get("markdown")
+                and data.get("preserved_html")
+            ):
+                try:
+                    async with asyncio.timeout(2):
+                        extra["capture"] = await record.artifact_authority.stage_html(
+                            uuid5(
+                                NAMESPACE_URL,
+                                f"groktocrawl-x:research-scope:{record.scope_id}",
+                            ),
+                            UUID(record.research_id),
+                            url,
+                            data.get("preserved_url") or url,
+                            data["markdown"],
+                            data["preserved_html"],
+                        )
+                except Exception:
+                    # Optional preservation may fail without invalidating acquisition.
+                    extra["capture"] = None
             return {
+                **extra,
                 "response": {
                     "success": result.get("success"),
                     "warning": bool(result.get("warning")),
                     "data": {"markdown": (result.get("data") or {}).get("markdown")},
                 },
                 "blocked": is_block_flagged(result),
-                "retrieved_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+                "retrieved_at": retrieved_at,
             }
 
         result = await effect(
             "acquire:" + hashlib.sha256(url.encode()).hexdigest(), {"url": url}, fetch
         )
+        if preserve and result.get("capture"):
+            record.captures[url] = result["capture"]
         value = result["response"]
         if not value.get("success") or value.get("warning") or result["blocked"]:
             raise ValueError("source acquisition failed or was qualified")
         text = (value.get("data") or {}).get("markdown")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("source acquisition returned no text")
+        await capture_page(url, text, captured_at=result["retrieved_at"])
         return CapturedSource(url, text, result["retrieved_at"])
 
     model_calls = 0

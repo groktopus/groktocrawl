@@ -15,6 +15,7 @@ from ..exceptions import (
 )
 from ..llm import LLMClient
 from ..metrics import METRICS
+from ..settings import load_settings
 from .citations import _apply_citation_style
 
 _CONTEXT_REDUCTION_PROMPT = """You are preparing evidence notes for a later research synthesis.
@@ -72,10 +73,14 @@ async def _reduce_evidence_context(
     question: str,
     blocks: list[str],
     stage: str,
+    max_chars: int = 0,
 ) -> str:
-    """Summarize all evidence chunks, splitting only after a provider limit."""
+    """Summarize all evidence chunks under the route guard or provider limit."""
+    raise_if_cancelled()
     context = "\n\n---\n\n".join(blocks)
     try:
+        if max_chars and len(context) > max_chars:
+            raise ContextLimitError()
         note = await llm.generate(
             system_prompt=_CONTEXT_REDUCTION_PROMPT,
             user_prompt=f"Research question: {question}\n\nExtract evidence notes from this complete portion.",
@@ -100,7 +105,7 @@ async def _reduce_evidence_context(
 
         notes = [
             await _reduce_evidence_context(
-                llm, question=question, blocks=piece, stage=stage
+                llm, question=question, blocks=piece, stage=stage, max_chars=max_chars
             )
             for piece in pieces
         ]
@@ -113,7 +118,36 @@ async def _reduce_evidence_context(
             question=question,
             blocks=["Evidence notes from all source blocks:\n\n" + "\n\n".join(notes)],
             stage=stage,
+            max_chars=max_chars,
         )
+
+
+async def _guard_research_context(
+    llm: LLMClient, *, context: str, blocks: list[str], question: str, stage: str
+) -> str:
+    """Keep all retained evidence; limit a synthesis call, never acquisition."""
+    limit = load_settings().llm_research_context_chars if stage == "synthesis" else 0
+    if not limit or len(context) <= limit:
+        return context
+    # Group source blocks before recursive reduction. This avoids one model call
+    # per small source while preserving original source labels in every group.
+    groups = []
+    group = ""
+    separator = "\n\n---\n\n"
+    for block in blocks:
+        if group and len(group) + len(separator) + len(block) > limit:
+            groups.append(group)
+            group = ""
+        group = group + separator + block if group else block
+    if group:
+        groups.append(group)
+    # Keep individually oversized sources separate so splitting preserves labels.
+    notes = await _reduce_evidence_context(
+        llm, question=question, blocks=groups, stage=stage, max_chars=limit
+    )
+    if not notes.strip() or len(notes) > limit:
+        raise ContextLimitError()
+    return notes
 
 
 async def generate_with_context_fallback(
@@ -137,6 +171,19 @@ async def generate_with_context_fallback(
     ):
         context = context_state["context"]
         context_blocks = context_state.get("context_blocks", context_blocks)
+    guarded = await _guard_research_context(
+        llm,
+        context=context,
+        blocks=context_blocks or [context],
+        question=user_prompt,
+        stage=stage,
+    )
+    if guarded != context:
+        context, context_blocks = guarded, [guarded]
+        if context_state is not None:
+            context_state.update(
+                context=guarded, context_blocks=[guarded], context_reduced=True
+            )
     try:
         if schema is not None and include_stage:
             return await llm.generate(
@@ -187,13 +234,21 @@ async def generate_with_context_fallback(
                 + notes
             )
             try:
-                answer = await llm.generate(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    context=notes_context,
-                    schema=schema,
-                    **({"stage": stage} if include_stage else {}),
-                )
+                if include_stage:
+                    answer = await llm.generate(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        context=notes_context,
+                        schema=schema,
+                        stage=stage,
+                    )
+                else:
+                    answer = await llm.generate(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        context=notes_context,
+                        schema=schema,
+                    )
                 return answer
             except ContextLimitError:
                 shorter_notes = await _reduce_evidence_context(
@@ -284,9 +339,7 @@ async def generate_cited_answer(
         except OutputTruncatedError as exc:
             if not output_retry_used:
                 output_retry_used = True
-                llm.output_truncation_retries = (
-                    output_truncation_retry_count(llm) + 1
-                )
+                llm.output_truncation_retries = output_truncation_retry_count(llm) + 1
                 _record_recovery(stage, "output_limit_retry")
                 user_prompt = _concise_output_retry_prompt(user_prompt)
                 continue
@@ -298,9 +351,7 @@ async def generate_cited_answer(
         try:
             result = _apply_citation_style(answer, sources, citation_style)
         except CitationValidationError:
-            _record_recovery(
-                stage, "exhausted" if citation_attempt else "attempted"
-            )
+            _record_recovery(stage, "exhausted" if citation_attempt else "attempted")
             if citation_attempt:
                 raise
             citation_attempt += 1
@@ -329,6 +380,24 @@ async def stream_cited_answer(
     citation_attempt = 0
     output_retry_used = False
     current_context_blocks = context_blocks or [context]
+    try:
+        guarded = await _guard_research_context(
+            llm,
+            context=context,
+            blocks=current_context_blocks,
+            question=user_prompt,
+            stage=stage,
+        )
+    except ContextLimitError as exc:
+        yield {
+            "type": "error",
+            "classification": "non_retryable",
+            "error_code": exc.error_code,
+            "content": exc.detail,
+        }
+        return
+    if guarded != context:
+        context, current_context_blocks = guarded, [guarded]
     while citation_attempt < 2:
         raise_if_cancelled()
         raw_parts: list[str] = []
@@ -427,9 +496,7 @@ async def stream_cited_answer(
                 full_content, sources, citation_style
             )
         except CitationValidationError:
-            _record_recovery(
-                stage, "exhausted" if citation_attempt else "attempted"
-            )
+            _record_recovery(stage, "exhausted" if citation_attempt else "attempted")
             if citation_attempt:
                 raise
             user_prompt = _correction_prompt(user_prompt, len(sources))

@@ -2,7 +2,7 @@ name: Droid Auto Review
 
 on:
   pull_request:
-    types: [opened, ready_for_review, reopened]
+    types: [opened, ready_for_review, reopened, synchronize]
   workflow_dispatch:
 
 concurrency:
@@ -58,16 +58,21 @@ jobs:
       format('{0}', github.event.pull_request.head.repo.fork) == 'false') ||
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    # The full-scope deep/security review for PR #728 hit the pinned action's
+    # 100-turn candidate-generation cap with 16 subagent tasks still pending.
+    # Give the same review a larger bounded budget; do not narrow its diff or
+    # disable security review. This job-level cap still bounds total runtime.
+    timeout-minutes: 30
     permissions:
       contents: read
       pull-requests: write
-      id-token: write
       actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          persist-credentials: false
       - name: Checkout pinned Droid action
         uses: actions/checkout@v7
         with:
@@ -114,7 +119,24 @@ jobs:
               raise SystemExit("Droid tracking comment publisher is missing")
           if "actions/upload-artifact" in safe_contents:
               raise SystemExit("Unexpected Droid artifact upload step; refusing to run")
-          action_file.write_text(safe_contents)
+          # This pinned revision only hands the override to first-pass setup.
+          # Reuse its already-scoped token in validator setup, never in the
+          # validator model process. Refuse to run if the upstream shape drifts.
+          first = "    - name: Prepare validator\n"
+          last = "    - name: Run Droid Exec (validator)\n"
+          if safe_contents.count(first) != 1 or safe_contents.count(last) != 1:
+              raise SystemExit("Droid validator steps changed; refusing to run")
+          start = safe_contents.index(first)
+          end = safe_contents.index(last)
+          if end <= start:
+              raise SystemExit("Droid validator steps are out of order")
+          block = safe_contents[start:end]
+          token_line = "        GITHUB_TOKEN: " + "$" + "{{ steps.prepare.outputs.github_token }}\n"
+          if block.count(token_line) != 1 or "OVERRIDE_GITHUB_TOKEN:" in block:
+              raise SystemExit("Droid validator auth changed; refusing to run")
+          override = token_line.replace("GITHUB_TOKEN:", "OVERRIDE_GITHUB_TOKEN:", 1)
+          fixed = block.replace(token_line, token_line + override, 1)
+          action_file.write_text(safe_contents[:start] + fixed + safe_contents[end:])
           PY
       # BYOM review model: droid exec resolves "custom:" model references from
       # ~/.factory/settings.json on the runner. Factory expands the literal
@@ -146,12 +168,15 @@ jobs:
         uses: ./.github/actions/droid-action
         with:
           factory_api_key: ${{ secrets.FACTORY_API_KEY }}
+          # Scoped to this review job; avoids the unavailable App token exchange.
+          github_token: ${{ github.token }}
           automatic_review: true
           review_depth: ${{ needs.assess-depth.outputs.depth }}
           review_model: custom:Nous-GPT-6-Luna-0
           reasoning_effort: none
           security_model: custom:Nous-GPT-6-Luna-0
           automatic_security_review: ${{ needs.assess-depth.outputs.security }}
+          review_candidates_max_turns: "240"
           allowed_bots: "dependabot[bot]"
         env:
           NOUS_API_KEY: ${{ secrets.NOUS_API_KEY }}

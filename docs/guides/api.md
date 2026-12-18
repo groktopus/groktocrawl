@@ -71,6 +71,52 @@ caller-provided `limit` on `POST /v2/search`.
 
 The plan endpoints create and retrieve a consentable research plan; execution starts an approved plan. Sessions preserve stepwise research context. Research-memory endpoints query, store, batch, delete, and sweep reusable artifacts. Citation resolution expands compact citations. These APIs are public but are intentionally not all exposed by the CLI yet.
 
+#### Resume synthesis from a captured source snapshot
+
+When a research response has already acquired source bodies but synthesis did
+not complete, import those bodies into an owner-scoped session and synthesize
+without search or scraping:
+
+1. `POST /v2/session/create` and retain the returned `session_id`.
+2. `POST /v2/session/{session_id}/evidence/import` with
+   `{"sources":[{"url":"https://example.test/source","title":"Source title","markdown":"..."}]}`.
+   The endpoint accepts up to 256 unique HTTP(S) sources and 20 MB of UTF-8
+   Markdown. It stores the supplied snapshot; it does not fetch the URLs.
+3. `POST /v2/session/{session_id}/step` with
+   `{"action":"synthesize","params":{"question":"...","synthesis_id":"stable-client-id","ref_ids":["..."]}}`.
+   This persists a digest-pinned manifest and outline before section work.
+4. Continue with the same `synthesis_id`, `question`, and `"resume":true`.
+   Each step processes one evidence chunk. Provider responses are checkpointed
+   before parsing, so a local interruption can resume validation without
+   resending that completed model request. The final response
+   appears only after every chunk and section is assembled and citations
+   validate. After an ambiguous provider call, retry only with the explicit
+   `retry_pending:true` flag. This retry does not repeat discovery.
+
+`input_budget_chars` (8,000–64,000; default 32,000) and
+`output_budget_tokens` are separate. The latter is capped by the selected
+configured `LLM_TOKEN_PARAMETER` budget; the default chunk allowance is 1,024
+tokens. The input setting bounds serialized prompt size in characters; it is
+not an exact tokenizer count. Each completed chunk must cite its assigned
+source. Provider-truncated chunks are not marked complete, and a provider
+context-limit rejection is terminal for that synthesis ID; create a new ID
+over the same imported refs with a smaller input budget. Provider error details
+are limited to allowlisted finish reason, refusal presence, and bounded token
+counts when available. The session expires
+according to its TTL, so retain the session ID and snapshot locally if work
+needs to continue later. `scripts/resume_synthesis_snapshot.py` imports an
+acquired-source JSONL and drives this workflow, saving a private atomic resume
+file with the selected input and output budgets; use `--resume` after
+interruption and `--retry-pending` only when you explicitly authorize retrying
+an unknown model call. Refusal and filtered output are terminal and cannot be
+retried. Pass `--output-budget-tokens` with `--retry-pending` to raise the saved
+output limit after truncation. It accepts either `--sources-jsonl` or a
+validated `--sources-index` from a source dossier export. Canonical captured
+`source_scraped` JSONL events omit the research question, so pass `--question`
+when replaying them; any query embedded in source rows must agree with it.
+This workflow is scoped to a captured snapshot and does not claim exhaustive
+discovery.
+
 ### Files and browser sessions
 
 Use the two-step parse flow when an upload must be staged: `PUT /v2/parse/upload/{upload_id}`, then `POST /v2/parse` referencing that ID. Browser routes create, execute against, list, and destroy short-lived Playwright sessions.
@@ -161,3 +207,22 @@ bounds, enforcement status, engine identity and warnings. Results retain
 failed acquisition, or out-of-range result fails closed rather than returning an
 unbounded success. Deploy the compatible search backend before this client.
 This contract does not establish publication-date coverage for general news.
+
+## Responsive images
+
+Use `{"formats":["markdown","images"],"contents":{"extras":{"imageLinks":3}}}`
+alongside `url` on scrape, or `"scrapeOptions":{"formats":["images"]}` on crawl.
+Polling, live page events and replay preserve image records. [Firecrawl](https://docs.firecrawl.dev/api-reference/endpoint/scrape)
+uses URL strings and separate `imageDetails`. GroktoCrawl keeps structured
+`images`. For unique primary URLs without data URIs, use the independently
+limited `data.extras.imageLinks` when HTML is available.
+
+A usable `src` stays primary. Missing sources, recognized transparent spacers
+and filtered data URIs fall back to observed `currentSrc`, then the first usable
+img candidate, then a picture source. Set `removeBase64Images` on scrape or
+inside crawl's `scrapeOptions` to filter data URIs throughout.
+
+Optional `variants` retain resolved URLs, width or density and media/type hints.
+Discovery adds no downloads. Limits include 64 candidates per image, 65,536
+characters per set and a shared 524,288-unit input and metadata budget.
+Image crawl cache entries match scrape options excluding age controls.

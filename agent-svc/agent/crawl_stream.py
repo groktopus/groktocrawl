@@ -65,6 +65,7 @@ async def crawl_event_stream(
     scrape_options: dict | None = None,
     max_duration_seconds: int = 0,
     idle_timeout_seconds: int = 300,
+    audit: bool = False,
 ) -> AsyncGenerator[str, None]:
     """Run a crawl and yield SSE-formatted event strings.
 
@@ -124,6 +125,7 @@ async def crawl_event_stream(
         max_duration_seconds=max_duration_seconds,
         idle_timeout_seconds=idle_timeout_seconds,
         scrape_options=scrape_options,
+        audit=audit,
     )
 
     # ── Fire crawl.started webhook ────────────────────────────
@@ -160,6 +162,16 @@ async def crawl_event_stream(
         await page_queue.put(error)
 
     engine = CrawlEngine(scraper, store=store, options=options)
+    if scrape_options and any(
+        scrape_options.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
+    ):
+        from .crawl_cache import CrawlCache
+        from .settings import load_settings
+
+        settings = load_settings()
+        engine.crawl_cache = CrawlCache(
+            f"redis://{settings.valkey_host}:{settings.valkey_port}/{settings.valkey_db}"
+        )
 
     crawl_task: asyncio.Task[CrawlResult] | None = None
     pages_yielded = 0
@@ -235,6 +247,8 @@ async def crawl_event_stream(
                 "markdown": page_data.get("markdown", ""),
                 "metadata": page_data.get("metadata", {}),
             }
+            if "images" in page_data:
+                page_payload["images"] = page_data["images"]
             timing.on_first_event()
             event_id += 1
             yield f"id: {event_id}\ndata: {json.dumps(page_payload)}\n\n"
@@ -267,6 +281,8 @@ async def crawl_event_stream(
             "robots_blocked": result.robots_blocked,
         }
 
+        if audit and result.audit:
+            payload["_crawl_observations"] = result.audit
         # Mirror the sync path (_process_crawl_async): a crawl cancelled via
         # DELETE has status="cancelled" in the store, while a normal run is
         # still "processing" here. Branch on store status rather than the
@@ -298,7 +314,10 @@ async def crawl_event_stream(
                     data=[],
                 )
         else:
-            store.complete_job(job_id, payload)
+            if audit:
+                await asyncio.to_thread(store.complete_job, job_id, payload)
+            else:
+                store.complete_job(job_id, payload)
             if task_tracker is not None:
                 task_tracker.create_background_task(
                     deliver_webhook(
