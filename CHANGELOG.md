@@ -2,6 +2,56 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.0](https://github.com/groktopus/groktocrawl/compare/v1.1.0...v1.2.0) (2026-12-18)
+
+
+### Features
+
+* add capture and storage for private evidence bundles ([#837](https://github.com/groktopus/groktocrawl/issues/837)) ([bc3b0d7](https://github.com/groktopus/groktocrawl/commit/bc3b0d7c9b6455a8247717aa062ada2c8a4c920b))
+* analyze retained crawl evidence and render versioned audits ([#845](https://github.com/groktopus/groktocrawl/issues/845)) ([3148a4a](https://github.com/groktopus/groktocrawl/commit/3148a4a52772975e0bbc036832d2c5785755dd9d))
+* apply verified offline evidence migrations at agent startup ([#841](https://github.com/groktopus/groktocrawl/issues/841)) ([a4709fe](https://github.com/groktopus/groktocrawl/commit/a4709fe38dd39811bb9e10064fb0c7d4b62cb466))
+* **crawl:** expose complete audit reports through HTTP, CLI and MCP ([#847](https://github.com/groktopus/groktocrawl/issues/847)) ([25f97cd](https://github.com/groktopus/groktocrawl/commit/25f97cdce4c944316229b923e3e4ada3e89419b0))
+* **crawl:** retain all observed audit evidence under the existing job lease ([#846](https://github.com/groktopus/groktocrawl/issues/846)) ([96fa17e](https://github.com/groktopus/groktocrawl/commit/96fa17e284c284920774cd6e3fb96bb3394e441f))
+* expose private evidence exports through API, CLI and MCP ([#838](https://github.com/groktopus/groktocrawl/issues/838)) ([c2c2106](https://github.com/groktopus/groktocrawl/commit/c2c210643df2ebb7456d8120303b5656de24fdc9))
+* package retained evidence as inert offline pages ([#836](https://github.com/groktopus/groktocrawl/issues/836)) ([d59c3f5](https://github.com/groktopus/groktocrawl/commit/d59c3f5a0e8dfa78294c2f3899360cdb476bd452))
+* preserve responsive image candidates in scrape and crawl outputs ([#835](https://github.com/groktopus/groktocrawl/issues/835)) ([46791f8](https://github.com/groktopus/groktocrawl/commit/46791f8d337dd97c296494de10b565737810a7e9))
+* **session:** resume source-grounded synthesis from imported evidence ([#728](https://github.com/groktopus/groktocrawl/issues/728)) ([db3066a](https://github.com/groktopus/groktocrawl/commit/db3066a49123527117856452da823204d311cd6f))
+
+
+### Bug Fixes
+
+* **ci:** use the scoped token for Droid PR reviews ([#815](https://github.com/groktopus/groktocrawl/issues/815)) ([6512bb8](https://github.com/groktopus/groktocrawl/commit/6512bb87b7af37ddb734a7027fd17d5f0a8c1af1))
+* **cli:** remove Agent streaming read timeout ([#820](https://github.com/groktopus/groktocrawl/issues/820)) ([f2a7273](https://github.com/groktopus/groktocrawl/commit/f2a72733b14506844bd850ee4e0af7688eabf408))
+* initialize Graphify per worktree on first query ([#849](https://github.com/groktopus/groktocrawl/issues/849)) ([b789320](https://github.com/groktopus/groktocrawl/commit/b78932071c45c7cdaeeccddf556bf057727b2681))
+* restore authenticated portal research and surface stream errors ([#818](https://github.com/groktopus/groktocrawl/issues/818)) ([5c96206](https://github.com/groktopus/groktocrawl/commit/5c962069338571368dd84ca6b6351fc301d6760f))
+* **scraper:** distinguish HTTP references from error pages ([#831](https://github.com/groktopus/groktocrawl/issues/831)) ([387dc9a](https://github.com/groktopus/groktocrawl/commit/387dc9a46e832befd2c2c6752ddbf2081948167f))
+
+
+### Documentation
+
+* reconcile first-batch roadmap and implementation evidence (MAG-51) ([#734](https://github.com/groktopus/groktocrawl/issues/734)) ([8b66172](https://github.com/groktopus/groktocrawl/commit/8b661721364b6e7b2187b1f29a97735ff003525d))
+* require versioned automatic additive migrations ([#840](https://github.com/groktopus/groktocrawl/issues/840)) ([f6f1ae0](https://github.com/groktopus/groktocrawl/commit/f6f1ae06d355328e8c3caf29180132ba8327aa05))
+* specify crawl audit evidence and freeze migration baseline ([#842](https://github.com/groktopus/groktocrawl/issues/842)) ([81f5901](https://github.com/groktopus/groktocrawl/commit/81f59016ba06062cdd32710b679e0cebf960c3a0))
+
+
+### CI/CD
+
+* preserve service dependencies during acceptance and bound legacy review ([#729](https://github.com/groktopus/groktocrawl/issues/729)) ([b0e06e3](https://github.com/groktopus/groktocrawl/commit/b0e06e3df1a732b131cfd86d689125da405bcf0d))
+* verify the stable Jev release before proposing a pin ([#843](https://github.com/groktopus/groktocrawl/issues/843)) ([7c16c19](https://github.com/groktopus/groktocrawl/commit/7c16c195772555bdb17a56aa0b8f59c76a8972ea))
+
+
+### Tests
+
+* **crawl:** verify complete migration audits, recovery and resource usage ([#848](https://github.com/groktopus/groktocrawl/issues/848)) ([c71a3c4](https://github.com/groktopus/groktocrawl/commit/c71a3c40405b7ae08ddd46cca222d6795d36f423))
+
+
+### Chores
+
+* **deps:** update CloakBrowser to 0.7.2 ([#735](https://github.com/groktopus/groktocrawl/issues/735)) ([f075434](https://github.com/groktopus/groktocrawl/commit/f075434d983117c873f67dacbc890502c04794b1))
+* **deps:** update firecrawl-anydoc to 0.2.5 ([#740](https://github.com/groktopus/groktocrawl/issues/740)) ([7176c2e](https://github.com/groktopus/groktocrawl/commit/7176c2e003a3172bbf81194dd5e745beb1c95ccc))
+* **deps:** update psycopg to 3.3.9 for agent and semantic services ([#736](https://github.com/groktopus/groktocrawl/issues/736)) ([2ea6385](https://github.com/groktopus/groktocrawl/commit/2ea6385e075fb5543352418c5f69321791d86ad5))
+* pin Jev to jev-1.14.0 ([#844](https://github.com/groktopus/groktocrawl/issues/844)) ([4fb4737](https://github.com/groktopus/groktocrawl/commit/4fb4737a39b864986f776c5e06fc562f10e7fd26))
+
 ## [1.1.0](https://github.com/groktopus/groktocrawl/compare/v1.0.1...v1.1.0) (2026-12-12)
 
 
