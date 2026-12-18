@@ -112,7 +112,7 @@ jobs:
         run: >-
           cd mcp-svc &&
           uv run --with pytest --with pytest-asyncio --with pytest-cov
-          python -m pytest tests/test_mcp_server.py tests/test_client.py tests/test_session_store.py tests/test_evidence.py tests/test_followup.py
+          python -m pytest tests/test_mcp_server.py tests/test_export_transport.py tests/test_client.py tests/test_session_store.py tests/test_evidence.py tests/test_followup.py
           -q -p no:cacheprovider -o "addopts=" -o "testpaths=tests"
 
       - name: Check changed-line coverage

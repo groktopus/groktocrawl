@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
@@ -64,113 +65,92 @@ async def index(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
 
 
-@app.post("/ask")
-async def ask(query: str = Form(...), num_sources: int = Form(5)):
-    """Proxy a grounded Q&A query to agent-svc, streaming SSE results back.
+def _research_options(request: Request) -> dict[str, dict[str, str]]:
+    # The server credential is for these two research actions only. Browser
+    # headers cannot replace it, and the retained workspace keeps caller scope.
+    expected_origin = os.getenv("PORTAL_PUBLIC_ORIGIN", "").rstrip("/") or str(
+        request.base_url
+    ).rstrip("/")
+    key_file = os.getenv("PORTAL_AGENT_API_KEY_FILE")
+    origin = request.headers.get("origin")
+    fetch_site = request.headers.get("sec-fetch-site")
+    if ((key_file or origin is not None) and origin != expected_origin) or (
+        fetch_site is not None and fetch_site != "same-origin"
+    ):
+        raise HTTPException(status_code=403, detail="Foreign research origin")
 
-    Errors from the downstream agent are communicated as SSE ``error``
-    events so the frontend can display them inline.  Transport-level
-    failures (e.g. agent unreachable) are also caught and converted to
-    SSE error events.
+    if not key_file:
+        return {}
+    try:
+        key = Path(key_file).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        key = ""
+    if not key or any(not 33 <= ord(char) <= 126 for char in key):
+        raise HTTPException(
+            status_code=503, detail="Portal research credential unavailable"
+        )
+    return {"headers": {"Authorization": f"Bearer {key}"}}
 
-    Circuit breaker integration: if agent-svc returns 5 consecutive 5xx
-    errors, subsequent requests are fast-failed with a 503 ``circuit_open``
-    SSE error without making an HTTP call.
-    """
+
+def _proxy_error(content: str) -> bytes:
+    event = {"type": "error", "content": content}
+    return f"event: error\ndata: {json.dumps(event)}\n\n".encode()
+
+
+def _proxy_research(request: Request, url: str, payload: dict) -> StreamingResponse:
+    options = _research_options(request)
     _queries_counter.inc()
 
     async def proxy_stream():
-        # Circuit breaker: fast-fail check before making any HTTP call
         try:
             await _agent_circuit_breaker.check()
         except CircuitOpenError as exc:
-            logger.warning(
-                "Circuit breaker open, fast-failing request to %s", ANSWER_URL
-            )
-            error_body = json.dumps(exc.detail)
-            yield f"event: error\ndata: {error_body}\n\n".encode()
+            logger.warning("Circuit breaker open for portal research")
+            yield f"event: error\ndata: {json.dumps(exc.detail)}\n\n".encode()
             return
 
         try:
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream(
-                    "POST",
-                    ANSWER_URL,
-                    json={
-                        "query": query,
-                        "num_sources": num_sources,
-                        "stream": True,
-                    },
-                ) as response:
-                    if response.status_code >= 400:
-                        body = await response.aread()
-                        if response.status_code >= 500:
-                            await _agent_circuit_breaker.record_failure()
-                        yield (
-                            f"event: error\ndata: {body.decode(errors='replace')}\n\n"
-                        ).encode()
-                        return
+            async with (
+                httpx.AsyncClient(timeout=None, trust_env=False) as client,
+                client.stream("POST", url, json=payload, **options) as response,
+            ):
+                if response.status_code >= 500:
+                    await _agent_circuit_breaker.record_failure()
+                if response.status_code in (401, 403):
+                    yield _proxy_error(
+                        "The research backend rejected the portal credential."
+                    )
+                elif response.status_code >= 400:
+                    body = await response.aread()
+                    yield f"event: error\ndata: {body.decode(errors='replace')}\n\n".encode()
+                else:
                     await _agent_circuit_breaker.record_success()
                     async for chunk in response.aiter_bytes():
                         yield chunk
-        except httpx.ConnectError:
+        except httpx.TransportError:
             await _agent_circuit_breaker.record_failure()
-            logger.warning("Agent unreachable at %s", ANSWER_URL)
-            yield b"event: error\ndata: Service unavailable\n\n"
+            logger.warning("Agent unavailable during portal research")
+            yield _proxy_error("Service unavailable")
 
     return StreamingResponse(proxy_stream(), media_type="text/event-stream")
 
 
+@app.post("/ask")
+async def ask(request: Request, query: str = Form(...), num_sources: int = Form(5)):
+    """Stream grounded Q&A through the fixed agent endpoint."""
+    return _proxy_research(
+        request,
+        ANSWER_URL,
+        {"query": query, "num_sources": num_sources, "stream": True},
+    )
+
+
 @app.post("/ask/deep")
-async def ask_deep(query: str = Form(...)):
-    """Proxy a deep research query to agent-svc /v2/agent, streaming SSE results back.
-
-    Same SSE streaming pattern as /ask but targets the agent endpoint
-    which runs multi-query deep research with query intelligence.
-    """
-    _queries_counter.inc()
-
-    agent_url = f"{BASE}/v2/agent"
-
-    async def proxy_deep_stream():
-        # Circuit breaker: fast-fail check before making any HTTP call
-        try:
-            await _agent_circuit_breaker.check()
-        except CircuitOpenError as exc:
-            logger.warning(
-                "Circuit breaker open, fast-failing request to %s", agent_url
-            )
-            error_body = json.dumps(exc.detail)
-            yield f"event: error\ndata: {error_body}\n\n".encode()
-            return
-
-        try:
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream(
-                    "POST",
-                    agent_url,
-                    json={
-                        "prompt": query,
-                        "stream": True,
-                    },
-                ) as response:
-                    if response.status_code >= 400:
-                        body = await response.aread()
-                        if response.status_code >= 500:
-                            await _agent_circuit_breaker.record_failure()
-                        yield (
-                            f"event: error\ndata: {body.decode(errors='replace')}\n\n"
-                        ).encode()
-                        return
-                    await _agent_circuit_breaker.record_success()
-                    async for chunk in response.aiter_bytes():
-                        yield chunk
-        except httpx.ConnectError:
-            await _agent_circuit_breaker.record_failure()
-            logger.warning("Agent unreachable at %s", agent_url)
-            yield b"event: error\ndata: Service unavailable\n\n"
-
-    return StreamingResponse(proxy_deep_stream(), media_type="text/event-stream")
+async def ask_deep(request: Request, query: str = Form(...)):
+    """Stream deep research through the fixed agent endpoint."""
+    return _proxy_research(
+        request, f"{BASE}/v2/agent", {"prompt": query, "stream": True}
+    )
 
 
 @app.get("/workspace", response_class=HTMLResponse)

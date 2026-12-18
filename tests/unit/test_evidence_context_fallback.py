@@ -86,7 +86,9 @@ async def test_citation_correction_reuses_reduced_context_and_corrective_prompt(
         system_prompt="answer",
         user_prompt="question",
         context="complete source" + " x" * 800,
-        context_blocks=["Source: https://fixture.test/source\n\ncomplete source" + " x" * 800],
+        context_blocks=[
+            "Source: https://fixture.test/source\n\ncomplete source" + " x" * 800
+        ],
         source_map=[{"url": "https://fixture.test/source"}],
         citation_style=CitationStyle.inline,
         stage="answer",
@@ -128,8 +130,7 @@ async def test_stream_reduces_evidence_before_publishing_tokens():
             user_prompt="question",
             context="complete source block " + "x" * 500,
             context_blocks=[
-                "Source: https://fixture.test/source\n\ncomplete body "
-                + "x" * 500
+                "Source: https://fixture.test/source\n\ncomplete body " + "x" * 500
             ],
             source_map=[{"url": "https://fixture.test/source"}],
             citation_style=CitationStyle.inline,
@@ -269,3 +270,92 @@ async def test_failed_retention_keeps_full_inline_source_as_fallback(monkeypatch
     )
     assert result["evidence_recovery"]["status"] == "unavailable"
     assert result["source_contents"]["https://fixture.test/source"] == "full body"
+
+
+@pytest.mark.asyncio
+async def test_synthesis_guard_reduces_every_source_before_streaming(monkeypatch):
+    from agent.settings import load_settings
+
+    monkeypatch.setenv("LLM_RESEARCH_CONTEXT_CHARS", "650")
+    load_settings.cache_clear()
+    blocks = [
+        f"[{i + 1}] Source: https://fixture.test/{i}\n\nMARKER{i:02d} " + "x" * 190
+        for i in range(12)
+    ]
+    # Oversized single source: split it without losing its label or either half.
+    blocks[0] += "x" * 1100 + " END-MARKER00"
+    seen = set()
+    oversized_parts = []
+
+    async def generate(*, context, **_):
+        assert len(context) <= 650
+        markers = set(re.findall(r"MARKER\d{2}", context))
+        seen.update(markers)
+        if "x" * 150 in context and "https://fixture.test/0\n\n" in context:
+            oversized_parts.append(context)
+        return "Notes: " + ", ".join(sorted(markers))
+
+    async def stream(*, context, **_):
+        assert len(context) <= 650
+        assert set(re.findall(r"MARKER\d{2}", context)) == {
+            f"MARKER{i:02d}" for i in range(12)
+        }
+        yield {"type": "token", "content": "Grounded [12]"}
+        yield {"type": "done", "full_content": "Grounded [12]"}
+
+    llm = SimpleNamespace(generate=generate, generate_stream=stream)
+    try:
+        events = [
+            event
+            async for event in stream_cited_answer(
+                llm,
+                system_prompt="system",
+                user_prompt="question",
+                context="\n\n---\n\n".join(blocks),
+                context_blocks=blocks,
+                source_map=[{"url": f"https://fixture.test/{i}"} for i in range(12)],
+                citation_style=CitationStyle.inline,
+                stage="synthesis",
+            )
+        ]
+    finally:
+        load_settings.cache_clear()
+    assert len(seen) == 12
+    assert len(oversized_parts) >= 2
+    assert any("END-MARKER00" in part for part in oversized_parts)
+    assert llm.context_fallback_calls > 1
+    assert events[-1]["full_content"] == "Grounded [12]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            'data: {"error":{"code":"context_length_exceeded"}}\n\n',
+            ContextLimitError.error_code,
+        ),
+        ("", "LLM_STREAM_INCOMPLETE"),
+        ('data: {"error":{"code":"rate_limit_exceeded"}}\n\n', None),
+    ],
+)
+async def test_streamed_context_error_distinct_from_ambiguous_eof(
+    monkeypatch, body, expected
+):
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, text=body))
+    monkeypatch.setattr(
+        "agent.llm.httpx.AsyncClient",
+        lambda **kwargs: real_client(transport=transport, **kwargs),
+    )
+    admission = SimpleNamespace(
+        weight_for=MagicMock(return_value=1), acquire=AsyncMock(), release=MagicMock()
+    )
+    client = LLMClient("http://fixture.test", "", "fixture", admission=admission)
+    try:
+        events = [event async for event in client.generate_stream("system", "question")]
+    finally:
+        await client.close()
+    assert [event.get("error_code") for event in events] == [expected]
+    if expected is None:
+        assert events[0]["classification"] == "retryable"

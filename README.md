@@ -42,6 +42,10 @@ curl http://localhost:8080/health
 
 **Expected success output:** `curl http://localhost:8080/health` returns `{"status":"ok", "checks":{...}}`, and `./groktocrawl scrape https://example.com` prints example.com as markdown. Set `API_KEY` before exposing the API outside a trusted network.
 
+For a migration review, [request a crawl audit](docs/guides/crawl-audit.md).
+Use `crawl --audit` to capture additional evidence and `audit JOB_ID` to
+read a retained crawl as Markdown or JSON. HTTP and MCP support both formats.
+
 ### End-to-end example: an async crawl with a webhook and SSE
 
 This exercises the async job path end to end and shows why the durability boundary matters. The CLI `crawl` command is documented in the [CLI guide](docs/guides/cli.md); the `curl` forms below show the underlying API.
@@ -92,6 +96,8 @@ Research-memory artifacts remain in Valkey; its vector index defaults to Qdrant 
 ## Documentation
 
 - [API guide](docs/guides/api.md) — authentication, jobs, SSE, webhooks, examples, and compatibility.
+- [Output destinations](docs/guides/output-destinations.md) — send scheduled reports and extracted pages to LightRAG.
+- [Offline evidence](docs/guides/offline-evidence.md) — privately download retained research as a browsable ZIP through the API, CLI or MCP. The bundled database installs the optional tables on startup when private downloads are configured. See [upgrade defaults](docs/guides/offline-evidence.md#upgrading-an-existing-installation).
 - [CLI guide](docs/guides/cli.md) — commands, global flags, and streaming/JSON output.
 - [Deployment and configuration](docs/guides/deployment.md) — services, profiles, configuration, security, and operations.
 - [Feature guides](docs/guides/features.md) — scraping, crawl, search, research, sessions, browser, monitors, parse, portal, and MCP.
