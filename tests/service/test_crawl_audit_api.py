@@ -186,3 +186,54 @@ async def test_audit_reads_beyond_status_page(audit_app):
         assert report["pages"][0]["url"] == last
         assert len(report["pages"]) == 1025
         assert report["coverage"]["partial"]
+
+
+@pytest.mark.asyncio
+async def test_delivery_holds_slot_through_disconnect(audit_app, monkeypatch):
+    from threading import BoundedSemaphore
+
+    from agent.routes.crawl_audit import get_crawl_audit
+    from fastapi import HTTPException, Request
+
+    state = audit_app.state
+    job = state.job_store.create_job("crawl")
+    assert state.job_store.complete_job(job, {"pages": []})
+    slots = BoundedSemaphore(1)
+    monkeypatch.setattr("agent.routes.crawl_audit._SLOTS", slots)
+    scope = {"type": "http", "app": audit_app, "asgi": {"spec_version": "2.4"}}
+    request = Request(scope)
+    response = get_crawl_audit(request, job)
+    with pytest.raises(HTTPException) as busy:
+        get_crawl_audit(request, job)
+    assert busy.value.status_code == 503
+
+    async def interrupted(message):
+        assert not slots.acquire(blocking=False)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await response(scope, AsyncMock(), interrupted)
+    assert slots.acquire(blocking=False)
+    slots.release()
+
+
+def test_explicit_audit_capture_keeps_page_formats():
+    from unittest.mock import MagicMock
+
+    from tests.service.test_cli import _cli_ns
+
+    args = _cli_ns["make_parser"]().parse_args(
+        [
+            "crawl",
+            "https://fixture.test",
+            "--audit",
+            "--no-poll",
+            "--format",
+            "markdown",
+        ]
+    )
+    client = MagicMock(dry_run=False)
+    client.crawl.return_value = {"id": "fixture"}
+    _cli_ns["cmd_crawl"](client, args)
+    assert client.crawl.call_args.kwargs["audit"] is True
+    assert client.crawl.call_args.kwargs["scrape_options"] == {"formats": ["markdown"]}

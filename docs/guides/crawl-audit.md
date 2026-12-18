@@ -56,7 +56,8 @@ migration is required.
 
 All observed URLs, links and headings participate in analysis, including
 those beyond the first crawl status page. The crawl settings control scope.
-The server limits concurrent calculations and spills rendered bytes to
+Four slots per process cover computation through delivery, including slow
+downloads. The server spills large reports to
 private temporary storage before streaming. Memory usage grows with the
 observed graph. Allow space for the document. A storage failure returns 507.
 Query labels distinguish variants within one report and can change between

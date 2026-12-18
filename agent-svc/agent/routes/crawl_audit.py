@@ -3,6 +3,7 @@
 import hashlib
 import json
 import tempfile
+import weakref
 from threading import BoundedSemaphore
 from typing import Any, Literal
 
@@ -19,7 +20,6 @@ class _ReportStream(StreamingResponse):
     """Release the private spool on normal delivery and client disconnect."""
 
     def __init__(self, file: Any, digest: str, media_type: str):
-        self.file = file
         size = file.tell()
         file.seek(0)
         super().__init__(
@@ -33,11 +33,21 @@ class _ReportStream(StreamingResponse):
             },
         )
 
+        # Backstop when cancellation occurs before ASGI starts the response.
+        self._cleanup = weakref.finalize(self, _release, file, _SLOTS)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.file.close()
+            self._cleanup()
+
+
+def _release(file: Any, slots: BoundedSemaphore) -> None:
+    try:
+        file.close()
+    finally:
+        slots.release()
 
 
 def _snapshot(redis: Any, job_id: str) -> tuple[dict, Evidence, bool]:
@@ -77,6 +87,7 @@ def get_crawl_audit(
     """Refuse excess concurrent work before reading data. Never sample a crawl."""
     if not _SLOTS.acquire(blocking=False):
         raise HTTPException(503, "Audit capacity busy", headers={"Retry-After": "1"})
+    response = None
     try:
         redis = request.app.state.job_store.redis
         meta, evidence, legacy = _snapshot(redis, job_id)
@@ -90,11 +101,12 @@ def get_crawl_audit(
                 digest.update(chunk)
             if not redis.exists(f"job:{job_id}:meta"):
                 raise HTTPException(404, "Crawl expired")
-            return _ReportStream(
+            response = _ReportStream(
                 file,
                 digest.hexdigest(),
                 "application/json" if format == "json" else "text/markdown",
             )
+            return response
         except BaseException:
             file.close()
             raise
@@ -103,4 +115,5 @@ def get_crawl_audit(
     except OSError as exc:
         raise HTTPException(507, "Report storage unavailable") from exc
     finally:
-        _SLOTS.release()
+        if response is None:
+            _SLOTS.release()

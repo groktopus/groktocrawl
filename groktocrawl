@@ -2297,7 +2297,7 @@ def cmd_crawl(client: Client, args: argparse.Namespace) -> None:
 
     try:
         extra: dict[str, Any] = {}
-        if getattr(args, "audit", False):
+        if getattr(args, "audit", False) is True:
             extra["audit"] = True
         crawl_format = getattr(args, "format", None)
         if isinstance(crawl_format, list) and crawl_format:
