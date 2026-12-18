@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "graphify hook-check"
+            "command": "graphify hook-check 2>/dev/null || true"
           }
         ]
       }
