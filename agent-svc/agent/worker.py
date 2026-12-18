@@ -235,12 +235,16 @@ async def _run_job_with_observability(
                 continue
 
             # ── Success ─────────────────────────────────────────
-            _complete_with_webhook_intent(
+            published = _complete_with_webhook_intent(
                 store,
                 job_id,
                 result,
                 build_webhook_intent(webhook_config, "completed", job_id, result),
             )
+            if published and job_type == "agent":
+                from .outputs.service import capture_synthesis
+
+                await capture_synthesis(result, publication_id=job_id)
             await deliver_webhook(webhook_config, "completed", job_id, result)
             elapsed = time.monotonic() - start
             METRICS.histogram(
@@ -293,9 +297,7 @@ async def _run_job_with_observability(
             error_code=e.error_code,
             error_details=diagnostics,
         )
-        await deliver_webhook(
-            webhook_config, "failed", job_id, {"error": e.detail}
-        )
+        await deliver_webhook(webhook_config, "failed", job_id, {"error": e.detail})
         elapsed = time.monotonic() - start
         METRICS.histogram(
             "job_duration_seconds", "Job processing duration", ["type", "status"]
@@ -461,6 +463,9 @@ async def _process_agent_async(
                         ),
                     )
                     if published:
+                        from .outputs.service import capture_synthesis
+
+                        await capture_synthesis(cached_payload, publication_id=job_id)
                         record_execution(
                             "job", "replay", freshness, started=replay_started
                         )
@@ -538,6 +543,9 @@ async def _process_agent_async(
                         ),
                     )
                     if published:
+                        from .outputs.service import capture_synthesis
+
+                        await capture_synthesis(stale_payload, publication_id=job_id)
                         record_execution(
                             "job", "replay", freshness, started=replay_started
                         )
@@ -813,6 +821,7 @@ async def _process_crawl_async(
     ignore_robots_txt: bool = False,
     robots_user_agent: str | None = None,
     scrape_options: dict | None = None,
+    audit: bool = False,
 ) -> None:
     """Process a crawl job with full lifecycle support.
 
@@ -891,6 +900,7 @@ async def _process_crawl_async(
             max_duration_seconds=settings.crawl_max_duration_seconds,
             idle_timeout_seconds=settings.crawl_idle_timeout_seconds,
             scrape_options=scrape_options,
+            audit=audit,
         )
         engine = CrawlEngine(
             scraper, store=store, options=options, crawl_cache=crawl_cache
@@ -939,6 +949,8 @@ async def _process_crawl_async(
             "robots_blocked": result.robots_blocked,
             "outcome_summary": result.outcome_summary,
         }
+        if audit and result.audit:
+            payload["_crawl_observations"] = result.audit
         if verbose:
             payload["filtered_out"] = result.filtered_out
 
@@ -954,12 +966,13 @@ async def _process_crawl_async(
             await _deliver_crawl_completed_webhook(job_id, webhook_config, task_tracker)
             _record_crawl_cancelled_metrics(start)
         else:
-            _complete_with_webhook_intent(
-                store,
-                job_id,
-                payload,
-                build_webhook_intent(webhook_config, "crawl.completed", job_id, []),
-            )
+            intent = build_webhook_intent(webhook_config, "crawl.completed", job_id, [])
+            if audit:
+                await asyncio.to_thread(
+                    _complete_with_webhook_intent, store, job_id, payload, intent
+                )
+            else:
+                _complete_with_webhook_intent(store, job_id, payload, intent)
             await _deliver_crawl_completed_webhook(job_id, webhook_config, task_tracker)
 
             elapsed = time.monotonic() - start

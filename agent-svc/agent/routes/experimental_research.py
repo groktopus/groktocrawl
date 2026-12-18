@@ -14,7 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
 from common.url import (
@@ -29,6 +29,7 @@ from ..experimental.artifact_authority import (
 )
 from ..experimental.client_protocol import ProtocolEvent, ProtocolState, replay_after
 from ..experimental.consolidated_example import example_journey
+from ..experimental.consolidated_journey import JourneyResult
 from ..experimental.durable_research import (
     DurableConflictError,
     DurableResearchError,
@@ -53,6 +54,7 @@ from ..experimental.source_scope import (
 )
 from ..experimental.source_store import StorageConflictError
 from ..llm import _token_budget_params
+from ..outputs.service import capture_synthesis, routing_snapshot
 from ..session_scope import request_scope
 
 router = APIRouter()
@@ -69,8 +71,16 @@ class CreateResearchRunRequest(BaseModel):
     protocol_version: Literal["research/1"] = "research/1"
     objective: str = Field(min_length=1, max_length=10_000)
     source_scope: SourceScope | None = None
+    preserve_html: bool = Field(default=False, strict=True)
     as_of: datetime | None = None
     webhook: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if not self.preserve_html:
+            data.pop("preserve_html", None)
+        return data
 
 
 class AttachResearchSessionRequest(BaseModel):
@@ -108,7 +118,10 @@ class _RunRecord:
     authority_set_digest: str | None = None
     notification: dict[str, Any] | None = None
     webhook_requested: bool = False
+    preserve_html: bool = False
     execution_mode: str = "fixture"
+    output_routing: dict[str, Any] | None = None
+    captures: dict[str, str] = field(default_factory=dict)
     app: Any = None
 
 
@@ -554,10 +567,12 @@ def _restore_durable_record(durable: DurableRun) -> _RunRecord:
         authority_set_digest=authority_set_digest,
         durable_ledger=None,
         deleted=deleted,
+        preserve_html=payload.get("preserve_html") is True,
         execution_mode=payload.get("execution_mode", "fixture"),
         error=terminal.get("error"),
         notification=durable.notification,
         webhook_requested=isinstance(payload.get("webhook"), str),
+        output_routing=payload.get("output_routing"),
     )
 
 
@@ -708,6 +723,22 @@ async def _renew_owner(record: _RunRecord, worker: asyncio.Task[Any]) -> None:
 
 
 async def _execute_run(record: _RunRecord) -> None:
+    if (
+        record.preserve_html
+        and getattr(getattr(record.app, "state", None), "offline_ready", None) is False
+    ):
+        return
+    output_service = getattr(getattr(record.app, "state", None), "output_service", None)
+    if output_service is not None and record.execution_mode == "live":
+        with output_service.bind(output_service.restore(record.output_routing)):
+            await _execute_bound_run(record)
+            if record.state == "completed" and record.journey is not None:
+                await _export_published_reports(record, record.journey)
+        return
+    await _execute_bound_run(record)
+
+
+async def _execute_bound_run(record: _RunRecord) -> None:
     renewal = None
     try:
         async with record.lock, _execution_lock(record):
@@ -887,7 +918,17 @@ async def recover_research_runs(app: Any, shutdown: asyncio.Event) -> None:
     while not shutdown.is_set():
         try:
             pending = await asyncio.to_thread(ledger.reclaimable)
-            for durable in pending[:100]:
+            eligible = (
+                run
+                for run in pending
+                if not (
+                    run.payload.get("preserve_html")
+                    and getattr(app.state, "offline_ready", None) is False
+                )
+            )
+            from itertools import islice
+
+            for durable in islice(eligible, 100):
                 record = _RUNS.get(durable.run_id)
                 if record is None:
                     record = _restore_durable_record(durable)
@@ -947,6 +988,7 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
                     for report in result.reports
                 },
                 knowledge=result.knowledge_bytes,
+                **({"captures": record.captures} if record.captures else {}),
                 evidence={
                     source.reference.snapshot_id: (source.body, source.media_type)
                     for source in result.sources
@@ -979,6 +1021,38 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
         record.events.append(terminal_event)
     else:
         _event(record, "done", "completed", result=record.result)
+
+
+async def _export_published_reports(record: _RunRecord, result: JourneyResult) -> None:
+    context = json.loads(result.knowledge_bytes)["context"]
+    snapshots = {item["snapshot_id"]: item for item in context["snapshots"]}
+    evidence = {
+        item["evidence_id"]: item["snapshot_id"] for item in context["evidence"]
+    }
+    async with asyncio.TaskGroup() as tasks:
+        for report in result.reports:
+            cited_snapshots = dict.fromkeys(
+                evidence[evidence_id]
+                for statement in report.artifact.statements
+                for evidence_id in statement.evidence_ids
+            )
+            tasks.create_task(
+                capture_synthesis(
+                    {
+                        "result": report.body.decode("utf-8"),
+                        "citations": [
+                            {
+                                "snapshot_id": snapshot_id,
+                                "url": snapshots[snapshot_id]["canonical_url"],
+                                "sha256": snapshots[snapshot_id]["content_digest"],
+                            }
+                            for snapshot_id in cited_snapshots
+                        ],
+                    },
+                    publication_id=report.artifact.artifact_id,
+                    run_id=record.run_id,
+                )
+            )
 
 
 def capability_document() -> dict[str, Any]:
@@ -1071,11 +1145,35 @@ def capability_document() -> dict[str, Any]:
 
 
 @router.get(f"{_ROUTE_PREFIX}/capabilities")
-async def get_experimental_research_capabilities() -> dict[str, Any]:
+async def get_experimental_research_capabilities(request: Request) -> dict[str, Any]:
     """Advertise the opt-in protocol without implying unavailable operations."""
     if not is_enabled("experimental_research"):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
-    return capability_document()
+    document = capability_document()
+    from ..exceptions import OfflineSchemaUnavailableError
+    from .offline_exports import context
+
+    try:
+        db, _, _ = context(request)
+        await db.ensure_offline()
+    except OfflineSchemaUnavailableError as exc:
+        document["operations"]["offline_exports"] = {
+            "available": False,
+            "error_code": exc.error_code,
+            "detail": exc.detail,
+        }
+        return document
+    except Exception:
+        return document
+    document["operations"]["offline_exports"] = {
+        "available": True,
+        "formats": ["html", "markdown"],
+        "packaging": ["zip"],
+        "preserve_html": document["live_research_available"],
+        "max_sources": 64,
+        "retrieval": ["authenticated_download"],
+    }
+    return document
 
 
 @router.post(f"{_ROUTE_PREFIX}/runs", status_code=202)
@@ -1093,6 +1191,10 @@ async def admit_research_run(
 ) -> dict[str, Any]:
     """Admit live durable work or an explicitly selected development fixture."""
     _require_runs()
+    if payload.preserve_html:
+        from .offline_exports import context
+
+        context(request)
     if (
         len(selected_sources) > 8
         or sum(len(source.text.encode()) for source in selected_sources) > 256_000
@@ -1156,13 +1258,22 @@ async def admit_research_run(
                 status_code=503,
                 detail="Artifact evidence schema 16 required before admission",
             ) from exc
-    admitted_input = payload.model_dump_json(
-        exclude={"source_scope"} if payload.source_scope is None else None
-    ).encode()
+    excluded = {"source_scope"} if payload.source_scope is None else set()
+    if payload.preserve_html:
+        if fixture or not authority:
+            raise HTTPException(503, "Private capture unavailable")
+        try:
+            await authority.ensure_offline()
+        except Exception as exc:
+            raise HTTPException(503, "Offline storage unavailable") from exc
+    else:
+        excluded.add("preserve_html")
+    admitted_input = payload.model_dump_json(exclude=excluded).encode()
     if selected_sources:
         admitted_input += json.dumps(
             [asdict(source) for source in selected_sources], sort_keys=True
         ).encode()
+    output_routing = routing_snapshot() if not fixture else None
     digest = hashlib.sha256(admitted_input).hexdigest()
     existing = _IDEMPOTENCY.get((scope, key)) if durable is None else None
     if durable is not None:
@@ -1194,6 +1305,10 @@ async def admit_research_run(
             "webhook": payload.webhook,
             "events": [accepted_event.model_dump(mode="json")],
         }
+        if payload.preserve_html:
+            admitted_payload["preserve_html"] = True
+        if output_routing is not None:
+            admitted_payload["output_routing"] = output_routing
         if payload.source_scope is not None:
             # The durable claim script round-trips the payload through Lua
             # cjson, which encodes an empty array as {}. Persist only populated

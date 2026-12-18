@@ -450,6 +450,10 @@ jobs:
           for script in ci_fork_pr_guard.py enforce-branch-protection.py reconcile-jobs.py; do
             docker cp "scripts/$script" "$svc:/app/scripts/$script"
           done
+          # The milestone service tests import the isolated benchmark entry points.
+          for script in scripts/*m13*.py; do
+            docker cp "$script" "$svc:/app/scripts/"
+          done
           # Copy the stdlib benchmark harness so tests/service/test_benchmark_harness.py
           # can import the benchmark helpers inside the container.
           docker compose exec -T agent-svc mkdir -p /app/benchmarks

@@ -286,6 +286,7 @@ def test_docker_runtime_uses_isolated_agent_images_and_restarts_after_source_cop
     )
     assert 'docker image rm "groktocrawl-ci/agent:${run_tag}"' in teardown
     assert '"groktocrawl-ci/agent-fixture:${run_tag}"' in teardown
+    assert "--rmi local" in teardown
     teardown_profiles = set(re.findall(r"--profile ([a-z-]+)", teardown))
     started_profiles = set()
     for name in ("Start the Docker stack", "Start test fixtures"):
@@ -536,6 +537,9 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
     )
     assert action_step["with"]["review_candidates_max_turns"] == "240"
     assert action_step["env"]["NOUS_API_KEY"] == "${{ secrets.NOUS_API_KEY }}"
+    assert action_step["with"]["github_token"] == "${{ github.token }}"
+    assert "id-token" not in job["permissions"]
+    assert job["permissions"]["contents"] == "read"
     assert "NOUS_API_KEY" not in job.get("env", {})
     cleanup = next(
         step for step in job["steps"] if step.get("name") == "Remove Droid runner state"
@@ -559,6 +563,12 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
         runs:
           using: composite
           steps:
+            - name: Prepare validator
+              run: prepare-validator
+              env:
+                GITHUB_TOKEN: ${{ steps.prepare.outputs.github_token }}
+            - name: Run Droid Exec (validator)
+              run: run-model
             - name: Post review
               run: publish
             - name: Update comment with job link
@@ -620,6 +630,13 @@ def test_droid_action_sanitizer_removes_debug_uploads_and_fails_closed(tmp_path)
     assert "name: Update comment with job link" in result
     assert "Collect .factory debug files" not in result
     assert "Upload debug artifacts" not in result
+    steps = yaml.safe_load(result)["runs"]["steps"]
+    prepare = next(step for step in steps if step["name"] == "Prepare validator")
+    validator = next(
+        step for step in steps if step["name"] == "Run Droid Exec (validator)"
+    )
+    assert prepare["env"]["OVERRIDE_GITHUB_TOKEN"] == prepare["env"]["GITHUB_TOKEN"]
+    assert not validator.get("env")
     assert "actions/upload-artifact" not in result
 
 

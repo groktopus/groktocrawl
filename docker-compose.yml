@@ -344,6 +344,14 @@ services:
         password=$$(cat /run/secrets/research_postgres_password)
         printf 'research-postgres:5432:groktocrawl:groktocrawl:%s\n' "$$password" > /tmp/postgres.pgpass
         unset password
+        # Only the implicit Compose database gets automatic DDL. A runtime
+        # DSN override must not inherit the empty bundled-mode sentinel.
+        if [ -z "$$GROKTOCRAWL_MIGRATIONS" ]; then
+          export GROKTOCRAWL_MIGRATIONS=verify
+          if [ "$$DURABLE_RESEARCH_POSTGRES_DSN" = "postgresql://groktocrawl@research-postgres:5432/groktocrawl" ]; then
+            export GROKTOCRAWL_MIGRATIONS=auto
+          fi
+        fi
         exec uvicorn agent.app:app --host 0.0.0.0 --port 8080
     secrets:
       - research_postgres_password
@@ -352,6 +360,8 @@ services:
     # 8080 (see slopsearx note re: shared-host port collisions).
     ports:
       - "${AGENT_PORT:-8080}:8080"
+    volumes:
+      - offline_evidence:/var/lib/groktocrawl
     env_file:
       - .env
     depends_on:
@@ -367,6 +377,7 @@ services:
     environment:
       - PARSE_DOCUMENT_MAX_SECONDS=${PARSE_DOCUMENT_MAX_SECONDS:-1800}
       - DURABLE_RESEARCH_POSTGRES_DSN=${DURABLE_RESEARCH_POSTGRES_DSN:-postgresql://groktocrawl@research-postgres:5432/groktocrawl}
+      - GROKTOCRAWL_MIGRATIONS=${GROKTOCRAWL_MIGRATIONS:-${DURABLE_RESEARCH_POSTGRES_DSN:+verify}}
       - RESEARCH_MEMORY_VECTOR_MODE=${RESEARCH_MEMORY_VECTOR_MODE:-qdrant}
       - RESEARCH_MEMORY_PGVECTOR_DSN=${RESEARCH_MEMORY_PGVECTOR_DSN:-postgresql://groktocrawl@research-postgres:5432/groktocrawl}
       - DURABLE_RESEARCH_REDIS_URL=${DURABLE_RESEARCH_REDIS_URL:-redis://valkey:6379/2}
@@ -492,6 +503,7 @@ services:
       - GROKTOCRAWL_API_KEY=${GROKTOCRAWL_API_KEY:-}
       - MCP_PORT=${MCP_PORT:-8002}
       - MCP_ALLOWED_HOSTS=${MCP_ALLOWED_HOSTS:-}
+      - MCP_PRIVATE_EXPORTS=${MCP_PRIVATE_EXPORTS:-}
       - MCP_ALLOWED_ORIGINS=${MCP_ALLOWED_ORIGINS:-}
       - SESSION_TTL=${SESSION_TTL:-3600}
       - SESSION_SWEEP_INTERVAL=${SESSION_SWEEP_INTERVAL:-300}
@@ -507,6 +519,7 @@ secrets:
     file: ${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:-/dev/null}
 
 volumes:
+  offline_evidence:
   parse_state:
   research_postgres_data:
   valkey_data:

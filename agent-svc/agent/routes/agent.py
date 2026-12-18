@@ -22,6 +22,7 @@ from ..models import (
     CitationStyle,
     Source,
 )
+from ..outputs.service import capture_synthesis
 from ..research_cache_metrics import record_bypass, record_rejection
 from ..research_memory import compute_fingerprint
 from ..session_scope import request_scope
@@ -78,12 +79,15 @@ async def _serialize_answer_stream(
                     "evidence_recovery", {"status": "not_retained"}
                 ),
             }
+            await capture_synthesis(event)
             if "evidence_session_id" in recovery_result:
-                payload["evidence_session_id"] = recovery_result[
-                    "evidence_session_id"
-                ]
+                payload["evidence_session_id"] = recovery_result["evidence_session_id"]
             if "source_contents" in event:
-                if include_source_content or recovery_result.get("evidence_recovery", {}).get("status") == "unavailable":
+                if (
+                    include_source_content
+                    or recovery_result.get("evidence_recovery", {}).get("status")
+                    == "unavailable"
+                ):
                     payload["source_contents"] = recovery_result.get(
                         "source_contents", {}
                     )
@@ -590,6 +594,7 @@ async def answer(request: Request, body: AnswerRequest, response: Response) -> A
         owner_scope=request_scope(request),
         include_source_content=body.include_source_content,
     )
+    await capture_synthesis(result)
     _apply_rate_headers(
         response.headers, rate_limiter, rate_remaining, max_searches=max_searches
     )

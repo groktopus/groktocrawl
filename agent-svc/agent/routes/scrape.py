@@ -36,10 +36,15 @@ router = APIRouter()
 @router.post("/v2/scrape", response_model=ScrapeResponse)
 async def scrape(request: Request, body: ScrapeRequest) -> ScrapeResponse:
     scraper = request.app.state.scraper_client
-    scrape_opts = {"formats": body.formats}
+    scrape_opts: dict[str, Any] = {"formats": body.formats}
+    if body.remove_base64_images:
+        scrape_opts["remove_base64_images"] = True
     scrape_kwargs: dict[str, Any] = {"scrape_options": scrape_opts}
+    contents = body.contents.model_dump(exclude_none=True) if body.contents else {}
     if not body.only_main_content:
-        scrape_kwargs["contents"] = {"text": {"verbosity": "full"}}
+        contents.setdefault("text", {"verbosity": "full"})
+    if contents:
+        scrape_kwargs["contents"] = contents
     result = await scraper.scrape(body.url, **scrape_kwargs)
     if result.get("success"):
         if is_block_flagged(result):
@@ -75,6 +80,7 @@ async def scrape(request: Request, body: ScrapeRequest) -> ScrapeResponse:
                 metadata=scraper_data.get("metadata")
                 or {"source": scraper_data.get("source", "unknown")},
                 quality=scraper_data.get("quality"),
+                extras=scraper_data.get("extras"),
                 images=[ImageData(**img) for img in scraper_data.get("images", [])]
                 if scraper_data.get("images")
                 else None,
