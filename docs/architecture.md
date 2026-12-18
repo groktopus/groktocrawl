@@ -210,3 +210,29 @@ Stage-level latency and capacity signals are recorded with bounded labels and ex
 ## Decisions
 
 Accepted decisions describe the architecture currently relied upon; proposed ADRs describe possible future work and are not implementation commitments. See the [ADR index](adr/README.md), especially accepted ADRs for adapters, webhooks, observability, crawl, settings, lifecycle management, and SlopSearX migration.
+
+## Crawl audit design
+
+[ADR-0088](adr/0088-retain-crawl-observations.md) and
+[ADR-0089](adr/0089-render-versioned-crawl-audits.md) describe the
+[whole-crawl reporting contract](specs/crawl-audit.spec.md).
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant Agent
+    participant Crawler
+    participant Valkey
+    Client->>Agent: Submit crawl with optional capture
+    Agent->>Crawler: Existing leased crawl worker
+    Crawler->>Crawler: Observe before deduplication and filtering
+    Crawler->>Valkey: Complete job with optional observations
+    Client->>Agent: Request audit by ID and format
+    Agent->>Valkey: Check parent and read all retained evidence
+    alt Expired, unfinished or capacity unavailable
+        Agent-->>Client: Typed error
+    else Observations or historical page summaries
+        Agent->>Agent: Analyze once and render selected format
+        Agent-->>Client: Stream complete report with explicit coverage
+    end
+```

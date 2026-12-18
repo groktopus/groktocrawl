@@ -60,6 +60,13 @@ def extract_links(html: str, base_url: str) -> list[str]:
         if href_val:
             effective_base = str(href_val)
 
+    return links_from_soup(soup, effective_base)
+
+
+def links_from_soup(
+    soup: BeautifulSoup, effective_base: str, *, preserve_empty_query: bool = False
+) -> list[str]:
+    """Resolve and deduplicate links from an already parsed document."""
     seen: set[str] = set()
     result: list[str] = []
 
@@ -93,6 +100,11 @@ def extract_links(html: str, base_url: str) -> list[str]:
 
             # Strip fragment identifier
             clean_url = _strip_fragment(full_url)
+            if preserve_empty_query and href.partition("#")[0].partition("?")[1:] == (
+                "?",
+                "",
+            ):
+                clean_url = clean_url.partition("?")[0] + "?"
 
             # Deduplicate within this page
             if clean_url in seen:
@@ -102,7 +114,7 @@ def extract_links(html: str, base_url: str) -> list[str]:
             result.append(clean_url)
 
     except Exception:
-        logger.warning("Error extracting links from %s", base_url, exc_info=True)
+        logger.warning("Error extracting links from %s", effective_base, exc_info=True)
 
     return result
 

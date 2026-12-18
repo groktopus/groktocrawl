@@ -620,6 +620,15 @@ class GroktocrawlClient:
             body["ttl"] = ttl
         return await self._post("/v2/session/create", body)
 
+    async def import_session_evidence(
+        self, session_id: str, sources: list[dict[str, Any]]
+    ) -> dict:
+        """Import an already acquired immutable source snapshot."""
+        return await self._post(
+            f"/v2/session/{quote(session_id, safe='')}/evidence/import",
+            {"sources": sources},
+        )
+
     async def research_session_step(
         self,
         session_id: str,
@@ -784,6 +793,7 @@ class GroktocrawlClient:
         allow_subdomains: bool = False,
         allow_external_links: bool = False,
         prompt: str | None = None,
+        audit: bool = False,
     ) -> dict:
         """Create a crawl job without polling for completion.
 
@@ -791,6 +801,8 @@ class GroktocrawlClient:
         Use :meth:`get_crawl_status` to poll for results.
         """
         body: dict[str, Any] = {"url": url}
+        if audit:
+            body["audit"] = True
         if max_pages is not None:
             body["max_pages"] = max_pages
         if max_depth is not None:
@@ -1130,6 +1142,45 @@ class GroktocrawlClient:
         return self._error_result("Generate LLMs.txt timed out after 120s")
 
     # ── status / cancellation / activity tools ──────────────────
+
+    async def crawl_audit(self, job_id: str, format: str, offset: int) -> dict:
+        from uuid import UUID
+
+        client = await self._client_ctx()
+        async with client.stream(
+            "GET",
+            f"/v2/crawl/{UUID(job_id)}/audit",
+            params={"format": format},
+            follow_redirects=False,
+        ) as response:
+            if response.status_code != 200:
+                raise ValueError(f"Audit unavailable (HTTP {response.status_code})")
+            import codecs
+            import hashlib
+
+            digest = hashlib.sha256()
+            decoder = codecs.getincrementaldecoder("utf-8")()
+            position = 0
+            end = offset + 8192
+            parts = []
+            async for chunk in response.aiter_bytes(65536):
+                digest.update(chunk)
+                text = decoder.decode(chunk)
+                if position < end and position + len(text) > offset:
+                    parts.append(text[max(0, offset - position) : end - position])
+                position += len(text)
+            decoder.decode(b"", final=True)
+            if not 0 <= offset < position:
+                raise ValueError("Offset outside report")
+            if response.headers.get("X-Audit-Sha256") != digest.hexdigest():
+                raise ValueError("Audit integrity check failed")
+            return {
+                "format": format,
+                "offset": offset,
+                "content": "".join(parts),
+                "next_offset": end if end < position else None,
+                "sha256": digest.hexdigest(),
+            }
 
     async def get_crawl_status(self, job_id: str, offset: int = 0) -> dict:
         """Get the current status of a crawl job.

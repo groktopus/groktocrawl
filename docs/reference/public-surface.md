@@ -27,6 +27,7 @@ GET /v2/crawl/active
 POST /v2/crawl/params-preview
 GET /v2/crawl/{job_id}
 DELETE /v2/crawl/{job_id}
+GET /v2/crawl/{job_id}/audit
 GET /v2/crawl/{job_id}/errors
 GET /v2/crawl/{job_id}/stream
 POST /v2/enrich
@@ -60,6 +61,7 @@ POST /v2/search
 POST /v2/session/create
 GET /v2/session/{session_id}
 GET /v2/session/{session_id}/evidence/{ref_id}
+POST /v2/session/{session_id}/evidence/import
 POST /v2/session/{session_id}/export
 POST /v2/session/{session_id}/resolve
 POST /v2/session/{session_id}/step
@@ -94,6 +96,7 @@ POST /experimental/research/v1/workspace/{run_id}/actions
 - agent
 - followup
 - answer
+- audit
 - batch-scrape
 - browser
 - crawl
