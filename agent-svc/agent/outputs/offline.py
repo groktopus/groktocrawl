@@ -8,8 +8,15 @@ from dataclasses import dataclass
 from html import escape
 from html.parser import HTMLParser
 from io import BytesIO
+from typing import TYPE_CHECKING
 from urllib.parse import urldefrag, urljoin
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+if TYPE_CHECKING:
+    from ..experimental.portal_presentation import PortalPresentation
+
+WHOLE_RUN_FEATURE = "portal_retained_research_whole_run_exports"
+WHOLE_RUN_WRITER = "offline/whole-run/1"
 
 MAX_SOURCES = 64
 MAX_INPUT = 8 * 1024 * 1024
@@ -61,7 +68,7 @@ _HEAD = (
 @dataclass(frozen=True)
 class Snapshot:
     snapshot_id: str
-    url: str
+    url: str | None
     captured_at: str | None
     markdown: str
     html: str | None = None
@@ -143,16 +150,28 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -> bytes:
+def build_bundle(
+    snapshots: list[Snapshot],
+    formats: frozenset[str] = FORMATS,
+    *,
+    presentation: PortalPresentation | None = None,
+) -> bytes:
     if not formats or not formats <= FORMATS:
         raise ValueError("unsupported evidence formats")
-    if not 1 <= len(snapshots) <= MAX_SOURCES:
+    if len(snapshots) > MAX_SOURCES or (not snapshots and presentation is None):
         raise ValueError("invalid source count")
     ordered = sorted(snapshots, key=lambda s: s.snapshot_id)
     if len({s.snapshot_id for s in ordered}) != len(ordered):
         raise ValueError("duplicate snapshot")
     targets: dict[str, str | None] = {}
-    size = 0
+    size = (
+        len(presentation.answer_markdown.encode())
+        + len(presentation.copy_markdown.encode())
+        if presentation
+        else 0
+    )
+    if size > MAX_INPUT:
+        raise ValueError("evidence input exceeds budget")
     for i, source in enumerate(ordered, 1):
         for field in vars(source).values():
             if field:
@@ -180,16 +199,23 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
         hashes[name] = _digest(data)
 
     records = []
-    index = [_HEAD, "<h1>Retained evidence</h1><ol>"]
+    index = [_HEAD]
+    report_fields: dict[str, object] = {}
+    if presentation:
+        report_fields, report_index = _render_report(presentation, ordered)
+        index.extend(report_index)
+        put("research.md", presentation.copy_markdown)
+    index.append("<h1>Retained evidence</h1><ol>")
     usable = False
     for i, source in enumerate(ordered, 1):
         prefix = f"sources/{i:04}/"
+        label = source.url or source.snapshot_id
         omissions = []
         original = {}
         page = [
             _HEAD,
             '<a href="../../index.html">All sources</a>',
-            f"<h1>{escape(source.url)}</h1>",
+            f"<h1>{escape(label)}</h1>",
             escape(source.captured_at or "Capture time unknown"),
         ]
         if "markdown" in formats:
@@ -213,7 +239,7 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
                 omissions.append("html exceeds budget")
             else:
                 original["html"] = _digest(source.html.encode())
-                reader = _Reader(source.final_url or source.url, targets)
+                reader = _Reader(source.final_url or source.url or "", targets)
                 try:
                     rendered = reader.render(source.html)
                 except (ValueError, AssertionError):
@@ -230,7 +256,7 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
         note = escape(", ".join(omissions))
         put(prefix + "index.html", "".join(page) + f"<p>{note}</p></body></html>")
         index.append(
-            f'<li><a href="{prefix}index.html">{escape(source.url)}</a> · {escape(source.captured_at or "unknown date")} {note}</li>'
+            f'<li><a href="{prefix}index.html">{escape(label)}</a> · {escape(source.captured_at or "unknown date")} {note}</li>'
         )
         record = {
             "snapshot_id": source.snapshot_id,
@@ -243,9 +269,44 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
         }
         put(prefix + "metadata.json", _json(record))
         records.append(record)
-    if not usable:
+    if not usable and presentation is None:
         raise ValueError("no selected representation available")
-    put("index.html", "".join(index) + "</ol></body></html>")
+    if presentation:
+        archive_omissions: list[dict[str, object]] = [
+            {"snapshot_id": item["snapshot_id"], "omissions": item["omissions"]}
+            for item in records
+            if item["omissions"]
+        ]
+        archive_omissions.extend(
+            {
+                "snapshot_id": None,
+                "source_index": i,
+                "omissions": ["source body unavailable"],
+            }
+            for i, item in enumerate(presentation.sources, 1)
+            if item.availability == "unavailable"
+        )
+        if not snapshots and not archive_omissions:
+            archive_omissions.append(
+                {"snapshot_id": None, "omissions": ["no retained evidence"]}
+            )
+        completeness = "partial" if archive_omissions or not usable else "complete"
+        report_fields.update(
+            scope="whole_run",
+            completeness=completeness,
+            omissions=archive_omissions,
+        )
+        index.append(
+            f"</ol><p>Archive completeness: {completeness}.</p>"
+            + (
+                "<p>No retained source representation is available.</p>"
+                if not usable
+                else ""
+            )
+        )
+    else:
+        index.append("</ol>")
+    put("index.html", "".join(index) + "</body></html>")
     put(
         "README.txt",
         "Open index.html offline. HTML was rebuilt with local links only. Scripts, styling, forms and embedded resources are excluded. Markdown is plain text.\n",
@@ -255,7 +316,8 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
         _json(
             {
                 "version": 1,
-                "generator": "offline/1",
+                "generator": WHOLE_RUN_WRITER if presentation else "offline/1",
+                **report_fields,
                 "formats": sorted(formats),
                 "sources": records,
                 "sha256": hashes,
@@ -271,3 +333,41 @@ def build_bundle(snapshots: list[Snapshot], formats: frozenset[str] = FORMATS) -
         for name, data in sorted(files.items()):
             archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
     return buffer.getvalue()
+
+
+def _render_report(
+    presentation: PortalPresentation, snapshots: list[Snapshot]
+) -> tuple[dict[str, object], list[str]]:
+    paths = {
+        snapshot.snapshot_id: f"sources/{index:04}/index.html"
+        for index, snapshot in enumerate(snapshots, 1)
+    }
+    expected = {row.snapshot_id for row in presentation.sources if row.snapshot_id}
+    if not expected <= paths.keys():
+        raise ValueError("whole-run source identities do not match the presentation")
+    index = [
+        f"<h1>{escape(presentation.objective)}</h1>",
+        f"<p>{escape(presentation.profile)} · {presentation.completed_at.isoformat()}</p>",
+        '<p><a href="research.md" download>Download research Markdown</a></p>',
+        f"<h2>Accepted answer</h2><pre>{escape(presentation.answer_markdown)}</pre>",
+        "<h2>Citations</h2><ol>",
+    ]
+    for citation in presentation.citations:
+        source = presentation.sources[citation.source_index - 1]
+        label = escape(source.title or source.url or f"Source {citation.source_index}")
+        path = (
+            paths.get(citation.snapshot_id)
+            if citation.snapshot_id is not None
+            else None
+        )
+        link = (
+            f'<a href="{path}">{label}</a>' if path else f"{label} (body unavailable)"
+        )
+        index.append(f"<li>Reference [{citation.index}] {link}</li>")
+    index.append("</ol>")
+    return {
+        "research": presentation.model_dump(
+            mode="json", exclude={"answer_markdown", "copy_markdown"}
+        ),
+        "snapshot_paths": paths,
+    }, index

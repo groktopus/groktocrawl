@@ -1360,6 +1360,8 @@ jobs:
         run: docker compose run --rm -T storage-adapter artifact-authority
       - name: Exercise additive portal presentation migration and retention
         run: docker compose run --rm -T storage-adapter portal-presentation
+      - name: Exercise whole-run archives and deletion fencing
+        run: docker compose run --rm -T storage-adapter portal-archive
       - name: Rehearse combined PostgreSQL and Valkey authority restore
         run: |
           set -eu

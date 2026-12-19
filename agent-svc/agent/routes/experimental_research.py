@@ -1349,7 +1349,7 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
             },
         }
     from ..exceptions import OfflineSchemaUnavailableError
-    from .offline_exports import context
+    from .offline_exports import context, whole_run_available
 
     try:
         db, _, _ = context(request)
@@ -1367,6 +1367,9 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
         "available": True,
         "formats": ["html", "markdown"],
         "packaging": ["zip"],
+        "scopes": ["evidence", "whole_run"]
+        if whole_run_available(request)
+        else ["evidence"],
         "preserve_html": document["live_research_available"],
         "max_sources": 64,
         "retrieval": ["authenticated_download"],
