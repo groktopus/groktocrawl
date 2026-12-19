@@ -1,0 +1,206 @@
+"""Verify authorization at the public retained-research and archive routes."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+from agent import auth
+from agent.experimental.export_jobs import Exports, UnavailableError
+from agent.outputs.artifacts import PrivateDownload
+from agent.portal_owner import retained_owner_middleware
+from agent.routes import offline_exports
+from fastapi import Depends
+
+from common.portal_owner import OWNER_TOKEN_HEADER, SUBJECT_HEADER
+from tests.service import test_experimental_research_runs as research_cases
+from tests.service.test_experimental_research_runs import (
+    _client,
+    _wait_for_terminal,
+)
+
+research_app = research_cases.app
+
+PREFIX = "/experimental/research/v1"
+PORTAL_KEY = {"Authorization": "Bearer fixture-shared-agent-key"}
+
+
+@pytest.fixture
+def portal_headers(monkeypatch, tmp_path, research_app):
+    token_file = tmp_path / "owner"
+    token_file.write_text("fixture-owner-token-for-agent-bridge\n")
+    monkeypatch.setenv("PORTAL_RESEARCH_OWNER_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS", "true")
+    monkeypatch.setattr(auth, "API_KEY", "fixture-shared-agent-key")
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    research_app.middleware("http")(retained_owner_middleware)
+    research_app.include_router(
+        offline_exports.router, dependencies=[Depends(auth.verify_api_key)]
+    )
+    return {
+        name: {
+            **PORTAL_KEY,
+            OWNER_TOKEN_HEADER: token_file.read_text().strip(),
+            SUBJECT_HEADER: name,
+            "Idempotency-Key": "same-button",
+        }
+        for name in ("alice", "bob")
+    }
+
+
+async def test_portal_workspace_run_and_artifacts_are_owner_scoped(
+    research_app, portal_headers
+):
+    alice = portal_headers["alice"]
+    bob = portal_headers["bob"]
+    async with await _client(research_app) as client:
+        admissions = []
+        for headers in (alice, bob, {**PORTAL_KEY, "Idempotency-Key": "same-button"}):
+            response = await client.post(
+                f"{PREFIX}/runs", headers=headers, json={"objective": "Same question"}
+            )
+            assert response.status_code == 202
+            admissions.append(response.json())
+        assert len({run["run_id"] for run in admissions}) == 3
+
+        mine, theirs, legacy = admissions
+        status = await _wait_for_terminal(client, mine["run_id"], alice)
+        assert status["state"] == "completed"
+        listing = await client.get(f"{PREFIX}/workspace", headers=bob)
+        assert [row["run_id"] for row in listing.json()["items"]] == [theirs["run_id"]]
+        assert listing.headers["cache-control"] == "private, no-store"
+        assert (
+            await client.get(legacy["status_url"], headers=PORTAL_KEY)
+        ).status_code == 200
+        assert (
+            await client.get(legacy["status_url"], headers=alice)
+        ).status_code == 404
+
+        workspace = f"{PREFIX}/workspace/{mine['run_id']}"
+        selected = (await client.get(workspace, headers=alice)).json()
+        assert "attach" not in selected["actions"]
+        assert not selected["document_context"]["available"]
+        evidence = selected["evidence"][0]["url"]
+        for path in (
+            workspace,
+            mine["status_url"],
+            mine["events_url"],
+            status["result"]["manifest_url"],
+            *status["result"]["artifacts"].values(),
+            evidence,
+        ):
+            assert (await client.get(path, headers=alice)).status_code == 200
+            assert (await client.get(path, headers=bob)).status_code == 404
+            assert (await client.get(path, headers=PORTAL_KEY)).status_code == 404
+
+        root = f"{PREFIX}/research/{mine['research_id']}"
+        assert (
+            await client.post(f"{mine['status_url']}/cancel", headers=bob)
+        ).status_code == 404
+        action = {"action": "delete", "expected_revision": selected["revision"]}
+        assert (
+            await client.post(workspace + "/actions", headers=bob, json=action)
+        ).status_code == 404
+        assert (await client.delete(root, headers=bob)).status_code == 404
+        assert (await client.delete(root, headers=alice)).status_code == 202
+        assert (await client.get(workspace, headers=alice)).status_code == 410
+
+
+async def test_delegation_requires_the_bridge_credential_and_fails_closed(
+    research_app, portal_headers, monkeypatch
+):
+    headers = portal_headers["alice"]
+    workspace = f"{PREFIX}/workspace"
+    async with await _client(research_app) as client:
+        for denied in (
+            {**PORTAL_KEY, SUBJECT_HEADER: "alice"},
+            {**PORTAL_KEY, OWNER_TOKEN_HEADER: headers[OWNER_TOKEN_HEADER]},
+            {**headers, OWNER_TOKEN_HEADER: "fixture-denied"},
+            {**headers, SUBJECT_HEADER: "alice,bob"},
+            {**headers, "X-API-Key": auth.API_KEY},
+            {**headers, "Authorization": "Bearer wrong"},
+            [*headers.items(), (SUBJECT_HEADER, "bob")],
+            [*headers.items(), (OWNER_TOKEN_HEADER, headers[OWNER_TOKEN_HEADER])],
+            [*headers.items(), ("Authorization", PORTAL_KEY["Authorization"])],
+        ):
+            response = await client.get(workspace, headers=denied)
+            assert response.status_code == 403
+            assert response.headers["cache-control"] == "private, no-store"
+        assert (await client.get("/v2/activity", headers=headers)).status_code == 404
+        monkeypatch.delenv("PORTAL_RESEARCH_OWNER_TOKEN_FILE")
+        assert (await client.get(workspace, headers=headers)).status_code == 403
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS", "false")
+        assert (await client.get(workspace, headers=headers)).status_code == 404
+        assert (await client.get(workspace, headers=PORTAL_KEY)).status_code == 200
+
+
+async def test_portal_export_status_retry_and_download_require_the_same_owner(
+    research_app, portal_headers, monkeypatch, tmp_path
+):
+    for flag in ("DURABLE", "POSTGRES_ARTIFACTS"):
+        monkeypatch.setenv(f"FEATURE_EXPERIMENTAL_RESEARCH_{flag}", "true")
+    target = PrivateDownload("fixture", tmp_path / "artifacts", 1024)
+    research_app.state.output_service = SimpleNamespace(artifact_destination=target)
+    research_app.state.research_postgres_dsn = "fixture"
+    create_job = Mock(return_value=False)
+    research_app.state.job_store = SimpleNamespace(create_job=create_job)
+    export_id, job_id, run_id = uuid4(), uuid4(), uuid4()
+    bundle = target.store(export_id, b"fixture archive")
+    owning_scope = None
+
+    async def admit(_self, scope, run, *_args):
+        nonlocal owning_scope
+        assert run == run_id
+        if owning_scope is not None and scope != owning_scope:
+            raise UnavailableError()
+        owning_scope = scope
+        return export_id, job_id, True
+
+    async def status(_self, scope, identity, _revision):
+        if scope != owning_scope or identity != export_id:
+            raise UnavailableError()
+        return {
+            "export_id": export_id,
+            "run_id": run_id,
+            "selection": "{}",
+            "generation": 1,
+            "delivery": "available",
+            "expires_at": "fixture",
+            "omissions": [],
+            "failure": None,
+            "size": bundle.size,
+            "digest": bundle.digest,
+        }
+
+    monkeypatch.setattr(Exports, "admit", admit)
+    monkeypatch.setattr(Exports, "status", status)
+    alice = portal_headers["alice"]
+    bob = portal_headers["bob"]
+    async with await _client(research_app) as client:
+        endpoint = f"{PREFIX}/exports"
+        response = await client.post(
+            endpoint, headers=alice, json={"run_id": str(run_id)}
+        )
+        assert response.status_code == 202
+        assert create_job.call_args.args[1]["portal_owned"] is True
+        saved = response.json()["status_url"]
+        assert (await client.get(saved, headers=alice)).status_code == 200
+        download = await client.get(saved + "/download", headers=alice)
+        assert download.content == b"fixture archive"
+        assert download.headers["cache-control"] == "private, no-store"
+
+        for denied in (bob, {**PORTAL_KEY, "Idempotency-Key": "same-button"}):
+            assert (await client.get(saved, headers=denied)).status_code == 404
+            assert (
+                await client.get(saved + "/download", headers=denied)
+            ).status_code == 404
+            assert (
+                await client.post(saved + "/retry", headers=denied, json={})
+            ).status_code == 404
+        assert (
+            await client.post(endpoint, headers=bob, json={"run_id": str(run_id)})
+        ).status_code == 404
+        assert create_job.call_count == 1
+        assert (
+            await client.post(saved + "/retry", headers=alice, json={})
+        ).status_code == 202

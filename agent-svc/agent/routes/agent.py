@@ -33,6 +33,7 @@ from ._helpers import (
     _get_client_ip,
     _get_redis_url,
     _resolve_output_schema,
+    get_public_job,
 )
 
 logger = logging.getLogger(__name__)
@@ -452,7 +453,7 @@ async def create_agent(request: Request, body: AgentRequest, response: Response)
 @router.get("/v2/agent/{job_id}", response_model=AgentStatusResponse)
 async def get_agent_status(request: Request, job_id: str) -> AgentStatusResponse:
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     return AgentStatusResponse(

@@ -8,13 +8,22 @@ from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    HTMLResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.templating import Jinja2Templates
 
 from common.circuit_breaker import CircuitBreaker, CircuitOpenError
+from common.features import is_enabled
 from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
+from common.portal_owner import FEATURE, PRIVATE_CACHE
+
+from .retained_owner import require_retained_owner
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -156,7 +165,22 @@ async def ask_deep(request: Request, query: str = Form(...)):
 @app.get("/workspace", response_class=HTMLResponse)
 async def workspace_page(request: Request):
     """Thin retained-root browser; no browser persistence of private content."""
+    if is_enabled(FEATURE):
+        require_retained_owner(request)
+        return templates.TemplateResponse(
+            request=request, name="workspace.html", headers=PRIVATE_CACHE
+        )
     return templates.TemplateResponse(request=request, name="workspace.html")
+
+
+def _workspace_headers(request: Request) -> dict[str, str]:
+    if is_enabled(FEATURE):
+        return require_retained_owner(request)
+    return {
+        key: request.headers[key]
+        for key in ("authorization", "x-api-key", "x-groktocrawl-api-key")
+        if key in request.headers
+    }
 
 
 @app.get("/workspace/api/{path:path}")
@@ -167,24 +191,20 @@ async def workspace_proxy(path: str, request: Request):
         path,
     ):
         return PlainTextResponse("Unknown workspace operation", status_code=404)
-    headers = {
-        key: request.headers[key]
-        for key in ("authorization", "x-api-key", "x-groktocrawl-api-key")
-        if key in request.headers
-    }
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    headers = _workspace_headers(request)
+    async with httpx.AsyncClient(
+        timeout=30.0, trust_env=not is_enabled(FEATURE)
+    ) as client:
         response = await client.get(
             f"{BASE}/experimental/research/v1/{path}",
             headers=headers,
             params=request.query_params,
         )
-    from fastapi.responses import Response
-
     return Response(
         response.content,
         status_code=response.status_code,
         media_type=response.headers.get("content-type", "application/json"),
-        headers={"Cache-Control": "no-store"},
+        headers=PRIVATE_CACHE if is_enabled(FEATURE) else {"Cache-Control": "no-store"},
     )
 
 
@@ -197,36 +217,30 @@ async def workspace_action(path: str, request: Request):
     }
     if not re.fullmatch(allowed[request.method], path):
         raise HTTPException(status_code=404, detail="Unknown workspace action")
-    origin = request.headers.get("origin")
-    if origin is not None and origin != str(request.base_url).rstrip("/"):
-        raise HTTPException(status_code=403, detail="Foreign workspace origin")
+    headers = _workspace_headers(request)
+    if not is_enabled(FEATURE):
+        origin = request.headers.get("origin")
+        if origin is not None and origin != str(request.base_url).rstrip("/"):
+            raise HTTPException(status_code=403, detail="Foreign workspace origin")
     if int(request.headers.get("content-length", "0")) > 8192:
         raise HTTPException(status_code=413, detail="Workspace action too large")
     body = await request.body()
     if len(body) > 8192:
         raise HTTPException(status_code=413, detail="Workspace action too large")
-    headers = {
-        key: request.headers[key]
-        for key in (
-            "authorization",
-            "x-api-key",
-            "x-groktocrawl-api-key",
-            "content-type",
-        )
-        if key in request.headers
-    }
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    if "content-type" in request.headers:
+        headers["content-type"] = request.headers["content-type"]
+    async with httpx.AsyncClient(
+        timeout=30.0, trust_env=not is_enabled(FEATURE)
+    ) as client:
         response = await client.request(
             request.method,
             f"{BASE}/experimental/research/v1/{path}",
             headers=headers,
             content=body,
         )
-    from fastapi.responses import Response
-
     return Response(
         response.content,
         status_code=response.status_code,
         media_type=response.headers.get("content-type", "application/json"),
-        headers={"Cache-Control": "no-store"},
+        headers=PRIVATE_CACHE if is_enabled(FEATURE) else {"Cache-Control": "no-store"},
     )

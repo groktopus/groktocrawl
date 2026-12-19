@@ -30,6 +30,7 @@ from ..experimental.export_jobs import (
 )
 from ..job_execution import submit_job
 from ..outputs.artifacts import PrivateDownload
+from ..portal_owner import portal_scope
 from . import experimental_research as research
 
 router = APIRouter()
@@ -115,6 +116,8 @@ async def start(request: Request, run: UUID, selection: str, webhook: str | None
         "revision": target.revision,
         "webhook": {"url": webhook} if webhook else None,
     }
+    if portal_scope(request):
+        payload["portal_owned"] = True
     store = request.app.state.job_store
     job_id = str(job)
     created = within_job_window and await asyncio.to_thread(

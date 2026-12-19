@@ -137,6 +137,7 @@ _CANCEL_SCRIPT = """
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
 local meta = cjson.decode(raw)
+if type(meta.payload) == 'table' and meta.payload.portal_owned == true then return 0 end
 if meta.status ~= 'processing' and meta.status ~= 'retry_scheduled' then return 0 end
 meta.status = 'cancelled'
 meta.completed_at = ARGV[1]
@@ -165,6 +166,11 @@ redis.call('SET', KEYS[3], 0, 'EX', ARGV[2])
 redis.call('DEL', KEYS[1])
 return plan
 """
+
+
+def is_portal_owned_job(meta: dict) -> bool:
+    payload = meta.get("payload")
+    return isinstance(payload, dict) and payload.get("portal_owned") is True
 
 
 def _now_iso() -> str:
@@ -541,7 +547,10 @@ class JobStore:
         if meta_raw is None:
             return False
         meta = json.loads(meta_raw)
-        if meta["status"] not in ("processing", "retry_scheduled"):
+        if is_portal_owned_job(meta) or meta["status"] not in (
+            "processing",
+            "retry_scheduled",
+        ):
             return False
         meta["status"] = "cancelled"
         meta["completed_at"] = _now_iso()
@@ -614,7 +623,12 @@ class JobStore:
         self.redis.delete(_COMPLETED_KEY.format(id=job_id))
 
     def list_active_jobs(
-        self, kind: str | None = None, status: str = "processing", limit: int = 50
+        self,
+        kind: str | None = None,
+        status: str = "processing",
+        limit: int = 50,
+        *,
+        include_portal_owned: bool = False,
     ) -> list[dict]:
         """List jobs by status, optionally filtered by kind.
 
@@ -625,6 +639,7 @@ class JobStore:
             kind: If set, only return jobs of this kind (``crawl``, ``agent``, etc.)
             status: Status filter (default ``processing``)
             limit: Maximum jobs to return (default 50)
+            include_portal_owned: Include private export jobs in internal counts
 
         Returns:
             List of job metadata dicts (without attached data payloads).
@@ -645,7 +660,9 @@ class JobStore:
                 if raw is None:
                     continue
                 meta = json.loads(raw)
-                if meta.get("status") != status:
+                if meta.get("status") != status or (
+                    not include_portal_owned and is_portal_owned_job(meta)
+                ):
                     continue
                 if kind is not None and meta.get("kind") != kind:
                     continue
