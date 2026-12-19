@@ -438,6 +438,8 @@ jobs:
           # Copy full tests/ directory and root Compose contract input
           docker compose exec -T agent-svc mkdir -p /app/tests
           docker cp tests/. "$svc":/app/tests/
+          # The Ask parity suite uses the pinned corpus and its in-process twins.
+          docker cp evals "$svc":/app/
           docker compose exec -T agent-svc mkdir -p /app/w6-fixtures
           docker cp groktocrawl "$svc":/app/w6-fixtures/groktocrawl
           docker cp docker-compose.yml "$svc":/app/docker-compose.yml
@@ -605,7 +607,7 @@ jobs:
             DURABLE_RESEARCH_REDIS_URL=redis://valkey:6379/15 \
             DURABLE_RESEARCH_POSTGRES_DSN=postgresql://groktocrawl@research-postgres:5432/groktocrawl \
             PGPASSFILE=/tmp/postgres.pgpass \
-            PYTHONPATH=/app/agent-svc:/app/scraper-svc:/app/llm-svc:/app/parse-svc:/app/portal-svc:/app/browser-svc:/app \
+            PYTHONPATH=/app/agent-svc:/app/scraper-svc:/app/llm-svc:/app/parse-svc:/app/portal-svc:/app/browser-svc:/app/slopsearx-fixture:/app \
             SCRAPER_BASE_URL=http://scraper-svc:8001 \
             SEARCH_BASE_URL=http://slopsearx-fixture:8080 \
             LLM_BASE_URL=http://llm-svc:8011/v1?run_id=${{ github.run_id }}-${{ github.run_attempt }} \
