@@ -152,7 +152,9 @@ class ArtifactAuthority(OfflineStorage):
             raise ValueError("manifest byte limit exceeded")
         layers = () if ask else RETAINED_LAYERS
         if set(artifacts) != set(layers):
-            raise ValueError("artifact layers differ from the publication profile")
+            if ask:
+                raise ValueError("Ask publications cannot include Deep Research layers")
+            raise ValueError("complete summary, analysis, and dossier set required")
         retained = []
         for layer in layers:
             artifact_id, body = artifacts[layer]
