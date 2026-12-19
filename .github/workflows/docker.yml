@@ -1294,6 +1294,11 @@ jobs:
             --profile indexing \
             --profile durable-research down --volumes --remove-orphans --rmi local --timeout 30
 
+      # Checkout builds can displace additional tags after the pull step.
+      - name: Reclaim unused GroktoCrawl service images
+        if: always()
+        run: bash scripts/cleanup-ci-images.sh
+
   research-runtime:
     uses: ./.github/workflows/runtime.yml
     permissions:
