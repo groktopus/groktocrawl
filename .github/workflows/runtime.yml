@@ -1356,6 +1356,8 @@ jobs:
           if-no-files-found: warn
       - name: Exercise atomic PostgreSQL artifact authority
         run: docker compose run --rm -T storage-adapter artifact-authority
+      - name: Exercise additive portal presentation migration and retention
+        run: docker compose run --rm -T storage-adapter portal-presentation
       - name: Rehearse combined PostgreSQL and Valkey authority restore
         run: |
           set -eu

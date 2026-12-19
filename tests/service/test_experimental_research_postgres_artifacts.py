@@ -111,6 +111,7 @@ class FakeAuthority:
         artifacts: dict[str, tuple[str, bytes]],
         evidence=None,
         knowledge=None,
+        captures=None,
     ) -> RetainedArtifactSet:
         self.commits += 1
         manifest_digest, retained, set_digest, _ = ArtifactAuthority._validate(
