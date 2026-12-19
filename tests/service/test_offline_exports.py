@@ -2,7 +2,7 @@
 
 import hashlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -133,3 +133,133 @@ def test_private_route_requires_auth_and_live_scope(tmp_path, monkeypatch):
     assert response.headers["cache-control"] == "private, no-store"
     lookup.side_effect = offline_exports.UnavailableError()
     assert client.get(path, headers=headers).status_code == 404
+
+
+def test_whole_run_api_is_independently_gated_and_exposes_partial_download(
+    monkeypatch, tmp_path
+):
+    from agent.outputs.offline import WHOLE_RUN_WRITER
+
+    for flag in (
+        "EXPERIMENTAL_RESEARCH",
+        "EXPERIMENTAL_RESEARCH_RUNS",
+        "EXPERIMENTAL_RESEARCH_DURABLE",
+        "EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS",
+    ):
+        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth, "API_KEY", "fixture")
+    app = FastAPI()
+    app.include_router(offline_exports.router)
+    target = PrivateDownload("fixture", tmp_path / "whole-run", 4096)
+    app.state.output_service = SimpleNamespace(artifact_destination=target)
+    app.state.research_postgres_dsn = "fixture"
+    app.state.portal_presentation_ready = True
+    export_id, job_id, run_id = uuid4(), uuid4(), uuid4()
+    store = Mock()
+    store.create_job.return_value = False
+    app.state.job_store = store
+    exported = target.store(export_id, b"retained archive")
+    admit = AsyncMock(return_value=(export_id, job_id, False))
+    selection = (
+        '{"formats":["html","markdown"],"snapshots":[],"writer":"offline/whole-run/1"}'
+    )
+    row = {
+        "export_id": export_id,
+        "run_id": run_id,
+        "selection": selection,
+        "generation": "ready",
+        "delivery": "available",
+        "expires_at": None,
+        "omissions": [{"snapshot_id": None, "omissions": ["no retained evidence"]}],
+        "failure": None,
+        "size": exported.size,
+        "digest": exported.digest,
+    }
+    monkeypatch.setattr(Exports, "admit", admit)
+    monkeypatch.setattr(Exports, "status", AsyncMock(return_value=row))
+    client = TestClient(
+        app,
+        headers={
+            "Authorization": "Bearer fixture",
+            "Idempotency-Key": "whole-run-review",
+        },
+    )
+    path = "/experimental/research/v1/exports"
+    wanted = {"run_id": str(run_id), "scope": "whole_run", "packaging": "zip"}
+    assert client.post(path, json=wanted).status_code == 404
+    admit.assert_not_called()
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS", "true")
+    assert (
+        client.post(path, json={**wanted, "snapshots": ["partial"]}).status_code == 422
+    )
+    assert (
+        client.post(path, json={**wanted, "webhook": "https://unused.test"}).status_code
+        == 422
+    )
+    response = client.post(path, json=wanted)
+    assert response.status_code == 202
+    import json
+
+    assert json.loads(admit.call_args.args[2])["writer"] == WHOLE_RUN_WRITER
+    store.create_job.assert_not_called()
+    status_url = response.json()["status_url"]
+    available = client.get(status_url)
+    assert available.json()["completeness"] == "partial"
+    assert available.json()["scope"] == "whole_run"
+    assert available.headers["cache-control"] == "private, no-store"
+    download = client.get(status_url + "/download")
+    assert download.content == b"retained archive"
+    assert download.headers["x-groktocrawl-archive-completeness"] == "partial"
+    assert f"research-{export_id}.zip" in download.headers["content-disposition"]
+    admit.return_value = (export_id, job_id, True)
+    assert client.post(status_url + "/retry", json={}).status_code == 202
+    assert admit.call_args.kwargs == {"retry": True}
+    assert store.create_job.call_args.args[1]["version"] == 2
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS", "false")
+    assert client.get(status_url + "/download").status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_whole_run_does_not_write_when_root_is_deleted_during_assembly(
+    monkeypatch,
+):
+    import json
+    from contextlib import asynccontextmanager
+
+    from agent.experimental.export_jobs import UnavailableError
+    from agent.outputs.offline import WHOLE_RUN_WRITER
+
+    exports = Exports("unused-fixture")
+    destination = SimpleNamespace(revision="fixture", store=Mock())
+    selection = json.dumps({"writer": WHOLE_RUN_WRITER, "formats": ["markdown"]})
+    phases = []
+
+    @asynccontextmanager
+    async def transaction(*, read=False):
+        phases.append(("read" if read else "write", "begin"))
+        try:
+            yield object()
+        finally:
+            phases.append(("read" if read else "write", "end"))
+
+    async def lookup(*_args, lock=False):
+        if lock:
+            raise UnavailableError("root was deleted during compression")
+        return {"selection": selection, "generation": "pending"}
+
+    def compress(*_args):
+        assert phases == [("read", "begin"), ("read", "end")]
+        phases.append(("compress", "end"))
+        return b"prepared archive", []
+
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS", "true")
+    monkeypatch.setattr(exports, "_transaction", transaction)
+    monkeypatch.setattr(exports, "_lookup", lookup)
+    monkeypatch.setattr(exports, "_presentation", AsyncMock(return_value=object()))
+    monkeypatch.setattr(exports, "_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(exports, "_build", compress)
+    with pytest.raises(UnavailableError, match="root was deleted"):
+        await exports.generate(uuid4(), uuid4(), destination)
+    assert phases[-2:] == [("write", "begin"), ("write", "end")]
+    destination.store.assert_not_called()

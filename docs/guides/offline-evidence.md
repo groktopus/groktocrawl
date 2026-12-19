@@ -156,3 +156,34 @@ db = Exports(os.environ["DURABLE_RESEARCH_POSTGRES_DSN"])
 asyncio.run(collect_exports(db, PrivateDownload("review", Path("/var/lib/groktocrawl/archives"), 536870912)))
 PY
 ```
+
+## Whole-run research archive
+
+An authenticated retained run with a verified portal presentation can be exported
+using `POST /experimental/research/v1/exports` with `run_id`, `packaging: "zip"`
+and `scope: "whole_run"`. Leave `snapshots` out of this request. Reuse the
+`Idempotency-Key` for transport retries. Requests for the same owner, run and
+formats share the generated ZIP. Retry a failed attempt through the export's
+retry route with a fresh idempotency key. Whole-run downloads are prepared for
+the authenticated requester and have no webhook delivery.
+
+Enable `FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS=true` in the agent
+after verifying the portal presentation schema and [private export storage](#configure-a-private-destination).
+Authenticated capabilities advertise `whole_run` under
+`operations.offline_exports.scopes` when ready. Disable this switch to close
+whole-run admission and download access while keeping ordinary evidence exports
+available.
+
+Open `index.html` offline. It shows the saved answer and links citations to
+the local pages for their retained snapshot IDs. `research.md` matches Copy
+Markdown byte for byte. The manifest records the original question, research
+profile, timestamps, citation mapping, omissions and file digests. HTML source
+pages are reconstructed with local links. The archive includes exact retained
+Markdown source text where requested and available. Missing source bodies or
+requested representations make the archive partial. A supported answer without
+retained evidence can still be downloaded as a partial archive. Status and the
+download's `X-GroktoCrawl-Archive-Completeness` header label that result.
+
+The archive expires with its retained root. Deletion revokes fresh downloads
+and blocks late publication. Already downloaded copies remain under the
+recipient's control.

@@ -92,3 +92,127 @@ def test_budgets(monkeypatch):
     monkeypatch.setattr(offline, "MAX_INPUT", 8)
     with pytest.raises(ValueError, match="input exceeds"):
         offline.build_bundle([FIRST])
+
+
+@pytest.mark.parametrize(
+    ("profile", "verification"),
+    [("ask", "citation_validated"), ("deep", "source_reviewed")],
+)
+def test_whole_run_keeps_copy_bytes_and_navigates_by_snapshot(profile, verification):
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from agent.experimental.portal_presentation import (
+        PortalCitation,
+        PortalPresentation,
+        PortalSource,
+    )
+
+    now = datetime.now(UTC)
+    copy = 'Opening [7]\n\n```python\nprint("[7]")\n```\n\n[7]: <https://example.org/redirect> "Title"\n'
+    presentation = PortalPresentation(
+        schema_version="portal-research-result/1",
+        profile=profile,
+        objective="Review <script>original</script> & its sources",
+        verification=verification,
+        run_id=uuid4(),
+        research_id=uuid4(),
+        admitted_at=now - timedelta(seconds=1),
+        completed_at=now,
+        expires_at=now + timedelta(days=30),
+        answer_markdown="Opening [7]\n\n<iframe src='https://untrusted.test/'>\n",
+        copy_markdown=copy,
+        sources=(
+            {
+                "url": SECOND.url,
+                "title": "Title",
+                "snapshot_id": SECOND.snapshot_id,
+                "availability": "retained",
+            },
+        ),
+        citations=(
+            {
+                "index": 7,
+                "source_index": 1,
+                "url": SECOND.url,
+                "snapshot_id": SECOND.snapshot_id,
+            },
+        ),
+    )
+    data = offline.build_bundle(
+        [SECOND, FIRST], frozenset({"markdown"}), presentation=presentation
+    )
+    with ZipFile(BytesIO(data)) as archive:
+        assert archive.read("research.md") == copy.encode("utf-8")
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["completeness"] == "complete"
+        assert manifest["research"]["citations"][0]["snapshot_id"] == SECOND.snapshot_id
+        assert manifest["research"]["objective"] == presentation.objective
+        assert manifest["research"]["profile"] == profile
+        assert (
+            manifest["research"]["expires_at"]
+            == presentation.model_dump(mode="json")["expires_at"]
+        )
+        assert (
+            manifest["snapshot_paths"][SECOND.snapshot_id] == "sources/0002/index.html"
+        )
+        assert len(manifest["sources"]) == 2
+        page = BeautifulSoup(archive.read("index.html"), "html.parser")
+        assert not page.select("script,iframe,[src]")
+        assert page.find("a", string="Title")["href"] == "sources/0002/index.html"
+        assert all("://" not in link["href"] for link in page.select("[href]"))
+        for line in archive.read("checksums.sha256").decode().splitlines():
+            sha, path = line.split("  ")
+            assert hashlib.sha256(archive.read(path)).hexdigest() == sha
+
+    data = offline.build_bundle([FIRST, SECOND], presentation=presentation)
+    with ZipFile(BytesIO(data)) as archive:
+        summary = json.loads(archive.read("manifest.json"))
+        assert summary["completeness"] == "partial"
+        assert any(
+            row["snapshot_id"] == SECOND.snapshot_id for row in summary["omissions"]
+        )
+    with pytest.raises(ValueError, match="identities"):
+        offline.build_bundle([FIRST], presentation=presentation)
+
+    empty = presentation.model_copy(update={"sources": (), "citations": ()})
+    with ZipFile(BytesIO(offline.build_bundle([], presentation=empty))) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["completeness"] == "partial"
+        assert manifest["omissions"] == [
+            {"snapshot_id": None, "omissions": ["no retained evidence"]}
+        ]
+        assert archive.read("research.md") == copy.encode("utf-8")
+
+    missing = presentation.model_copy(
+        update={
+            "sources": (
+                PortalSource(
+                    url=SECOND.url,
+                    title="Title",
+                    snapshot_id=None,
+                    availability="unavailable",
+                ),
+            ),
+            "citations": (
+                PortalCitation(
+                    index=7, source_index=1, url=SECOND.url, snapshot_id=None
+                ),
+            ),
+        }
+    )
+    with ZipFile(
+        BytesIO(offline.build_bundle([], frozenset({"markdown"}), presentation=missing))
+    ) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["completeness"] == "partial"
+        assert manifest["research"]["citations"][0]["snapshot_id"] is None
+        assert manifest["omissions"] == [
+            {
+                "snapshot_id": None,
+                "source_index": 1,
+                "omissions": ["source body unavailable"],
+            }
+        ]
+        offline_index = BeautifulSoup(archive.read("index.html"), "html.parser")
+        assert "Title (body unavailable)" in offline_index.get_text()
