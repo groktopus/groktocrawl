@@ -23,7 +23,7 @@ pass API, owned-store, two-browser and interruption cases. The fixture
 evaluation confirms transport, task mechanics and deterministic grading. Live
 provider behavior needs a separate comparison.
 
-**Live comparison unit.** For each mode use 100 held-out question/site clusters
+**Live comparison unit.** For each mode use 420 held-out question/site clusters
 with three baseline/candidate pairs each in cold and warm strata. Test at
 concurrency one, counterbalance baseline/candidate order, and resample clusters
 with their repeated pairs together. Use separate held-out questions and sites,
@@ -45,8 +45,8 @@ settings to separately authorized infrastructure. Retain sanitized usage and
 aggregate timings only. Stratum, planned sample size and denominators form
 part of the evidence. Unknown provider outcomes remain in the attempted count.
 If source drift or mismatched prerequisites undermine pairing, mark the
-comparison inconclusive. Budget 300 attempts per arm per stratum,
-600 per arm in each mode. Resource and payment authorization are separate
+comparison inconclusive. Budget 1,260 attempts per arm per stratum,
+2,520 per arm in each mode. Resource and payment authorization are separate
 operator decisions. There were no paid probes in PR 1.
 
 **Timing.** Measure from portal submission to first meaningful content-bearing
@@ -54,7 +54,8 @@ progress and to a complete usable answer with correct citations and the
 candidate's saved-result acknowledgment. Include portal and required store
 overhead and report p50/p95 by mode and stratum. A placeholder or HTTP status
 does not count as progress. Report terminal failures by class and elapsed
-time. Treat a run with no usable answer by the frozen lane deadline as
+time. Use observation deadlines of 180 seconds for Ask and 300 seconds for Deep
+from submission in both arms. Treat a run with no usable answer by the frozen lane deadline as
 deadline-censored for availability and rank it after every usable latency;
 a censored p95 cannot support promotion. Preserve completion counts. Benchmark
 Ask against the current fresh portal `/v2/answer` stream, Deep against the
@@ -63,6 +64,16 @@ to terminal state against policy's five-minute execution deadline.
 
 **Decision rule.** For each mode, report paired effect sizes with simultaneous
 one-sided 95% bounds across its primary comparisons and predeclared slices.
+Partition the panel into three disjoint groups of 140 clusters each
+(single-source, multi-source and conflicting or insufficient evidence).
+Use a Bonferroni tail probability of 0.05/36 for each bound, covering four
+quality measures across both strata for the full panel and three groups,
+plus four Ask latency comparisons. Use the same conservative cutoff for Deep.
+Count a cluster as adverse if any repeat worsens the relevant discrete outcome.
+With zero adverse clusters the exact upper bounds are
+`1 - (0.05/36)^(1/n)`, or 1.55% overall and 4.59% per group. The initial
+100-cluster proposal could not clear 2% even with zero adverse cases.
+This correction precedes any live measurements and grants no spending authority.
 Use cluster bootstrap with order blocks retained and a fixed seed recorded
 before execution. For discrete rare events, also check conservative exact
 one-sided bounds for adverse cluster discordance. An all-ties bootstrap does

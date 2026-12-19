@@ -209,10 +209,15 @@ async def _sample(case: dict, portal, *, original_twins: bool) -> dict[str, Any]
         name: grading.GRADERS[name](observed, case)["pass"]
         for name in grading.applicable_graders(case)
     }
-    expected_llm = [runtime.llm_scenario]
-    scenarios_match = usage["search_observed_scenarios"] == [
-        case["search_fixture"]["scenario"]
-    ] and usage["llm_observed_scenarios"] in ([], expected_llm)
+    expected_llm = (
+        []
+        if case["id"] == "negative-006-answer-empty-search"
+        else [runtime.llm_scenario]
+    )
+    scenarios_match = (
+        usage["search_observed_scenarios"] == [case["search_fixture"]["scenario"]]
+        and usage["llm_observed_scenarios"] == expected_llm
+    )
     return {
         "case_id": case["id"],
         "mode": "ask" if ask else "deep",
