@@ -113,6 +113,21 @@ def test_standard_integration_provisions_durable_database():
 
 
 @pytest.mark.parametrize("filename", ["docker.yml", "runtime.yml"])
+def test_quick_ask_parity_receives_corpus_and_twin_imports(filename):
+    workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
+    steps = {
+        step["name"]: step.get("run", "")
+        for step in workflow["jobs"]["integration-tests"]["steps"]
+        if "name" in step
+    }
+    copy = steps["Copy test files and source directories"]
+    assert 'docker cp evals "$svc":/app/' in copy
+    integration = steps["Run integration tests"]
+    for twin in ("slopsearx-fixture", "llm-svc"):
+        assert f"/app/{twin}:" in integration
+
+
+@pytest.mark.parametrize("filename", ["docker.yml", "runtime.yml"])
 def test_pgvector_acceptance_tests_receive_isolated_database_credentials(filename):
     workflow = yaml.safe_load((ROOT / ".github/workflows" / filename).read_text())
     if filename == "runtime.yml":
