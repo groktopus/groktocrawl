@@ -17,7 +17,10 @@ from tests.unit.test_query_construction import (
 
 
 @pytest.mark.asyncio
-async def test_source_bound_report_publishes_only_explicit_captured_statements():
+@pytest.mark.parametrize("portal_summary", [False, True])
+async def test_source_bound_report_publishes_only_explicit_captured_statements(
+    portal_summary,
+):
     calls = []
 
     async def complete(request):
@@ -49,9 +52,15 @@ async def test_source_bound_report_publishes_only_explicit_captured_statements()
         scope_id="test-scope",
         clock=journey_clock,
         source_bound=True,
+        portal_summary=portal_summary,
     )
     assert len(calls) == 2
     assert len(result.reports) == 3
+    summary = next(
+        report for report in result.reports if report.artifact.layer == "summary"
+    )
+    assert (b"Evidence: [1]." in summary.body) is portal_summary
+    assert (b"## Sources" in summary.body) is not portal_summary
     for report in result.reports:
         assert (
             "does not independently confirm present-day validity"

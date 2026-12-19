@@ -51,6 +51,7 @@ class ScraperClient:
         *,
         include_error_details: bool = True,
         preserve_html: bool = False,
+        require_receipt: bool = False,
     ) -> dict:
         """Scrape a URL via the scraper service.
 
@@ -113,6 +114,12 @@ class ScraperClient:
                 json=body,
             )
             result = resp.json()
+            if require_receipt and (
+                not isinstance(result, dict) or type(result.get("success")) is not bool
+            ):
+                raise ValueError(
+                    "Scraper response did not confirm an acquisition outcome"
+                )
             elapsed = time.monotonic() - start
             source = (result.get("data") or {}).get("source", "unknown")
             METRICS.histogram(
@@ -137,6 +144,8 @@ class ScraperClient:
         except JobCancelledError:
             raise
         except httpx.TimeoutException:
+            if require_receipt:
+                raise
             elapsed = time.monotonic() - start
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]
@@ -147,6 +156,8 @@ class ScraperClient:
             logger.warning("Isolated scraper request timed out")
             return {"success": False, "error": "Scraper request timed out"}
         except Exception as e:
+            if require_receipt:
+                raise
             elapsed = time.monotonic() - start
             METRICS.histogram(
                 "scrape_duration_seconds", "Scrape latency by source tier", ["tier"]

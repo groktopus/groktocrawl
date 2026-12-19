@@ -17,12 +17,19 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
+from common.portal_owner import FEATURE as PORTAL_OWNER_FEATURE
+from common.portal_owner import SCOPE_PREFIX as PORTAL_SCOPE_PREFIX
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
     validate_outbound_webhook_url,
 )
 
+from ..exceptions import (
+    CitationValidationError,
+    ProviderOutputError,
+    RetryableRateLimitError,
+)
 from ..experimental.artifact_authority import (
     ArtifactAuthority,
     RetainedArtifactSet,
@@ -41,15 +48,31 @@ from ..experimental.durable_research import (
 from ..experimental.knowledge_checks import HistoricalValidityError
 from ..experimental.live_policy import (
     CURRENT_LIVE_POLICY,
+    QUICK_ASK_POLICY,
     SCOPED_LIVE_POLICY,
     execution_timeout_seconds,
 )
 from ..experimental.live_runner import run_live
 from ..experimental.model_failure import ModelOutputLimitError
+from ..experimental.portal_ask_runner import (
+    ask_transport_settings,
+    endpoint_identity,
+    execute_ask,
+    verify_portal_endpoints,
+)
+from ..experimental.portal_presentation import (
+    ASK_ARTIFACT_SCHEMA,
+    PortalPresentationDraft,
+)
 from ..experimental.portal_presentation import FEATURE as PORTAL_PRESENTATION_FEATURE
-from ..experimental.portal_presentation import PortalPresentationDraft
+from ..experimental.portal_publication import (
+    AskPublication,
+    ask_publication,
+    deep_presentation,
+)
 from ..experimental.publication_gate import UnverifiedResearchError
 from ..experimental.query_construction import CapturedSource
+from ..experimental.quick_ask import QuickAskBudgetError, QuickAskRecorder
 from ..experimental.source_scope import (
     SourceScope,
     SourceScopeUnavailableError,
@@ -64,6 +87,12 @@ router = APIRouter()
 
 _ROUTE_PREFIX = "/experimental/research/v1"
 _MAX_DURABLE_TERMINAL_PAYLOAD_BYTES = 1_048_576
+_PORTAL_LEDGER_NAMESPACE = "groktocrawl:portal-research:v1"
+_PORTAL_PROFILE_FEATURES = {
+    "ask": "portal_retained_research_ask",
+    "deep": "portal_retained_research_deep",
+}
+PortalProfile = Literal["ask", "deep"]
 
 
 class CreateResearchRunRequest(BaseModel):
@@ -73,6 +102,7 @@ class CreateResearchRunRequest(BaseModel):
 
     protocol_version: Literal["research/1"] = "research/1"
     objective: str = Field(min_length=1, max_length=10_000)
+    profile: PortalProfile | None = None
     source_scope: SourceScope | None = None
     preserve_html: bool = Field(default=False, strict=True)
     as_of: datetime | None = None
@@ -83,6 +113,9 @@ class CreateResearchRunRequest(BaseModel):
         data = handler(self)
         if not self.preserve_html:
             data.pop("preserve_html", None)
+        # Omitted and explicit deep preserve the native fingerprint bytes.
+        if self.profile != "ask":
+            data.pop("profile", None)
         return data
 
 
@@ -125,6 +158,7 @@ class _RunRecord:
     execution_mode: str = "fixture"
     output_routing: dict[str, Any] | None = None
     captures: dict[str, str] = field(default_factory=dict)
+    portal_source_titles: dict[str, str] = field(default_factory=dict)
     profile: str | None = None
     admitted_at: datetime | None = None
     app: Any = None
@@ -191,7 +225,7 @@ def _artifact_authority(request: Request) -> ArtifactAuthority:
     return authority
 
 
-def _durable_ledger(request: Request) -> DurableResearchLedger:
+def _durable_ledger(request: Request, *, portal: bool = False) -> DurableResearchLedger:
     url = getattr(request.app.state, "valkey_url", None) or os.environ.get(
         "DURABLE_RESEARCH_REDIS_URL"
     )
@@ -199,11 +233,45 @@ def _durable_ledger(request: Request) -> DurableResearchLedger:
         raise HTTPException(
             status_code=503, detail="Durable experimental research storage unavailable"
         )
-    ledger = _DURABLE_LEDGERS.get(url)
+    key = f"portal:{url}" if portal else url
+    ledger = _DURABLE_LEDGERS.get(key)
     if ledger is None:
-        ledger = DurableResearchLedger(url)
-        _DURABLE_LEDGERS[url] = ledger
+        ledger = (
+            DurableResearchLedger(url, namespace=_PORTAL_LEDGER_NAMESPACE)
+            if portal
+            else DurableResearchLedger(url)
+        )
+        _DURABLE_LEDGERS[key] = ledger
     return ledger
+
+
+def _visible_ledgers(request: Request) -> tuple[DurableResearchLedger, ...]:
+    legacy = _durable_ledger(request)
+    if portal_scope(request) is not None:
+        return _durable_ledger(request, portal=True), legacy
+    return (legacy,)
+
+
+def _portal_execution_ready(app: Any) -> bool:
+    return bool(
+        is_enabled("experimental_research")
+        and is_enabled("experimental_research_runs")
+        and is_enabled(PORTAL_OWNER_FEATURE)
+        and is_enabled(PORTAL_PRESENTATION_FEATURE)
+        and getattr(app.state, "portal_presentation_ready", False)
+        and _durable_enabled()
+        and _artifact_authority_enabled()
+        and not is_enabled("experimental_research_fixture_runs")
+    )
+
+
+def _available_portal_profile(request: Request, profile: PortalProfile) -> bool:
+    return bool(
+        portal_scope(request) is not None
+        and _portal_execution_ready(request.app)
+        and getattr(request.app.state, "llm_model", None)
+        and is_enabled(_PORTAL_PROFILE_FEATURES[profile])
+    )
 
 
 def _build_event(
@@ -367,6 +435,7 @@ async def _hydrate_authority_record(record: _RunRecord) -> None:
         record.state != "completed"
         or record.result is None
         or "summary" in record.result
+        or record.result.get("profile") == "ask"
         or record.artifact_authority is None
         or record.authority_set_digest is None
     ):
@@ -467,15 +536,17 @@ def _check_retained_ledger(record: _RunRecord) -> None:
 def _find_run(run_id: str, request: Request) -> _RunRecord:
     record = _RUNS.get(run_id)
     if record is None and _durable_enabled():
-        durable = _durable_ledger(request).get(run_id)
-        if durable is not None:
+        for ledger in _visible_ledgers(request):
+            durable = ledger.get(run_id)
+            if durable is None:
+                continue
             try:
                 record = _restore_durable_record(durable)
             except DurableResearchError as exc:
                 raise HTTPException(
                     status_code=503, detail="Durable research projection unavailable"
                 ) from exc
-            record.durable_ledger = _durable_ledger(request)
+            record.durable_ledger = ledger
             if _artifact_authority_enabled():
                 record.artifact_authority = _artifact_authority(request)
             if record.scope_id != _scope_id(request):
@@ -484,8 +555,10 @@ def _find_run(run_id: str, request: Request) -> _RunRecord:
             if (
                 durable.state in {"admitted", "running"}
                 and record.artifact_authority is None
+                and portal_scope(request) is None
             ):
                 record.task = asyncio.create_task(_execute_run(record))
+            break
     if record is None or record.scope_id != _scope_id(request):
         raise HTTPException(status_code=404, detail="Research run not found")
     record.app = request.app
@@ -610,6 +683,18 @@ def _artifact_result(record: _RunRecord) -> dict[str, Any]:
 
 def _retained_artifact_result(retained: RetainedArtifactSet) -> dict[str, Any]:
     manifest = json.loads(retained.manifest)
+    if manifest.get("schema_version") == ASK_ARTIFACT_SCHEMA:
+        return {
+            "research_id": str(retained.research_id),
+            "artifact_set_id": str(retained.artifact_set_id),
+            "profile": "ask",
+            "verification": "insufficient_evidence"
+            if manifest["coverage"] == "insufficient"
+            else "citation_validated",
+            "coverage": manifest["coverage"],
+            "manifest_url": f"{_ROUTE_PREFIX}/artifact-sets/{retained.artifact_set_id}",
+            "artifacts": {},
+        }
     summary = next(item for item in retained.artifacts if item.layer == "summary")
     return {
         "research_id": str(retained.research_id),
@@ -642,7 +727,7 @@ async def _reconcile_authority_locked(record: _RunRecord) -> None:
         _scope_uuid(record.scope_id), UUID(record.run_id)
     )
     if retained is None:
-        if record.task is None:
+        if record.task is None and not record.scope_id.startswith(PORTAL_SCOPE_PREFIX):
             record.task = asyncio.create_task(_execute_run(record))
         return
     try:
@@ -735,6 +820,8 @@ async def _renew_owner(record: _RunRecord, worker: asyncio.Task[Any]) -> None:
 
 
 async def _execute_run(record: _RunRecord) -> None:
+    if record.profile is not None and not _portal_execution_ready(record.app):
+        return
     if (
         record.preserve_html
         and getattr(getattr(record.app, "state", None), "offline_ready", None) is False
@@ -752,6 +839,8 @@ async def _execute_run(record: _RunRecord) -> None:
 
 async def _execute_bound_run(record: _RunRecord) -> None:
     renewal = None
+    claimed: DurableRun | None = None
+    presentation: PortalPresentationDraft | None = None
     try:
         async with record.lock, _execution_lock(record):
             if record.deleted:
@@ -787,13 +876,40 @@ async def _execute_bound_run(record: _RunRecord) -> None:
             record.state = "running"
             _event(record, "progress", "running", stage="acquisition")
         if record.execution_mode == "live":
+            if claimed is None:
+                raise LeaseLostError("live research requires a durable admission")
+            if record.profile is not None:
+                verify_portal_endpoints(claimed, record.app)
             remaining = (
                 claimed.created_at_ms / 1000
                 + execution_timeout_seconds(claimed.payload.get("policy_version"))
                 - datetime.now(UTC).timestamp()
             )
             async with asyncio.timeout(max(0, remaining)):
-                result = await run_live(record, record.app)
+                if record.profile == "ask":
+                    if record.durable_ledger is None or claimed.owner_id is None:
+                        raise LeaseLostError("Ask requires a durable owner")
+                    recorder = QuickAskRecorder(
+                        record.durable_ledger,
+                        record.run_id,
+                        claimed.owner_id,
+                        claimed.owner_generation,
+                    )
+
+                    async def progress(stage: str, _count: int) -> None:
+                        _event(record, "progress", "running", stage=stage)
+
+                    accepted = await execute_ask(
+                        claimed, record.app, recorder, progress
+                    )
+                    result: Any = ask_publication(claimed, accepted)
+                    presentation = result.draft
+                else:
+                    result = await run_live(record, record.app)
+                    if record.profile == "deep":
+                        presentation = deep_presentation(
+                            claimed, result, record.portal_source_titles
+                        )
         else:
             journey = example_journey(
                 scope_id=record.scope_id,
@@ -818,7 +934,10 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                     record.durable_owner_id,
                     record.durable_generation,
                 )
-            await _publish_run(record, result)
+            if presentation is not None:
+                await _publish_run(record, result, presentation=presentation)
+            else:
+                await _publish_run(record, result)
     except asyncio.CancelledError:
         # Shutdown/lease loss leaves running work reclaimable. A client cancel
         # has its own durable fence; neither invents successful provider receipts.
@@ -866,6 +985,21 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                 else "fixture_run_failed",
                 "retryable": False,
             }
+            if record.profile == "ask" and not pending_dispatch:
+                if isinstance(
+                    exc,
+                    (
+                        QuickAskBudgetError,
+                        CitationValidationError,
+                        RetryableRateLimitError,
+                        ProviderOutputError,
+                    ),
+                ):
+                    record.error = {
+                        "code": exc.error_code.lower(),
+                        "message": exc.detail,
+                        "retryable": False,
+                    }
             if isinstance(exc, ModelOutputLimitError) and not pending_dispatch:
                 record.error = {
                     "code": exc.code,
@@ -926,31 +1060,39 @@ async def _execute_bound_run(record: _RunRecord) -> None:
 async def recover_research_runs(app: Any, shutdown: asyncio.Event) -> None:
     """Reconcile/reclaim admitted work without requiring a client to poll it."""
     request = Request({"type": "http", "app": app})
-    ledger = _durable_ledger(request)
+    legacy = _durable_ledger(request)
     while not shutdown.is_set():
         try:
-            pending = await asyncio.to_thread(ledger.reclaimable)
-            eligible = (
-                run
-                for run in pending
-                if not (
-                    run.payload.get("preserve_html")
-                    and getattr(app.state, "offline_ready", None) is False
-                )
+            portal_ready = _portal_execution_ready(app)
+            ledgers = (
+                (legacy, _durable_ledger(request, portal=True))
+                if is_enabled(PORTAL_OWNER_FEATURE)
+                else (legacy,)
             )
-            from itertools import islice
+            for ledger in ledgers:
+                pending = await asyncio.to_thread(ledger.reclaimable)
+                eligible = (
+                    run
+                    for run in pending
+                    if (run.payload.get("profile") is None or portal_ready)
+                    and not (
+                        run.payload.get("preserve_html")
+                        and getattr(app.state, "offline_ready", None) is False
+                    )
+                )
+                from itertools import islice
 
-            for durable in islice(eligible, 100):
-                record = _RUNS.get(durable.run_id)
-                if record is None:
-                    record = _restore_durable_record(durable)
-                    _RUNS[durable.run_id] = record
-                record.durable_ledger = ledger
-                record.app = app
-                if _artifact_authority_enabled():
-                    record.artifact_authority = _artifact_authority(request)
-                if record.task is None or record.task.done():
-                    record.task = asyncio.create_task(_execute_run(record))
+                for durable in islice(eligible, 100):
+                    record = _RUNS.get(durable.run_id)
+                    if record is None:
+                        record = _restore_durable_record(durable)
+                        _RUNS[durable.run_id] = record
+                    record.durable_ledger = ledger
+                    record.app = app
+                    if _artifact_authority_enabled():
+                        record.artifact_authority = _artifact_authority(request)
+                    if record.task is None or record.task.done():
+                        record.task = asyncio.create_task(_execute_run(record))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -986,17 +1128,36 @@ async def _publish_run(
         or record.durable_generation is None
     ):
         raise StorageConflictError("portal presentation requires durable publication")
-    record.journey = result
-    record.result = _artifact_result(record)
+    is_ask = isinstance(result, AskPublication)
+    if not is_ask:
+        record.journey = result
+        record.result = _artifact_result(record)
     terminal_event: ProtocolEvent | None = None
     if (
         record.durable_ledger is not None
         and record.durable_owner_id is not None
         and record.durable_generation is not None
     ):
-        terminal_event = _build_event(record, "done", "completed", result=record.result)
         retained = None
-        if record.artifact_authority is not None:
+        if is_ask:
+            if record.artifact_authority is None or presentation != result.draft:
+                raise StorageConflictError(
+                    "Ask publication requires its owned presentation"
+                )
+            retained = await record.artifact_authority.commit(
+                _scope_uuid(record.scope_id),
+                UUID(record.research_id),
+                UUID(record.run_id),
+                result.manifest.artifact_set_id,
+                result.manifest.model_dump_json().encode("utf-8"),
+                {},
+                evidence=result.evidence,
+                knowledge=result.knowledge,
+                presentation=presentation,
+            )
+            record.result = _retained_artifact_result(retained)
+            record.authority_set_digest = retained.set_digest
+        elif record.artifact_authority is not None:
             manifest = result.candidate.admitted.manifest
             retained = await record.artifact_authority.commit(
                 _scope_uuid(record.scope_id),
@@ -1020,6 +1181,7 @@ async def _publish_run(
                 },
             )
             record.authority_set_digest = retained.set_digest
+        terminal_event = _build_event(record, "done", "completed", result=record.result)
         terminal_payload = _durable_terminal_payload(record, terminal_event, retained)
         checkpoint_digest = hashlib.sha256(
             json.dumps(terminal_payload, sort_keys=True).encode("utf-8")
@@ -1175,6 +1337,17 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
     if not is_enabled("experimental_research"):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
     document = capability_document()
+    if portal_scope(request) is not None:
+        document["operations"]["runs"]["profiles"] = {
+            "ask": {
+                "available": _available_portal_profile(request, "ask"),
+                "source_scope_modes": ["open"],
+            },
+            "deep": {
+                "available": _available_portal_profile(request, "deep"),
+                "source_scope_modes": ["open", "seeds_only", "allowlist"],
+            },
+        }
     from ..exceptions import OfflineSchemaUnavailableError
     from .offline_exports import context
 
@@ -1216,6 +1389,25 @@ async def admit_research_run(
 ) -> dict[str, Any]:
     """Admit live durable work or an explicitly selected development fixture."""
     _require_runs()
+    owned_portal = portal_scope(request) is not None
+    if owned_portal and not _durable_enabled():
+        raise HTTPException(503, "Portal research requires durable execution")
+    if payload.profile is not None:
+        if not owned_portal:
+            raise HTTPException(403, "Portal profile requires an authenticated owner")
+        if (
+            not payload.objective.strip()
+            or selected_sources
+            or payload.webhook is not None
+            or payload.as_of is not None
+            or payload.preserve_html
+            or (
+                payload.profile == "ask"
+                and payload.source_scope is not None
+                and payload.source_scope.constrained
+            )
+        ):
+            raise HTTPException(422, "Unsupported retained research inputs")
     if payload.preserve_html:
         from .offline_exports import context
 
@@ -1264,6 +1456,10 @@ async def admit_research_run(
             status_code=503,
             detail="Live research requires durable execution and PostgreSQL artifact authority",
         )
+    profile_disabled = owned_portal and (
+        payload.profile is None
+        or not _available_portal_profile(request, payload.profile)
+    )
     model = getattr(request.app.state, "llm_model", None)
     if not fixture and not model:
         raise HTTPException(
@@ -1273,7 +1469,9 @@ async def admit_research_run(
     if not key or len(key) > 200:
         raise HTTPException(status_code=400, detail="Idempotency-Key is required")
     scope = _scope_id(request)
-    durable = _durable_ledger(request) if _durable_enabled() else None
+    durable = (
+        _durable_ledger(request, portal=owned_portal) if _durable_enabled() else None
+    )
     authority = _artifact_authority(request) if _artifact_authority_enabled() else None
     if authority is not None:
         try:
@@ -1314,7 +1512,9 @@ async def admit_research_run(
             "objective": payload.objective,
             "research_id": str(uuid4()),
             "execution_mode": "fixture" if fixture else "live",
-            "policy_version": "durable-live/4"
+            "policy_version": QUICK_ASK_POLICY
+            if payload.profile == "ask"
+            else "durable-live/4"
             if fixture
             else SCOPED_LIVE_POLICY
             if payload.source_scope is not None
@@ -1330,6 +1530,11 @@ async def admit_research_run(
             "webhook": payload.webhook,
             "events": [accepted_event.model_dump(mode="json")],
         }
+        if payload.profile is not None:
+            admitted_payload["profile"] = payload.profile
+            admitted_payload["portal_endpoints"] = endpoint_identity(request.app)
+            if payload.profile == "ask":
+                admitted_payload["ask_transport"] = ask_transport_settings()
         if payload.preserve_html:
             admitted_payload["preserve_html"] = True
         if output_routing is not None:
@@ -1344,13 +1549,30 @@ async def admit_research_run(
                 if value != []
             }
         try:
-            admitted = durable.admit(
-                scope,
-                key,
-                digest,
-                run_id=selected_run_id,
-                payload=admitted_payload,
+            portal_legacy = _durable_ledger(request) if owned_portal else None
+            legacy_admission = (
+                portal_legacy.read_admission(scope, key, digest)
+                if portal_legacy
+                else None
             )
+            if legacy_admission is not None and portal_legacy is not None:
+                durable = portal_legacy
+                admitted = legacy_admission
+            elif profile_disabled:
+                existing_admission = durable.read_admission(scope, key, digest)
+                if existing_admission is None:
+                    if payload.profile is None:
+                        raise HTTPException(422, "Portal research profile is required")
+                    raise HTTPException(503, "Retained research profile unavailable")
+                admitted = existing_admission
+            else:
+                admitted = durable.admit(
+                    scope,
+                    key,
+                    digest,
+                    run_id=selected_run_id,
+                    payload=admitted_payload,
+                )
         except DurableConflictError as exc:
             raise HTTPException(
                 status_code=409, detail="Idempotency key conflict"
@@ -1433,7 +1655,11 @@ async def stream_experimental_research_events(
     await _reconcile_authority(record)
     await _hydrate_authority_record(record)
     try:
-        events = replay_after(record.events, request.headers.get("Last-Event-ID"))
+        events = replay_after(
+            record.events,
+            request.headers.get("Last-Event-ID"),
+            allow_open=record.profile is not None,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1510,23 +1736,23 @@ def _durable_read_records(request: Request) -> list[_RunRecord]:
     """Hydrate retained durable records for opaque artifact URLs."""
     if not _durable_enabled():
         return []
-    ledger = _durable_ledger(request)
     scope = _scope_id(request)
     records: list[_RunRecord] = []
-    for durable in ledger.retained():
-        if durable.scope_id != scope:
-            continue
-        try:
-            record = _restore_durable_record(durable)
-        except DurableResearchError as exc:
-            raise HTTPException(
-                status_code=503, detail="Durable research projection unavailable"
-            ) from exc
-        record.durable_ledger = ledger
-        if _artifact_authority_enabled():
-            record.artifact_authority = _artifact_authority(request)
-        _RUNS.setdefault(record.run_id, record)
-        records.append(_RUNS[record.run_id])
+    for ledger in _visible_ledgers(request):
+        for durable in ledger.retained():
+            if durable.scope_id != scope:
+                continue
+            try:
+                record = _restore_durable_record(durable)
+            except DurableResearchError as exc:
+                raise HTTPException(
+                    status_code=503, detail="Durable research projection unavailable"
+                ) from exc
+            record.durable_ledger = ledger
+            if _artifact_authority_enabled():
+                record.artifact_authority = _artifact_authority(request)
+            _RUNS.setdefault(record.run_id, record)
+            records.append(_RUNS[record.run_id])
     return records
 
 
@@ -1839,7 +2065,8 @@ async def delete_experimental_research(
                 known = any(
                     run.scope_id == scope
                     and run.payload.get("research_id") == research_id
-                    for run in _durable_ledger(request).retained()
+                    for ledger in _visible_ledgers(request)
+                    for run in ledger.retained()
                 )
             if not known:
                 await authority.retention(
@@ -1852,21 +2079,21 @@ async def delete_experimental_research(
             ) from exc
         authority_deleted = True
     if _durable_enabled():
-        ledger = _durable_ledger(request)
-        for durable in ledger.retained():
-            if (
-                durable.scope_id != scope
-                or durable.payload.get("research_id") != research_id
-            ):
-                continue
-            ledger.delete(
-                durable.run_id,
-                terminal_payload={"research_id": research_id, "deleted": True},
-            )
-            record = _RUNS.get(durable.run_id)
-            if record is not None:
-                record.deleted = True
-            return {"research_id": research_id, "state": "deleted"}
+        for ledger in _visible_ledgers(request):
+            for durable in ledger.retained():
+                if (
+                    durable.scope_id != scope
+                    or durable.payload.get("research_id") != research_id
+                ):
+                    continue
+                ledger.delete(
+                    durable.run_id,
+                    terminal_payload={"research_id": research_id, "deleted": True},
+                )
+                record = _RUNS.get(durable.run_id)
+                if record is not None:
+                    record.deleted = True
+                return {"research_id": research_id, "state": "deleted"}
     for record in _RUNS.values():
         if record.scope_id == scope and record.research_id == research_id:
             record.deleted = True
@@ -1962,6 +2189,7 @@ def _catalog_record(
         scope_id=scope,
         objective="Retained completed research",
         request_digest="",
+        profile="ask" if not retained.artifacts else None,
         state="completed",
         result=_retained_artifact_result(retained),
         artifact_authority=authority,
@@ -2243,6 +2471,16 @@ async def inspect_research_workspace(
                 "url": url,
                 "media_type": "text/markdown",
             }
+        if presentation is not None and presentation.profile == "ask":
+            evidence_links = [
+                {
+                    "snapshot_id": source.snapshot_id,
+                    "source": source.model_dump(mode="json"),
+                    "url": f"{_ROUTE_PREFIX}/research/{record.research_id}/evidence/{source.snapshot_id}",
+                }
+                for source in presentation.sources
+                if source.snapshot_id is not None
+            ]
         if portal_scope(request) is None:
             actions["followup_preview"] = {
                 "method": "POST",

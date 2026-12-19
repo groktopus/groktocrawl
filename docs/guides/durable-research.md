@@ -108,3 +108,37 @@ separate, narrower question if useful.
 A timeout or disconnected call remains `outcome_unknown`; it is not automatically
 repeated. An exact token count at the ceiling alone does not prove that an older
 failed call reached its output limit. See [ADR-0075](../adr/0075-retain-known-model-output-limit-receipts.md).
+
+
+
+## Signed-in portal research profiles
+
+New portal admissions require a trusted owner grant and an explicit `ask`
+or `deep` profile. Enable `FEATURE_PORTAL_RETAINED_RESEARCH_ASK` and
+`FEATURE_PORTAL_RETAINED_RESEARCH_DEEP` independently after verifying the
+owner and presentation extensions and the ordinary durable research flags.
+Discover availability and source restrictions through the authenticated
+capability response. Ask accepts open discovery only. Deep uses its existing
+reviewed execution and source-scope controls.
+
+Each mode persists the admitted profile, pinned execution policy, model and
+endpoint identities. A portal retry with the original Idempotency-Key
+selects its original run. A deliberate Run again creates another admission.
+The portal ledger namespace is separate so older workers cannot claim new
+profiled work. Closing either admission flag allows compatible workers to
+settle already admitted work while scoped results remain readable. Before
+rolling back the worker, verify the portal ledger is drained and retain
+compatible readers for published results.
+
+Use the scoped workspace to reopen the frozen presentation, including exact
+answer Markdown, canonical Copy bytes and citation-to-snapshot identities
+through the effective expiry. Reads and event replay can reconcile committed
+store state without starting execution. A replay ending leaves the current
+run state unchanged; refresh status before deciding it is complete.
+
+The Ask artifact manifest addresses the accepted answer and original
+retained material directly. Deep supplies audited report layers and a
+versioned portal summary derived from the same reviewed claims. Readiness
+and download availability remain separate. The [qualification
+protocol](../experiments/portal-retained-research.md) records the evidence
+required for rollout.

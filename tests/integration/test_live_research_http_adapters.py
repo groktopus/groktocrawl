@@ -25,7 +25,9 @@ import httpx
 import pytest
 import pytest_asyncio
 import uvicorn
+from agent.experimental.artifact_authority import ArtifactAuthority
 from agent.experimental.durable_research import DurableResearchLedger
+from agent.portal_owner import retained_owner_middleware
 from agent.routes import experimental_research as experimental
 from agent.scraper_client import ScraperClient
 from agent.searxng_client import SearXNGClient
@@ -49,6 +51,7 @@ class LocalProviderTwin:
 
     def __init__(self) -> None:
         self.current_claim = False
+        self.incomplete_ask = False
         self.limit_on_model_call: int | None = None
         self.search_requests: list[dict] = []
         self.capture_requests: list[dict] = []
@@ -66,6 +69,18 @@ class LocalProviderTwin:
                 body = json.dumps(value).encode()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _reply_stream(self, answer: str) -> None:
+                chunk = {"choices": [{"delta": {"content": answer}}]}
+                body = (
+                    f"data: {json.dumps(chunk)}\n\n"
+                    + ("" if owner.incomplete_ask else "data: [DONE]\n\n")
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -158,6 +173,7 @@ class LocalProviderTwin:
                                 "url": url,
                                 "markdown": body,
                                 "source": "local-digital-twin",
+                                "metadata": {"title": "Original captured title"},
                                 **(
                                     {
                                         "preserved_html": "<h2>Original capture</h2><script>evil()</script>",
@@ -192,6 +208,12 @@ class LocalProviderTwin:
                         )
                         return
                     user = payload["messages"][1]["content"]
+                    if payload.get("stream"):
+                        answer = next(
+                            text for _, text in OBJECTIVES.values() if text in user
+                        )
+                        self._reply_stream(answer + " [1]")
+                        return
                     session_query = user.startswith(
                         "Here is the information I gathered:"
                     )
@@ -360,8 +382,10 @@ async def durable_apps(
     original_factory = experimental.DurableResearchLedger
     created_ledgers: list[DurableResearchLedger] = []
 
-    def namespaced_ledger(url: str) -> DurableResearchLedger:
-        ledger = original_factory(url, namespace=namespace)
+    def namespaced_ledger(url: str, **options) -> DurableResearchLedger:
+        ledger = original_factory(
+            url, namespace=namespace + (":portal" if options else "")
+        )
         created_ledgers.append(ledger)
         return ledger
 
@@ -376,6 +400,7 @@ async def durable_apps(
 
     def make_app() -> FastAPI:
         app = FastAPI()
+        app.middleware("http")(retained_owner_middleware)
         app.state.valkey_url = redis_url
         app.state.searxng_url = provider_twin.base_url
         app.state.scraper_url = provider_twin.base_url
@@ -1590,3 +1615,276 @@ async def test_offline_export_uses_retained_capture_and_retries_only_publication
         await tracker.shutdown()
         store.redis.close()
         await app.state.output_service.redis.aclose()
+
+
+def _portal_headers(subject: str, token: str, key: str = "portal-service-key") -> dict:
+    return {
+        "Authorization": f"Bearer {key}",
+        "X-GroktoCrawl-Portal-Subject": subject,
+        "X-GroktoCrawl-Portal-Token": token,
+    }
+
+
+async def _enable_portal_profiles(app, monkeypatch, tmp_path) -> str:
+    from agent import auth
+    from agent.experimental.migration_runner import migrate
+    from agent.experimental.portal_schema import PORTAL_PRESENTATION_V1
+
+    for flag in (
+        "PORTAL_RETAINED_RESEARCH_OWNERS",
+        "PORTAL_RETAINED_RESEARCH_PRESENTATION",
+        "PORTAL_RETAINED_RESEARCH_ASK",
+        "PORTAL_RETAINED_RESEARCH_DEEP",
+    ):
+        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    token = "fixture-portal-owner-token-with-minimum-length"
+    path = tmp_path / "owner-token"
+    path.write_text(token)
+    monkeypatch.setenv("PORTAL_RESEARCH_OWNER_TOKEN_FILE", str(path))
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth, "API_KEY", "portal-service-key")
+    await migrate(
+        ArtifactAuthority(app.state.research_postgres_dsn),
+        PORTAL_PRESENTATION_V1,
+        auto=True,
+    )
+    app.state.portal_presentation_ready = True
+    return token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile", ["ask", "deep"])
+async def test_portal_profile_publishes_exact_owned_result_and_survives_ledger_expiry(
+    durable_apps, provider_twin, monkeypatch, tmp_path, profile
+):
+    apps, namespace, _redis, ledgers, make_app, _, _ = durable_apps
+    app = apps[0]
+    token = await _enable_portal_profiles(app, monkeypatch, tmp_path)
+    objective, (source_url, source_text) = next(iter(OBJECTIVES.items()))
+    root = "/experimental/research/v1"
+    owner = _portal_headers("issuer:reader", token)
+    foreign = _portal_headers("issuer:other", token)
+    header = {"Idempotency-Key": "agreed-run"}
+    payload = {"objective": objective, "profile": profile}
+
+    async with (
+        local_http_api(app) as base_url,
+        httpx.AsyncClient(base_url=base_url, headers=owner) as client,
+    ):
+        cap = await client.get(f"{root}/capabilities")
+        assert cap.json()["operations"]["runs"]["profiles"][profile]["available"]
+        response = await client.post(f"{root}/runs", json=payload, headers=header)
+        assert response.status_code == 202, response.text
+        run = response.json()
+        try:
+            status = await _terminal(client, run["status_url"])
+            assert status["state"] == "completed", status
+            if profile == "ask":
+                assert len(provider_twin.model_requests) == 1
+                assert provider_twin.model_requests[0]["stream"]
+                assert status["result"]["artifacts"] == {}
+            else:
+                assert len(provider_twin.model_requests) > 1
+                assert set(status["result"]["artifacts"]) == {
+                    "summary",
+                    "analysis",
+                    "dossier",
+                }
+
+            workspace_url = f"{root}/workspace/{run['run_id']}"
+            view = (await client.get(workspace_url)).json()
+            saved = view["presentation"]
+            assert saved["profile"] == profile
+            assert saved["run_id"] == run["run_id"]
+            assert saved["sources"][0]["url"] == source_url
+            assert saved["sources"][0]["title"] == "Original captured title"
+            assert (
+                saved["citations"][0]["snapshot_id"]
+                == saved["sources"][0]["snapshot_id"]
+            )
+            assert "[1]" in saved["answer_markdown"]
+            assert source_text in saved["answer_markdown"]
+            assert f"[1]: <{source_url}>" in saved["copy_markdown"]
+            if profile == "deep":
+                expected = await client.get(status["result"]["artifacts"]["summary"])
+                assert expected.text == saved["answer_markdown"]
+            evidence_url = f"{root}/research/{run['research_id']}/evidence/{saved['sources'][0]['snapshot_id']}"
+            assert (await client.get(evidence_url)).json()["body"] == source_text
+            for url in (
+                workspace_url,
+                run["status_url"],
+                run["events_url"],
+                evidence_url,
+            ):
+                assert (await client.get(url, headers=foreign)).status_code == 404
+
+            dispatches = tuple(
+                len(values)
+                for values in (
+                    provider_twin.search_requests,
+                    provider_twin.capture_requests,
+                    provider_twin.model_requests,
+                )
+            )
+            repeated = await client.post(f"{root}/runs", json=payload, headers=header)
+            assert repeated.json()["run_id"] == run["run_id"]
+            cross_mode = await client.post(
+                f"{root}/runs",
+                json={**payload, "profile": "deep" if profile == "ask" else "ask"},
+                headers=header,
+            )
+            assert cross_mode.status_code == 409
+            for name in ("ASK", "DEEP"):
+                monkeypatch.setenv(f"FEATURE_PORTAL_RETAINED_RESEARCH_{name}", "false")
+            disabled = await client.post(
+                f"{root}/runs",
+                json=payload,
+                headers={"Idempotency-Key": "new-when-disabled"},
+            )
+            assert disabled.status_code == 503
+            omitted = await client.post(
+                f"{root}/runs",
+                json={"objective": objective},
+                headers={"Idempotency-Key": "owner-omitting-profile"},
+            )
+            assert omitted.status_code == 422
+            retry = await client.post(f"{root}/runs", json=payload, headers=header)
+            assert retry.json()["run_id"] == run["run_id"]
+
+            portal_ledger = next(
+                ledger
+                for ledger in ledgers
+                if ledger.namespace == f"{namespace}:portal"
+            )
+            legacy_ledger = next(
+                ledger for ledger in ledgers if ledger.namespace == namespace
+            )
+            assert legacy_ledger.get(run["run_id"]) is None
+            portal_ledger.redis.delete(portal_ledger._run_key(run["run_id"]))
+            experimental._RUNS.clear()
+            fresh_app = make_app()
+            fresh_app.state.portal_presentation_ready = True
+            apps.append(fresh_app)
+            async with (
+                local_http_api(fresh_app) as fresh_url,
+                httpx.AsyncClient(base_url=fresh_url, headers=owner) as fresh,
+            ):
+                restored = await fresh.get(workspace_url)
+                assert restored.status_code == 200, restored.text
+                assert restored.json()["presentation"] == saved
+                assert (await fresh.get(evidence_url)).json()["body"] == source_text
+                assert (
+                    await fresh.delete(
+                        f"{root}/research/{run['research_id']}", headers=foreign
+                    )
+                ).status_code == 404
+            assert (
+                tuple(
+                    len(values)
+                    for values in (
+                        provider_twin.search_requests,
+                        provider_twin.capture_requests,
+                        provider_twin.model_requests,
+                    )
+                )
+                == dispatches
+            )
+        finally:
+            deleted = await client.delete(f"{root}/research/{run['research_id']}")
+            assert deleted.status_code == 202, deleted.text
+
+
+@pytest.mark.asyncio
+async def test_portal_ask_missing_provider_terminal_frame_never_replays(
+    durable_apps, provider_twin, monkeypatch, tmp_path
+):
+    apps, _, _, _, _, _, _ = durable_apps
+    app = apps[0]
+    token = await _enable_portal_profiles(app, monkeypatch, tmp_path)
+    provider_twin.incomplete_ask = True
+    objective = next(iter(OBJECTIVES))
+    root = "/experimental/research/v1"
+    headers = {
+        **_portal_headers("issuer:reader", token),
+        "Idempotency-Key": "interrupted-ask",
+    }
+    async with (
+        local_http_api(app) as base_url,
+        httpx.AsyncClient(base_url=base_url, headers=headers) as client,
+    ):
+        payload = {"objective": objective, "profile": "ask"}
+        response = await client.post(f"{root}/runs", json=payload)
+        assert response.status_code == 202, response.text
+        run = response.json()
+        try:
+            status = await _terminal(client, run["status_url"])
+            assert status["state"] == "failed"
+            assert status["result"] is None
+            assert status["error"]["code"] == "outcome_unknown"
+            assert (await client.post(f"{root}/runs", json=payload)).json()[
+                "run_id"
+            ] == run["run_id"]
+            experimental._RUNS.clear()
+            assert (await client.get(run["status_url"])).json()["state"] == "failed"
+            assert len(provider_twin.model_requests) == 1
+        finally:
+            await client.delete(f"{root}/research/{run['research_id']}")
+
+
+@pytest.mark.asyncio
+async def test_portal_ask_empty_evidence_is_saved_with_explicit_verification(
+    durable_apps, provider_twin, monkeypatch, tmp_path
+):
+    apps, _, _, _, _, _, _ = durable_apps
+    app = apps[0]
+    token = await _enable_portal_profiles(app, monkeypatch, tmp_path)
+    root = "/experimental/research/v1"
+    headers = _portal_headers("issuer:reader", token)
+    payload = {"objective": "Unmatched fixture objective", "profile": "ask"}
+    async with (
+        local_http_api(app) as base_url,
+        httpx.AsyncClient(base_url=base_url, headers=headers) as client,
+    ):
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK", "false")
+        offered = (await client.get(f"{root}/capabilities")).json()["operations"][
+            "runs"
+        ]["profiles"]
+        assert not offered["ask"]["available"] and offered["deep"]["available"]
+        closed = await client.post(
+            f"{root}/runs", json=payload, headers={"Idempotency-Key": "closed"}
+        )
+        assert closed.status_code == 503
+        assert provider_twin.search_requests == []
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK", "true")
+        rejected = await client.post(
+            f"{root}/runs",
+            json={
+                **payload,
+                "source_scope": {
+                    "mode": "seeds_only",
+                    "seed_urls": ["https://example.test/"],
+                },
+            },
+            headers={"Idempotency-Key": "invalid-scope"},
+        )
+        assert rejected.status_code == 422
+        assert provider_twin.search_requests == []
+        response = await client.post(
+            f"{root}/runs", json=payload, headers={"Idempotency-Key": "empty"}
+        )
+        assert response.status_code == 202, response.text
+        run = response.json()
+        try:
+            status = await _terminal(client, run["status_url"])
+            assert status["state"] == "completed", status
+            assert status["result"]["verification"] == "insufficient_evidence"
+            view = await client.get(f"{root}/workspace/{run['run_id']}")
+            assert view.status_code == 200, view.text
+            saved = view.json()["presentation"]
+            assert saved["verification"] == "insufficient_evidence"
+            assert saved["citations"] == saved["sources"] == []
+            assert saved["copy_markdown"] == saved["answer_markdown"]
+            assert len(provider_twin.search_requests) == 1
+            assert provider_twin.capture_requests == provider_twin.model_requests == []
+        finally:
+            await client.delete(f"{root}/research/{run['research_id']}")

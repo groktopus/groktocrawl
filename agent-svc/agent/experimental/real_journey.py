@@ -17,6 +17,7 @@ from .knowledge_checks import (
 from .knowledge_context import KnowledgeContext, moment
 from .knowledge_execution import ExecutionDecision
 from .model_review import Complete, ModelReviewAdapter
+from .portal_publication import snapshot_citation_indices
 from .publication_gate import UnverifiedResearchError, claim_publication_failures
 from .query_construction import CapturedSource, construct_research
 from .render_execution import RenderInspection
@@ -112,7 +113,7 @@ def review_plan(
 
 
 async def render_research(
-    knowledge: CheckedKnowledge, artifact_set_id: str
+    knowledge: CheckedKnowledge, artifact_set_id: str, *, portal_summary: bool = False
 ) -> tuple[RenderedReport, ...]:
     """Deterministic presentation of assessed claims; full output still needs audit."""
     context = knowledge.context
@@ -159,7 +160,12 @@ async def render_research(
                 }
             )
             text += "\n\nScope: " + "; ".join(claim.qualifiers) + ".\n\n"
-            if layer != "summary":
+            if layer == "summary" and portal_summary:
+                indices = snapshot_citation_indices(context, evidence)
+                text += (
+                    "Evidence: " + " ".join(f"[{index}]" for index in indices) + ".\n\n"
+                )
+            elif layer != "summary":
                 text += "Evidence: " + ", ".join(evidence) + ".\n\n"
         if layer != "summary":
             text += "## Questions and limits\n\n"
@@ -175,15 +181,16 @@ async def render_research(
                     s for s in context.snapshots if s.snapshot_id == passage.snapshot_id
                 )
                 text += f"{passage.evidence_id}: {source.canonical_url or 'Original URL unknown; retained source ' + source.snapshot_id}\n\n{passage.quote}\n\n"
-        text += (
-            "## Sources\n\n"
-            + "\n".join(
-                s.canonical_url
-                or "Original URL unknown; retained source " + s.snapshot_id
-                for s in context.snapshots
+        if not (portal_summary and layer == "summary"):
+            text += (
+                "## Sources\n\n"
+                + "\n".join(
+                    s.canonical_url
+                    or "Original URL unknown; retained source " + s.snapshot_id
+                    for s in context.snapshots
+                )
+                + "\n"
             )
-            + "\n"
-        )
         identity = str(uuid5(NAMESPACE_URL, f"{artifact_set_id}:{layer}"))
         artifact = ManifestArtifact.model_validate_json(
             json.dumps(
@@ -225,6 +232,7 @@ async def research_from_sources(
     evidence_budget_chars: int | None = None,
     source_bound: bool = False,
     model_timeout_seconds: int | None = None,
+    portal_summary: bool = False,
 ) -> JourneyResult:
     """Construct, check and audit a bounded root; no retained publication yet."""
     execution_clock = clock or (lambda: datetime.now(UTC))
@@ -288,9 +296,9 @@ async def research_from_sources(
         )
 
     async def render(knowledge):
-        return await render_research(knowledge, identity)
+        return await render_research(knowledge, identity, portal_summary=portal_summary)
 
-    render_version = "3" if source_bound else "2"
+    render_version = "portal/1" if portal_summary else "3" if source_bound else "2"
     auditor = ToolReviewer(
         kind="tool",
         identity="deterministic-research-render-audit",
@@ -299,7 +307,9 @@ async def research_from_sources(
     )
 
     async def audit(inspection: RenderInspection) -> ExecutionDecision:
-        expected = await render_research(inspection.knowledge, identity)
+        expected = await render_research(
+            inspection.knowledge, identity, portal_summary=portal_summary
+        )
         expected_artifacts = tuple(report.artifact for report in expected)
         if (
             expected_artifacts != inspection.checked_input.manifest_core.artifacts

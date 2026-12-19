@@ -13,6 +13,7 @@ from uuid import UUID
 
 from .offline_storage import OfflineStorage
 from .portal_presentation import (
+    AskArtifactManifest,
     PortalPresentation,
     PortalPresentationDraft,
     portal_retention_days,
@@ -139,17 +140,23 @@ class ArtifactAuthority(OfflineStorage):
 
     @staticmethod
     def _validate(
-        manifest: bytes, artifacts: Mapping[str, tuple[str, bytes]]
+        manifest: bytes,
+        artifacts: Mapping[str, tuple[str, bytes]],
+        *,
+        ask: bool = False,
     ) -> tuple[str, tuple[ArtifactMaterial, ...], str, int]:
         if (
             not isinstance(manifest, bytes)
             or not 0 < len(manifest) <= MAX_MANIFEST_BYTES
         ):
             raise ValueError("manifest byte limit exceeded")
-        if set(artifacts) != set(RETAINED_LAYERS):
+        layers = () if ask else RETAINED_LAYERS
+        if set(artifacts) != set(layers):
+            if ask:
+                raise ValueError("Ask publications cannot include Deep Research layers")
             raise ValueError("complete summary, analysis, and dossier set required")
         retained = []
-        for layer in RETAINED_LAYERS:
+        for layer in layers:
             artifact_id, body = artifacts[layer]
             if not isinstance(artifact_id, str) or not 0 < len(artifact_id) <= 200:
                 raise ValueError("invalid artifact identity")
@@ -182,9 +189,22 @@ class ArtifactAuthority(OfflineStorage):
         *,
         presentation: PortalPresentationDraft | None = None,
     ) -> RetainedArtifactSet:
+        ask = presentation is not None and presentation.profile == "ask"
         manifest_digest, retained, set_digest, total = self._validate(
-            manifest, artifacts
+            manifest, artifacts, ask=ask
         )
+        if presentation is not None and presentation.profile == "ask":
+            descriptor = AskArtifactManifest.model_validate_json(manifest)
+            if (
+                descriptor.artifact_set_id != artifact_set
+                or descriptor.answer_digest
+                != _sha256(presentation.answer_markdown.encode("utf-8"))
+                or descriptor.copy_digest
+                != _sha256(presentation.copy_markdown.encode("utf-8"))
+                or knowledge is None
+                or descriptor.knowledge_digest != _sha256(knowledge)
+            ):
+                raise ValueError("Ask artifact manifest differs from its publication")
         evidence = evidence or {}
         objective = None
         if knowledge is not None:
@@ -388,9 +408,30 @@ class ArtifactAuthority(OfflineStorage):
             )
             for value in children
         )
+        if not artifacts:
+            try:
+                descriptor = AskArtifactManifest.model_validate_json(manifest)
+                presentation = await self._read_portal_presentation(
+                    conn, scope, research
+                )
+                if (
+                    descriptor.artifact_set_id != row["artifact_set_id"]
+                    or presentation is None
+                    or presentation.profile != "ask"
+                    or descriptor.answer_digest
+                    != _sha256(presentation.answer_markdown.encode("utf-8"))
+                    or descriptor.copy_digest
+                    != _sha256(presentation.copy_markdown.encode("utf-8"))
+                    or row.get("knowledge") is None
+                    or descriptor.knowledge_digest != _sha256(bytes(row["knowledge"]))
+                ):
+                    raise ValueError("retained Ask members differ from manifest")
+            except ValueError as exc:
+                raise StorageConflictError("Ask artifact integrity mismatch") from exc
+        elif {item.layer for item in artifacts} != set(RETAINED_LAYERS):
+            raise StorageConflictError("artifact set layers do not match")
         if (
-            {item.layer for item in artifacts} != set(RETAINED_LAYERS)
-            or _sha256(manifest) != row["manifest_digest"]
+            _sha256(manifest) != row["manifest_digest"]
             or any(_sha256(item.body) != item.content_digest for item in artifacts)
             or artifact_set_digest(row["manifest_digest"], artifacts)
             != row["set_digest"]
@@ -594,24 +635,30 @@ class ArtifactAuthority(OfflineStorage):
     ) -> PortalPresentation | None:
         """Read a checked v1 presentation, or None for an older completed root."""
         async with self._transaction(read=True) as conn:
-            row = await (
-                await conn.execute(
-                    """
-                    SELECT a.research_id,a.run_id,a.committed_at,a.expires_at,
-                           a.deleted,a.expires_at>now() AS live,
-                           p.version,p.profile,p.admitted_at,p.body,p.digest
-                    FROM research_staging.research_artifact_sets a
-                    LEFT JOIN research_staging.portal_presentations p USING(scope_id,research_id)
-                    WHERE a.scope_id=%s AND a.research_id=%s
-                    """,
-                    (scope, research),
-                )
-            ).fetchone()
-            if row is None:
-                raise ArtifactLifecycleError(404)
-            if row["deleted"] or not row["live"]:
-                raise ArtifactLifecycleError(410)
-            return decode_presentation(row) if row["body"] is not None else None
+            return await self._read_portal_presentation(conn, scope, research)
+
+    @staticmethod
+    async def _read_portal_presentation(
+        conn: Any, scope: UUID, research: UUID
+    ) -> PortalPresentation | None:
+        row = await (
+            await conn.execute(
+                """
+                SELECT a.research_id,a.run_id,a.committed_at,a.expires_at,
+                       a.deleted,a.expires_at>now() AS live,
+                       p.version,p.profile,p.admitted_at,p.body,p.digest
+                FROM research_staging.research_artifact_sets a
+                LEFT JOIN research_staging.portal_presentations p USING(scope_id,research_id)
+                WHERE a.scope_id=%s AND a.research_id=%s
+                """,
+                (scope, research),
+            )
+        ).fetchone()
+        if row is None:
+            raise ArtifactLifecycleError(404)
+        if row["deleted"] or not row["live"]:
+            raise ArtifactLifecycleError(410)
+        return decode_presentation(row) if row["body"] is not None else None
 
     async def list_portal_retained(
         self, scope: UUID, *, limit: int, offset: int

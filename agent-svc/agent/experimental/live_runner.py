@@ -37,6 +37,7 @@ async def run_live(record: Any, app: Any):
         raise ValueError("admission unavailable")
     evaluated = datetime.fromisoformat(admitted.payload["evaluation_time"])
     model = admitted.payload["model"]
+    portal_deep = admitted.payload.get("profile") == "deep"
     source_bound_policy = admitted.payload.get("policy_version") in {
         "durable-live/4",
         "durable-live/5",
@@ -195,14 +196,24 @@ async def run_live(record: Any, app: Any):
             )
             try:
                 rows, health = await search_client.search(
-                    objective, limit=limit, raise_on_rate_limit=True
+                    objective,
+                    limit=limit,
+                    raise_on_rate_limit=True,
+                    **({"require_receipt": True} if portal_deep else {}),
                 )
             finally:
                 await search_client.close()
-            return {
-                "urls": list(dict.fromkeys(row["url"] for row in rows))[:limit],
-                "empty": health.empty_result,
-            }
+            urls = list(dict.fromkeys(row["url"] for row in rows))[:limit]
+            reply = {"urls": urls, "empty": health.empty_result}
+            if portal_deep:
+                reply["titles"] = {
+                    row["url"]: row["title"][:1000]
+                    for row in rows
+                    if row["url"] in urls
+                    and isinstance(row.get("title"), str)
+                    and row["title"].strip()
+                }
+            return reply
 
         identity = (
             "search:" + hashlib.sha256(objective.encode()).hexdigest()
@@ -216,6 +227,9 @@ async def run_live(record: Any, app: Any):
             and not planned_policy
         ):
             raise ValueError("search returned no usable sources")
+        if portal_deep:
+            for url, title in result.get("titles", {}).items():
+                record.portal_source_titles.setdefault(url, title)
         return tuple(result["urls"])
 
     preserve = admitted.payload.get("preserve_html") is True
@@ -227,10 +241,19 @@ async def run_live(record: Any, app: Any):
                     url,
                     lightweight_only=True,
                     **({"preserve_html": True} if preserve else {}),
+                    **(
+                        {"require_receipt": True, "include_error_details": False}
+                        if portal_deep
+                        else {}
+                    ),
                 )
             retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             data = result.get("data") or {}
             extra = {}
+            metadata = data.get("metadata")
+            title = metadata.get("title") if isinstance(metadata, dict) else None
+            if portal_deep and isinstance(title, str) and title.strip():
+                extra["title"] = title[:1000]
             if (
                 preserve
                 and result.get("success")
@@ -277,6 +300,8 @@ async def run_live(record: Any, app: Any):
         text = (value.get("data") or {}).get("markdown")
         if not isinstance(text, str) or not text.strip():
             raise ValueError("source acquisition returned no text")
+        if portal_deep and result.get("title"):
+            record.portal_source_titles[url] = result["title"]
         await capture_page(url, text, captured_at=result["retrieved_at"])
         return CapturedSource(url, text, result["retrieved_at"])
 
@@ -369,6 +394,7 @@ async def run_live(record: Any, app: Any):
                 max_output_tokens=completion_budget,
                 evidence_budget_chars=32000 if bounded_evidence_policy else None,
                 source_bound=source_bound_policy,
+                portal_summary=portal_deep,
                 timeout_seconds=execution_timeout,
                 model_timeout_seconds=execution_timeout
                 if admitted.payload.get("policy_version")

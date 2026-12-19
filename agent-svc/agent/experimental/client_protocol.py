@@ -39,17 +39,27 @@ class ProtocolEvent(Record):
             if self.result is not None or self.error is not None:
                 raise ValueError("nonterminal event cannot expose terminal payload")
         elif self.event == "done":
-            if self.state != "completed" or self.result is None or self.error is not None:
+            if (
+                self.state != "completed"
+                or self.result is None
+                or self.error is not None
+            ):
                 raise ValueError("done requires completed state and result")
         elif self.event == "error":
             if self.state != "failed" or self.result is not None or self.error is None:
                 raise ValueError("error requires failed state and error")
-        elif self.state != "cancelled" or self.result is not None or self.error is not None:
+        elif (
+            self.state != "cancelled"
+            or self.result is not None
+            or self.error is not None
+        ):
             raise ValueError("cancelled requires cancelled state and no payload")
         return self
 
 
-def validate_trace(events: Iterable[ProtocolEvent]) -> tuple[ProtocolEvent, ...]:
+def validate_trace(
+    events: Iterable[ProtocolEvent], *, allow_open: bool = False
+) -> tuple[ProtocolEvent, ...]:
     """Validate one canonical ordered trace with exactly one terminal event."""
     trace = tuple(events)
     if not trace:
@@ -65,13 +75,16 @@ def validate_trace(events: Iterable[ProtocolEvent]) -> tuple[ProtocolEvent, ...]
         if expected < len(trace) and event.terminal:
             raise ValueError("terminal event must be last")
     terminals = tuple(event for event in trace if event.terminal)
-    if len(terminals) != 1:
+    if not allow_open and len(terminals) != 1:
         raise ValueError("trace must contain exactly one terminal event")
     return trace
 
 
 def replay_after(
-    events: Iterable[ProtocolEvent], last_event_id: str | None
+    events: Iterable[ProtocolEvent],
+    last_event_id: str | None,
+    *,
+    allow_open: bool = False,
 ) -> tuple[ProtocolEvent, ...]:
     """Return a deduplicated replay suffix, rejecting foreign cursors."""
     unique: dict[str, ProtocolEvent] = {}
@@ -80,7 +93,7 @@ def replay_after(
         if previous is not None and previous != event:
             raise ValueError("duplicate event conflicts with retained trace")
         unique[event.event_id] = event
-    trace = validate_trace(tuple(unique.values()))
+    trace = validate_trace(tuple(unique.values()), allow_open=allow_open)
     if last_event_id is None:
         return trace
     if not last_event_id.startswith(f"{trace[0].run_id}:"):

@@ -93,3 +93,46 @@ def test_retained_capabilities_distinguish_fixture_creation_from_reads(monkeypat
     monkeypatch.setenv("FEATURE_EXPERIMENTAL_RESEARCH_RUNS", "false")
     disabled = _client().get("/experimental/research/v1/capabilities").json()
     assert disabled["operations"]["runs"]["create_available"] is False
+
+
+def test_portal_admissions_cannot_fall_back_to_process_local_fixtures(monkeypatch):
+    from agent.routes import experimental_research
+
+    for flag in (
+        "EXPERIMENTAL_RESEARCH",
+        "EXPERIMENTAL_RESEARCH_RUNS",
+        "EXPERIMENTAL_RESEARCH_FIXTURE_RUNS",
+        "PORTAL_RETAINED_RESEARCH_OWNERS",
+    ):
+        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    monkeypatch.setenv("FEATURE_EXPERIMENTAL_RESEARCH_DURABLE", "false")
+    monkeypatch.setattr(
+        experimental_research,
+        "portal_scope",
+        lambda _request: "portal-owner:v1:fixture",
+    )
+    prefix = "/experimental/research/v1"
+    with _client() as client:
+        for profile in (None, "ask", "deep"):
+            response = client.post(
+                prefix + "/runs",
+                json={
+                    "objective": "Portal fixture isolation check",
+                    "profile": profile,
+                },
+                headers={"Idempotency-Key": f"portal-fixture-disabled-{profile}"},
+            )
+            assert response.status_code == 503
+            assert (
+                response.json()["detail"]
+                == "Portal research requires durable execution"
+            )
+        monkeypatch.setattr(
+            experimental_research, "portal_scope", lambda _request: None
+        )
+        response = client.post(
+            prefix + "/runs",
+            json={"objective": "Legacy explicit development fixture"},
+            headers={"Idempotency-Key": "legacy-fixture-still-available"},
+        )
+        assert response.status_code == 202
