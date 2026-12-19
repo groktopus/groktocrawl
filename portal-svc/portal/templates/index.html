@@ -524,17 +524,26 @@
         .replace(/[\\[\]*_`<>&~|]/g, '\\$&');
       // Markdown renumbers ordered lists, so keep sparse citation numbers explicit.
       sources.push(index + '. [' + label + '][' + index + ']');
-      // Bare Markdown destinations need literal parentheses escaped.
-      const destination = url.replace(/[()]/g, '\\$&')
-        .replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi, '&amp;');
-      definitions.push('[' + index + ']: ' + destination);
+      const destination = url.replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi, '&amp;');
+      definitions.push('[' + index + ']: <' + destination + '>');
     }
     if (!sources.length) return fullAnswerText;
     const numbered = sources.every((line, i) => line.startsWith((i + 1) + '. '))
       ? sources : sources.map(line => '- ' + line.replace('.', '\\.'));
     // Adjacent [1][2] would otherwise be a single link to source 2.
-    const answer = fullAnswerText.replace(/\[(\d+)\](?=\[(\d+)\])/g,
-      (marker, a, b) => currentCitations[a] && currentCitations[b] ? marker + ' ' : marker);
+    let fence = null;
+    const answer = fullAnswerText.split('\n').map(line => {
+      const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+      if (fence) {
+        if (delimiter && delimiter[1].startsWith(fence) && !delimiter[2].trim()) fence = null;
+        return line;
+      }
+      if (delimiter) fence = delimiter[1];
+      if (fence || /^(?:    |\t)/.test(line)) return line;
+      return line.replace(/(`+)[^`]*?\1|\[(\d+)\](?=\[(\d+)\])/g,
+        (marker, code, a, b) => !code && currentCitations[a] && currentCitations[b]
+          ? marker + ' ' : marker);
+    }).join('\n');
     return [answer, '## Sources', numbered.join('\n'), definitions.join('\n')].join('\n\n');
   }
 

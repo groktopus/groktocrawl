@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 
 import pytest
+from markdown_it import MarkdownIt
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -96,7 +97,9 @@ def test_query_submission_without_navigation(browser_name, entry):
             source = (
                 r"- 3\. [example.org][3]" if entry == "ask" else r"1. [Guide \[v2\]][1]"
             )
-            expected += f"\n\n## Sources\n\n{source}\n\n[{index}]: https://example.org/"
+            expected += (
+                f"\n\n## Sources\n\n{source}\n\n[{index}]: <https://example.org/>"
+            )
         copy.click()
         expect(page.locator("#copyStatus")).to_have_text("Copied")
         assert page.evaluate("window.copied") == expected
@@ -170,5 +173,102 @@ def test_research_failure_is_visible_and_clears_loading(
         expect(page.locator("#askBtn")).to_be_enabled()
         expect(page.locator("#deepBtn")).to_be_enabled()
         expect(page.locator("#spinner")).not_to_be_visible()
+        expect(page.locator("#copyAnswer")).to_be_hidden()
         assert page.locator("#answerArea b").count() == 0
+        browser.close()
+
+
+@pytest.mark.parametrize("browser_name", ["firefox", "chromium"])
+def test_copied_markdown_references(browser_name):
+    html = (
+        Path(__file__).resolve().parents[2] / "portal-svc/portal/templates/index.html"
+    ).read_text()
+    urls = [
+        "https://example.org/a(b)?x=1&y=2#part",
+        "https://example.org/b",
+        "https://example.org/c",
+        "https://example.org/d",
+        "https://example.org/e",
+    ]
+    titles = ["Guide [v2]", "Notes", "Report", "Summary | Daily", "Appendix"]
+    sources = [
+        {"url": url, "title": title} for url, title in zip(urls, titles, strict=True)
+    ]
+    answer = (
+        "Findings [1][2] [4]. Details [2] [3] [5].\n\n`a[1][2]`\n\n```js\na[1][2]\n```"
+    )
+    expected = r"""Findings [1] [2] [4]. Details [2] [3] [5].
+
+`a[1][2]`
+
+```js
+a[1][2]
+```
+
+## Sources
+
+1. [Guide \[v2\]][1]
+2. [Notes][2]
+3. [Report][3]
+4. [Summary \| Daily][4]
+5. [Appendix][5]
+
+[1]: <https://example.org/a(b)?x=1&y=2#part>
+[2]: <https://example.org/b>
+[3]: <https://example.org/c>
+[4]: <https://example.org/d>
+[5]: <https://example.org/e>"""
+
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, browser_name).launch()
+        page = browser.new_page()
+        page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async text => {window.copied = text}}
+        })""")
+        page.route(
+            "http://portal.test/",
+            lambda route: route.fulfill(content_type="text/html", body=html),
+        )
+        page.route(
+            "**/marked.min.js",
+            lambda route: route.fulfill(
+                content_type="application/javascript",
+                body="window.marked = {parse: text => text};",
+            ),
+        )
+        page.goto("http://portal.test/")
+        copy = page.locator("#copyAnswer")
+
+        def respond(route):
+            expect(copy).to_be_hidden()
+            events = [
+                {"type": "sources_pending", "sources": sources},
+                {"type": "done", "result": answer, "sources": urls},
+            ]
+            route.fulfill(
+                content_type="text/event-stream",
+                body="".join(f"data: {json.dumps(event)}\n\n" for event in events),
+            )
+
+        page.route("http://portal.test/ask/deep", respond)
+        page.locator("#queryInput").fill("first query")
+        page.locator("#deepBtn").click()
+        copy.click()
+        copied = page.evaluate("window.copied")
+        assert copied == expected
+        links = [
+            child.attrGet("href")
+            for token in MarkdownIt("commonmark").parse(copied)
+            for child in token.children or []
+            if child.type == "link_open"
+        ]
+        assert links == [urls[i - 1] for i in (1, 2, 4, 2, 3, 5)] + urls
+        answer = "No references"
+        sources = []
+        urls = []
+        page.locator("#queryInput").fill("second query")
+        page.locator("#deepBtn").click()
+        expect(page.locator("#answerArea")).to_have_text(answer)
+        copy.click()
+        assert page.evaluate("window.copied") == answer
         browser.close()
