@@ -209,3 +209,37 @@ A working service returning a block or thin document is not labelled unavailable
 Raw challenge HTML, cookie values and provider challenge URLs are not included.
 See [ADR-0084](../adr/0084-provider-aware-barrier-diagnostics.md) and the
 [feature specification](../specs/datadome-barrier-diagnostics.md).
+
+### Portal presentation storage and history
+
+`FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION` defaults to false. When enabled
+in the agent, the startup runner verifies the optional PostgreSQL presentation v1
+extension before serving portal history. Core schema 16 and the four native
+research feature flags are required. A failure is visible as
+`portal_presentation_schema` in agent health. Caller-key routes continue serving
+their existing artifact views.
+
+Back up the research database before upgrading. Use `GROKTOCRAWL_MIGRATIONS=auto`
+for an authorized additive install, or leave startup in verify mode and run the
+following module with the operator DSN inside the candidate agent environment.
+
+```sh
+python -m agent.experimental.portal_startup
+python -m agent.experimental.portal_startup --verify
+```
+
+The extension preserves core schema 16. If migration and runtime roles differ,
+grant the runtime role SELECT, INSERT and DELETE on
+`research_staging.portal_presentations`. Keep those grants on every agent
+revision that can delete a research root. A PostgreSQL trigger removes only that
+root's presentation when either agent revision tombstones the root.
+
+Portal results inherit the effective PostgreSQL artifact expiry, normally 30
+days from commit. The presentation persists independently of the Valkey execution ledger.
+This storage upgrade alone does not enable the portal history interface. A bounded sweep cleans
+up expired portal publications while the extension is enabled. Existing
+evidence and archive retention controls continue to apply. Close delegated
+admissions before rolling back, keep the additive tables and retain a compatible
+agent until admitted work has drained. Existing caller-key artifacts remain
+available through the prior schema-16 reader. Re-enable a compatible agent to
+resume portal history and its expired-result cleanup.
