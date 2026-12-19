@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from redis import Redis
 
+MAX_OPERATION_RECEIPT_BYTES = 512_000
+
 
 class DurableResearchError(RuntimeError):
     """Base error for a rejected durable transition."""
@@ -442,7 +444,7 @@ class DurableResearchLedger:
         if not operation_id or len(operation_id) > 200:
             raise DurableResearchError("invalid operation identity")
         encoded = json.dumps(output, separators=(",", ":"), allow_nan=False)
-        if len(encoded.encode()) > 512_000:
+        if len(encoded.encode()) > MAX_OPERATION_RECEIPT_BYTES:
             raise DurableResearchError("operation receipt exceeds byte budget")
         result = self.redis.eval(
             _STEP_SCRIPT,
