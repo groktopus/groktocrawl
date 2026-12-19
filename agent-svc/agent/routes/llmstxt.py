@@ -14,6 +14,8 @@ from ..store import JobStore
 
 logger = logging.getLogger(__name__)
 
+from ._helpers import get_public_job
+
 router = APIRouter()
 
 
@@ -46,7 +48,7 @@ async def create_llmstxt(
 async def get_llmstxt_status(request: Request, job_id: str) -> LLMsTextStatusResponse:
     """Get llms.txt generation job status and results."""
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     return LLMsTextStatusResponse(

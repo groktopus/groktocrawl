@@ -55,6 +55,7 @@ from ..experimental.source_scope import (
 from ..experimental.source_store import StorageConflictError
 from ..llm import _token_budget_params
 from ..outputs.service import capture_synthesis, routing_snapshot
+from ..portal_owner import portal_scope
 from ..session_scope import request_scope
 
 router = APIRouter()
@@ -133,7 +134,10 @@ _ARTIFACT_AUTHORITIES: dict[str, ArtifactAuthority] = {}
 
 
 def _scope_id(request: Request) -> str:
-    """Derive a stable process-local scope without trusting request payload."""
+    """Resolve delegated ownership before the existing caller-key namespace."""
+    owner = portal_scope(request)
+    if owner:
+        return owner
     credential = request.headers.get("Authorization") or request.headers.get(
         "X-API-Key"
     )
@@ -1297,7 +1301,7 @@ async def admit_research_run(
             "model": model,
             "token_params": _token_budget_params(),
             "selected_sources": [asdict(source) for source in selected_sources],
-            "session_scope": request_scope(request),
+            "session_scope": portal_scope(request) or request_scope(request),
             "evaluation_time": datetime.now(UTC).isoformat(),
             "as_of": payload.as_of.astimezone(UTC).isoformat().replace("+00:00", "Z")
             if payload.as_of
@@ -2157,23 +2161,26 @@ async def inspect_research_workspace(
                 "url": url,
                 "media_type": "text/markdown",
             }
-        actions["followup_preview"] = {
-            "method": "POST",
-            "url": "/v2/followup/preview",
-            "requires_explicit_selection": True,
-            "executes": False,
-            "available": importlib.util.find_spec("agent.routes.followup") is not None,
-        }
-        actions["attach"] = {
-            "method": "POST",
-            "url_template": f"{_ROUTE_PREFIX}/sessions/{{session_id}}/attachments",
-            "available": importlib.util.find_spec("agent.session_scope") is not None,
-            "mode": "live_research_evidence",
-            "body": {
-                "run_id": run_id,
-                "expected_revision": "required session revision",
-            },
-        }
+        if portal_scope(request) is None:
+            actions["followup_preview"] = {
+                "method": "POST",
+                "url": "/v2/followup/preview",
+                "requires_explicit_selection": True,
+                "executes": False,
+                "available": importlib.util.find_spec("agent.routes.followup")
+                is not None,
+            }
+            actions["attach"] = {
+                "method": "POST",
+                "url_template": f"{_ROUTE_PREFIX}/sessions/{{session_id}}/attachments",
+                "available": importlib.util.find_spec("agent.session_scope")
+                is not None,
+                "mode": "live_research_evidence",
+                "body": {
+                    "run_id": run_id,
+                    "expected_revision": "required session revision",
+                },
+            }
     elif record.state in {"accepted", "running", "cancel_requested"}:
         actions["cancel"] = {
             "method": "POST",
@@ -2190,7 +2197,8 @@ async def inspect_research_workspace(
         "objective": record.objective,
         "document_context": {
             "mode": "explicit_session_attachment",
-            "available": importlib.util.find_spec("agent.routes.documents") is not None,
+            "available": portal_scope(request) is None
+            and importlib.util.find_spec("agent.routes.documents") is not None,
             "research_attachment_mode": "live_research_evidence; resolved and authorized on each use",
             "list_url_template": "/v2/session/{session_id}/documents",
             "query_url_template": "/v2/session/{session_id}/step",
@@ -2245,6 +2253,13 @@ async def resume_workspace_action(
     run_id: str, payload: WorkspaceActionRequest, request: Request
 ) -> Any:
     """Resume a named operation without replaying research or injecting history."""
+    if portal_scope(request) and payload.action in {
+        "attach",
+        "documents",
+        "document_evidence",
+        "followup_preview",
+    }:
+        raise HTTPException(404, "Workspace action unavailable for portal owners")
     selected = await inspect_research_workspace(
         run_id, request, payload.expected_revision
     )

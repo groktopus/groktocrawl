@@ -23,7 +23,7 @@ from ..models import (
     ParamsPreviewResponse,
 )
 from ..store import JobStore
-from ._helpers import _get_client_ip
+from ._helpers import _get_client_ip, get_public_job
 from .crawl_audit import get_crawl_audit as read_audit
 
 logger = logging.getLogger(__name__)
@@ -349,7 +349,7 @@ async def get_crawl_status(
         ``credits_used``, timestamps, and per-page metadata.
     """
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     data = job.get("data") or {}
@@ -425,7 +425,7 @@ async def cancel_crawl(request: Request, job_id: str) -> AgentCancelResponse:
     store: JobStore = request.app.state.job_store
     from ..webhook import build_webhook_intent
 
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     webhook_event = build_webhook_intent(
         (job or {}).get("payload", {}).get("webhook"),
         "crawl.completed",
@@ -461,7 +461,7 @@ async def stream_crawl(request: Request, job_id: str) -> Any:
         - ``error``: per-page failure or overall failure
     """
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
 
@@ -620,7 +620,7 @@ async def get_crawl_errors(request: Request, job_id: str) -> CrawlErrorsResponse
     after creation).
     """
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     data = job.get("data") or {}

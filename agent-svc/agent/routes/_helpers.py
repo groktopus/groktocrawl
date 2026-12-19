@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import Request
 
 from agent.browser_client import browser_request_url, create_browser_client
+from agent.store import JobStore, is_portal_owned_job
 
 logger = logging.getLogger(__name__)
 
@@ -153,3 +154,11 @@ def _apply_rate_headers(
     rate_remaining = _rate_remaining_header(limiter, remaining)
     if rate_remaining is not None:
         target["X-Search-Rate-Remaining"] = rate_remaining
+
+
+def get_public_job(store: JobStore, job_id: str) -> dict | None:
+    """Keep delegated portal archive jobs behind the scoped export API."""
+    job = store.get_job(job_id)
+    if job and is_portal_owned_job(job):
+        return None
+    return job
