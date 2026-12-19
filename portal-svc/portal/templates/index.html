@@ -519,11 +519,15 @@
     const definitions = [];
     for (const [index, url] of Object.entries(currentCitations)) {
       if (!/^https?:\/\/[^\s<>\\]+$/i.test(url)) continue;
-      const label = (titles.get(url) || url).replace(/\s+/g, ' ')
+      const title = titles.get(url);
+      const label = (title && title !== url ? title : url.split('/')[2]).replace(/\s+/g, ' ')
         .replace(/[\\[\]*_`<>&~|]/g, '\\$&');
       // Markdown renumbers ordered lists, so keep sparse citation numbers explicit.
       sources.push(index + '. [' + label + '][' + index + ']');
-      definitions.push('[' + index + ']: <' + url.replaceAll('&', '&amp;') + '>');
+      // Bare Markdown destinations need literal parentheses escaped.
+      const destination = url.replace(/[()]/g, '\\$&')
+        .replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi, '&amp;');
+      definitions.push('[' + index + ']: ' + destination);
     }
     if (!sources.length) return fullAnswerText;
     const numbered = sources.every((line, i) => line.startsWith((i + 1) + '. '))

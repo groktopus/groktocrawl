@@ -94,13 +94,9 @@ def test_query_submission_without_navigation(browser_name, entry):
         expect(page.locator("#answerArea")).to_have_text(expected)
         if entry in ("ask", "deep"):
             source = (
-                r"- 3\. [https://example.org/][3]"
-                if entry == "ask"
-                else r"1. [Guide \[v2\]][1]"
+                r"- 3\. [example.org][3]" if entry == "ask" else r"1. [Guide \[v2\]][1]"
             )
-            expected += (
-                f"\n\n## Sources\n\n{source}\n\n[{index}]: <https://example.org/>"
-            )
+            expected += f"\n\n## Sources\n\n{source}\n\n[{index}]: https://example.org/"
         copy.click()
         expect(page.locator("#copyStatus")).to_have_text("Copied")
         assert page.evaluate("window.copied") == expected
