@@ -248,6 +248,15 @@ Raw challenge HTML, cookie values and provider challenge URLs are not included.
 See [ADR-0084](../adr/0084-provider-aware-barrier-diagnostics.md) and the
 [feature specification](../specs/datadome-barrier-diagnostics.md).
 
+### Portal retained-mode rollback
+
+For a mode-specific rollback, disable the affected retained Ask or Deep Research
+admission switch. Set `FEATURE_PORTAL_RETAINED_RESEARCH_LEGACY_FALLBACK=true` in
+the portal to offer that mode as an explicit unsaved research action. It routes
+open discovery to the existing v2 service while saved results remain readable.
+Source restrictions require retained Deep Research. Failed or uncertain
+admissions retain their original submission path.
+
 ### Portal presentation storage and history
 
 `FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION` defaults to false. When enabled
