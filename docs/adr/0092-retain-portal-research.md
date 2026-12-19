@@ -5,10 +5,14 @@
 - Deciders: GroktoCrawl maintainers
 - Tracking: [#854](https://github.com/groktopus/groktocrawl/issues/854) and [#783](https://github.com/groktopus/groktocrawl/issues/783)
 
+## Context
+
 The portal currently streams transient v2 answers. The durable research
 service already has the persisted execution, ownership, replay, and artifact
 primitives needed to let a user return to the exact answer. The durable deep
 policy and the fast Ask pipeline have different costs and provenance.
+
+## Decision
 
 Use the existing durable research authority for portal-owned runs. Admit
 Ask under a distinct, versioned execution policy that uses the bounded Ask
@@ -27,11 +31,15 @@ The authorization and publication boundaries in
 [ADR-0070](0070-execute-live-durable-research.md) and
 [ADR-0073](0073-publish-source-bounded-research.md) continue to apply.
 
+## Alternatives considered
+
 Persisting browser prompts cannot reopen a saved result. Wrapping the v2
 streams in an automatic retry worker would hide ambiguous provider dispatch
 and leave no precise publication point. Running every question under Deep
 would impose planning and review cost on Ask. Keep the existing v2 Ask
 routing available if the retained path misses qualification.
+
+## Consequences
 
 The [implementation contract](../plans/portal-retained-research-contracts.md)
 specifies compatibility, source controls, owner enforcement and result
