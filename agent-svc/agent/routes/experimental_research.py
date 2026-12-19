@@ -988,7 +988,7 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
                     for report in result.reports
                 },
                 knowledge=result.knowledge_bytes,
-                **({"captures": record.captures} if record.captures else {}),
+                captures=record.captures or None,
                 evidence={
                     source.reference.snapshot_id: (source.body, source.media_type)
                     for source in result.sources
