@@ -1,5 +1,6 @@
 """The browser facade for owner-scoped retained portal research."""
 
+import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
@@ -10,6 +11,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from common.features import is_enabled
+from common.portal_owner import REPLAY_MAX_WAIT_MS
 
 FEATURE = "portal_retained_research"
 PRIVATE_HEADERS = {
@@ -121,6 +123,15 @@ def build_retained_router(agent_base: str) -> APIRouter:
                 if key in {"offset", "run_offset", "limit"}
             }
         if path.endswith("/events"):
+            waits = request.query_params.getlist("wait_ms")
+            if waits:
+                if (
+                    len(waits) != 1
+                    or not re.fullmatch(r"[0-9]{1,4}", waits[0])
+                    or int(waits[0]) > REPLAY_MAX_WAIT_MS
+                ):
+                    raise _reject(422, "Invalid research replay wait")
+                params["wait_ms"] = waits[0]
             cursors = request.headers.getlist("Last-Event-ID")
             run_id = path.split("/")[1]
             if cursors and (
@@ -155,6 +166,9 @@ async def _forward(
             ),
             stream=True,
         )
+    except asyncio.CancelledError:
+        await client.aclose()
+        raise
     except httpx.HTTPError as exc:
         await client.aclose()
         raise _reject(503, "Research service unavailable") from exc

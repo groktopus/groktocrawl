@@ -82,11 +82,13 @@ def test_retained_proxy_contracts(monkeypatch):
     assert json.loads(requests[-1].content) == admission
 
     response = client.get(
-        "/research/api/runs/test-1/events", headers={"Last-Event-ID": "test-1:2"}
+        "/research/api/runs/test-1/events?wait_ms=800&unrelated=value",
+        headers={"Last-Event-ID": "test-1:2"},
     )
     assert response.headers["Cache-Control"] == "private, no-store"
     assert response.content == b"event: progress\n\n"
     assert requests[-1].headers["Last-Event-ID"] == "test-1:2"
+    assert dict(requests[-1].url.params) == {"wait_ms": "800"}
     response = client.get("/research/api/exports/test-3/download")
     assert response.content == b"PK"
     assert response.headers["X-GroktoCrawl-Archive-Completeness"] == "partial"
@@ -153,4 +155,8 @@ def test_retained_proxy_contracts(monkeypatch):
         ).status_code
         == 422
     )
+    for query in ("wait_ms=-1", "wait_ms=1001", "wait_ms=1&wait_ms=2", "wait_ms=soon"):
+        response = client.get("/research/api/runs/test-1/events?" + query)
+        assert response.status_code == 422
+        assert response.headers["Cache-Control"] == "private, no-store"
     assert len(requests) == request_count

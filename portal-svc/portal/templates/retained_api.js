@@ -47,9 +47,12 @@ function httpUrl(value) {
   return new URL(value).href;
 }
 
+const replayWaitMs = 800;
+
 async function readProgress(view) {
+  const previousSequence = view.sequence;
   try {
-    const body = await request('/runs/' + view.id + '/events', {
+    const body = await request('/runs/' + view.id + '/events?wait_ms=' + replayWaitMs, {
       signal: view.controller.signal, cursor: view.cursor, format: 'events'
     });
     let stage;
@@ -65,7 +68,7 @@ async function readProgress(view) {
       if (event.event === 'progress' && typeof event.stage === 'string') stage = event.stage;
       if (['done', 'error', 'cancelled'].includes(event.event) && terminal.has(event.state)) ended = true;
     }
-    return {stage, ended};
+    return {stage, ended, advanced: view.sequence > previousSequence};
   } catch (error) {
     if (error.status === 400) view.cursor = undefined;
     if (view.controller.signal.aborted) throw error;

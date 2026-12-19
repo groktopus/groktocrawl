@@ -1381,6 +1381,15 @@ jobs:
           name: combined-authority-restore-result
           path: combined-authority-restore-result.json
           if-no-files-found: error
+      - name: Rehearse portal rollback with a populated authority clone
+        run: sh scripts/rehearse-portal-rollback.sh portal-rollback-evidence
+      - name: Upload isolated portal rollback evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portal-rollback-rehearsal
+          path: portal-rollback-evidence/
+          if-no-files-found: warn
       - name: Stop isolated project while preserving volume
         if: always()
         run: docker compose down --timeout 30

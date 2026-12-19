@@ -12,12 +12,13 @@ from datetime import UTC, datetime
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
 from common.portal_owner import FEATURE as PORTAL_OWNER_FEATURE
+from common.portal_owner import REPLAY_MAX_WAIT_MS
 from common.portal_owner import SCOPE_PREFIX as PORTAL_SCOPE_PREFIX
 from common.url import (
     WebhookDestinationDNSRetryableError,
@@ -1650,21 +1651,49 @@ async def get_experimental_research_run(
 
 @router.get(f"{_ROUTE_PREFIX}/runs/{{run_id}}/events")
 async def stream_experimental_research_events(
-    run_id: str, request: Request
+    run_id: str, request: Request, wait_ms: int = Query(0, ge=0, le=REPLAY_MAX_WAIT_MS)
 ) -> StreamingResponse:
-    """Replay retained process-local events as SSE; no restart recovery is claimed."""
+    """Replay retained events, optionally waiting for an owned local execution."""
     _require_runs()
     record = _find_run(run_id, request)
-    await _reconcile_authority(record)
-    await _hydrate_authority_record(record)
-    try:
-        events = replay_after(
-            record.events,
-            request.headers.get("Last-Event-ID"),
-            allow_open=record.profile is not None,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    cursor = request.headers.get("Last-Event-ID")
+
+    def replay() -> tuple[ProtocolEvent, ...]:
+        try:
+            return replay_after(
+                record.events, cursor, allow_open=record.profile is not None
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    task = record.task
+    if (
+        not wait_ms
+        or portal_scope(request) is None
+        or record.profile is None
+        or record.execution_mode != "live"
+        or record.state not in {"accepted", "running"}
+        or task is None
+        or task.done()
+    ):
+        task = None
+        await _reconcile_authority(record)
+        await _hydrate_authority_record(record)
+
+    events = replay()
+    # The first replay can show progress immediately. A later bounded Ask
+    # replay can deliver newly arrived progress together with the terminal event.
+    if task is not None and (
+        not events
+        or (record.profile == "ask" and cursor is not None and not events[-1].terminal)
+    ):
+        # A reader timeout or disconnect must not cancel the execution.
+        await asyncio.wait((task,), timeout=wait_ms / 1000)
+        _check_retained_ledger(record)
+        if task.done() and record.state in {"accepted", "running"}:
+            await _reconcile_authority(record)
+        await _hydrate_authority_record(record)
+        events = replay()
 
     async def body():
         for event in events:

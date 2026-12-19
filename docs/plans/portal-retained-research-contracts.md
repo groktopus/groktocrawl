@@ -211,7 +211,7 @@ validated IDs and an operation allowlist.
 | GET `/capabilities` | Existing document plus `operations.runs.profiles`, with `profiles[profile].available` and `source_scope_modes`. Whole-run export requires `operations.offline_exports.available` and `whole_run` in its `scopes`. Missing information disables the feature. |
 | POST `/runs` | `{objective, profile, source_scope?}` + Idempotency-Key. Existing 202 envelope `{protocol_version, run_id, research_id, state, status_url, events_url}`. |
 | GET `/runs/{run_id}` | Existing projection with `state`, `execution_outcome`, `result` and `error`. In-progress states include `accepted`, `running` and `cancel_requested`; eventual states are `completed`, `cancelled` and `failed`. |
-| GET `/runs/{run_id}/events` | Existing SSE replay with `Last-Event-ID`. An invalid or expired cursor triggers status reconciliation. |
+| GET `/runs/{run_id}/events` | SSE replay with `Last-Event-ID`. Optional `wait_ms` from 0 to 1,000 can wait for a locally executing owned run when the replay is empty. The first replay returns available progress immediately. A bounded Ask replay with a valid cursor can combine newly arrived progress with the terminal event. Fall back to status reconciliation for a stale cursor or a run executing elsewhere. |
 | POST `/runs/{run_id}/cancel` | Existing 202 projection. Fetch final state, which may be completed if publication won the fence. |
 | GET `/workspace` | Existing `items`, `next_offset`, `next_run_offset`; extend owner list rows with `profile`, `admitted_at`, and available `completed_at` and `expires_at`. |
 | GET `/workspace/{run_id}` | Existing workspace projection with nullable `presentation` for the versioned completed portal result. History opens this route directly. |
