@@ -114,6 +114,7 @@ def test_invalid_frozen_linkage_is_rejected(draft_inputs, replace_fields):
         PortalPresentationDraft.model_validate({**draft_inputs, **replace_fields})
 
 
+@pytest.mark.asyncio
 async def test_startup_skips_when_disabled_and_sanitizes_failure(monkeypatch, caplog):
     migrate = AsyncMock(
         side_effect=StorageConflictError("test-raw-secret-database-detail")
