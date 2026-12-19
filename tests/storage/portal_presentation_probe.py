@@ -85,10 +85,10 @@ async def main():
     assert await authority.read_portal_presentation(scope, legacy.research_id) is None
 
     draft = PortalPresentationDraft(
-        profile="ask",
+        profile="deep",
         objective="Repeated question",
         admitted_at=datetime.now(UTC) - timedelta(seconds=1),
-        verification="citation_validated",
+        verification="source_reviewed",
         answer_markdown="Accepted [1]\n",
         copy_markdown="Accepted [1]\n\n[1]: <https://example.test/>\n",
         sources=(
@@ -161,7 +161,7 @@ async def main():
     )
     history = await restarted.list_portal_retained(scope, limit=5, offset=0)
     assert [row["run_id"] for row in history] == [second[1], first[1], legacy.run_id]
-    assert history[0]["profile"] == "ask" and history[2]["profile"] is None
+    assert history[0]["profile"] == "deep" and history[2]["profile"] is None
     assert not await restarted.list_portal_retained(foreign, limit=5, offset=0)
     await _expect_lifecycle(restarted, foreign, first[0], 404)
 

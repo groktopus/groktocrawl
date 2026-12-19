@@ -103,7 +103,11 @@ def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
     )
     manifest = ready.manifest.model_dump_json().encode()
     assert ArtifactAuthority._validate(manifest, {}, ask=True)[1] == ()
-    with pytest.raises(ValueError, match="artifact layers"):
+    with pytest.raises(ValueError, match="Ask publications cannot include"):
+        ArtifactAuthority._validate(
+            manifest, {"summary": ("s", b"unexpected")}, ask=True
+        )
+    with pytest.raises(ValueError, match="complete summary, analysis, and dossier"):
         ArtifactAuthority._validate(manifest, {})
     with pytest.raises(ValueError, match="ordered source rows"):
         ask_publication(
