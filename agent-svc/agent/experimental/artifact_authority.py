@@ -12,7 +12,11 @@ from typing import Any
 from uuid import UUID
 
 from .offline_storage import OfflineStorage
-from .portal_presentation import PortalPresentation, PortalPresentationDraft
+from .portal_presentation import (
+    PortalPresentation,
+    PortalPresentationDraft,
+    portal_retention_days,
+)
 from .portal_presentation_store import (
     decode_presentation,
     encode_presentation,
@@ -283,7 +287,7 @@ class ArtifactAuthority(OfflineStorage):
                     )
                 return await self._read(conn, scope, research)
             cur = await conn.execute(
-                "INSERT INTO research_staging.research_artifact_sets(scope_id,research_id,run_id,artifact_set_id,manifest,manifest_digest,set_digest,total_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING committed_at,expires_at",
+                "INSERT INTO research_staging.research_artifact_sets(scope_id,research_id,run_id,artifact_set_id,manifest,manifest_digest,set_digest,total_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING committed_at,committed_at+make_interval(days => %s) AS expires_at",
                 (
                     scope,
                     research,
@@ -293,6 +297,7 @@ class ArtifactAuthority(OfflineStorage):
                     manifest_digest,
                     set_digest,
                     total,
+                    portal_retention_days() if presentation is not None else None,
                 ),
             )
             for item in retained:
@@ -328,8 +333,14 @@ class ArtifactAuthority(OfflineStorage):
                 await insert_presentation(conn, scope, research, presentation, encoded)
                 await conn.execute(
                     "UPDATE research_staging.research_artifact_sets "
-                    "SET objective=%s,total_bytes=%s WHERE scope_id=%s AND research_id=%s",
-                    (objective, total + len(encoded), scope, research),
+                    "SET objective=%s,total_bytes=%s,expires_at=%s WHERE scope_id=%s AND research_id=%s",
+                    (
+                        objective,
+                        total + len(encoded),
+                        lifetime["expires_at"],
+                        scope,
+                        research,
+                    ),
                 )
             return RetainedArtifactSet(
                 scope,

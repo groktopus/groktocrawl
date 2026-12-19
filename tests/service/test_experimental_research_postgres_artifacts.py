@@ -112,6 +112,7 @@ class FakeAuthority:
         evidence=None,
         knowledge=None,
         captures=None,
+        presentation=None,
     ) -> RetainedArtifactSet:
         self.commits += 1
         manifest_digest, retained, set_digest, _ = ArtifactAuthority._validate(
@@ -610,3 +611,105 @@ async def test_postgres_catalog_paging_and_foreign_scope(authority_app):
             headers={"Authorization": "Bearer foreign-fixture"},
         )
         assert foreign.json()["items"] == []
+
+
+@pytest.mark.asyncio
+async def test_portal_presentation_reopens_after_ledger_expiry(
+    authority_app, monkeypatch
+):
+    from datetime import UTC, timedelta
+
+    from agent.experimental.portal_presentation import PortalPresentation
+
+    app, authority, _ = authority_app
+
+    @app.middleware("http")
+    async def portal_fixture(request, call_next):
+        request.state.retained_research_owner = (
+            "portal-fixture:" + request.headers["owner"]
+        )
+        return await call_next(request)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"owner": "one"},
+    ) as client:
+        prefix = "/experimental/research/v1"
+        admitted = (
+            await client.post(
+                prefix + "/runs",
+                headers={"Idempotency-Key": "portal-fixture"},
+                json={"objective": "Retained exact answer"},
+            )
+        ).json()
+        await _wait(client, admitted["status_url"])
+        detailed = prefix + "/workspace/" + admitted["run_id"]
+        default = (await client.get(detailed)).json()
+        assert default["presentation"] is None
+        record = experimental._RUNS[admitted["run_id"]]
+        scope = experimental._scope_uuid(record.scope_id)
+        research = UUID(record.research_id)
+        retained = authority.values[(scope, research)]
+        completed = datetime.now(UTC)
+        result = PortalPresentation(
+            schema_version="portal-research-result/1",
+            run_id=retained.run_id,
+            research_id=research,
+            profile="ask",
+            objective=record.objective,
+            admitted_at=completed - timedelta(seconds=1),
+            completed_at=completed,
+            expires_at=completed + timedelta(days=30),
+            verification="citation_validated",
+            answer_markdown="Accepted exact UTF-8 ✓\n",
+            copy_markdown="Accepted exact UTF-8 ✓\n",
+            sources=(),
+            citations=(),
+        )
+
+        async def read_presentation(owner, root):
+            assert (owner, root) == (scope, research)
+            return result
+
+        async def list_presentations(owner, *, limit, offset):
+            rows = await authority.list_retained(owner, limit=limit, offset=offset)
+            return [
+                {
+                    **row,
+                    "profile": result.profile,
+                    "admitted_at": result.admitted_at,
+                    "committed_at": result.completed_at,
+                    "expires_at": result.expires_at,
+                }
+                for row in rows
+            ]
+
+        monkeypatch.setattr(
+            authority, "read_portal_presentation", read_presentation, raising=False
+        )
+        monkeypatch.setattr(
+            authority, "list_portal_retained", list_presentations, raising=False
+        )
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION", "true")
+        assert (await client.get(prefix + "/workspace")).status_code == 503
+        app.state.portal_presentation_ready = True
+
+        record.durable_ledger.redis.delete(
+            record.durable_ledger._run_key(record.run_id)
+        )
+        experimental._RUNS.clear()
+        assert (await client.get(detailed)).json()["presentation"] == result.model_dump(
+            mode="json"
+        )
+        listing = (await client.get(prefix + "/workspace")).json()
+        assert listing["items"][0]["profile"] == "ask"
+        assert listing["items"][0]["admitted_at"]
+        assert (await client.get(detailed, headers={"owner": "two"})).status_code == 404
+        assert (
+            await client.get(prefix + "/workspace", headers={"owner": "two"})
+        ).json()["items"] == []
+        assert (
+            await client.delete(prefix + "/research/" + str(research))
+        ).status_code == 202
+        assert (await client.get(detailed)).status_code == 410

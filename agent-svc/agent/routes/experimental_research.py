@@ -46,6 +46,8 @@ from ..experimental.live_policy import (
 )
 from ..experimental.live_runner import run_live
 from ..experimental.model_failure import ModelOutputLimitError
+from ..experimental.portal_presentation import FEATURE as PORTAL_PRESENTATION_FEATURE
+from ..experimental.portal_presentation import PortalPresentationDraft
 from ..experimental.publication_gate import UnverifiedResearchError
 from ..experimental.query_construction import CapturedSource
 from ..experimental.source_scope import (
@@ -123,6 +125,8 @@ class _RunRecord:
     execution_mode: str = "fixture"
     output_routing: dict[str, Any] | None = None
     captures: dict[str, str] = field(default_factory=dict)
+    profile: str | None = None
+    admitted_at: datetime | None = None
     app: Any = None
 
 
@@ -573,6 +577,10 @@ def _restore_durable_record(durable: DurableRun) -> _RunRecord:
         deleted=deleted,
         preserve_html=payload.get("preserve_html") is True,
         execution_mode=payload.get("execution_mode", "fixture"),
+        profile=payload["profile"]
+        if payload.get("profile") in {"ask", "deep"}
+        else None,
+        admitted_at=datetime.fromtimestamp(durable.created_at_ms / 1000, UTC),
         error=terminal.get("error"),
         notification=durable.notification,
         webhook_requested=isinstance(payload.get("webhook"), str),
@@ -965,7 +973,19 @@ async def stop_research_runs(app: Any) -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _publish_run(record: _RunRecord, result: Any) -> None:
+async def _publish_run(
+    record: _RunRecord,
+    result: Any,
+    *,
+    presentation: PortalPresentationDraft | None = None,
+) -> None:
+    if presentation is not None and (
+        record.artifact_authority is None
+        or record.durable_ledger is None
+        or record.durable_owner_id is None
+        or record.durable_generation is None
+    ):
+        raise StorageConflictError("portal presentation requires durable publication")
     record.journey = result
     record.result = _artifact_result(record)
     terminal_event: ProtocolEvent | None = None
@@ -993,6 +1013,7 @@ async def _publish_run(record: _RunRecord, result: Any) -> None:
                 },
                 knowledge=result.knowledge_bytes,
                 captures=record.captures or None,
+                presentation=presentation,
                 evidence={
                     source.reference.snapshot_id: (source.body, source.media_type)
                     for source in result.sources
@@ -2002,6 +2023,16 @@ async def _workspace_lifetime(record: _RunRecord) -> dict[str, Any]:
     }
 
 
+def _portal_history_enabled(request: Request) -> bool:
+    if portal_scope(request) is None or not is_enabled(PORTAL_PRESENTATION_FEATURE):
+        return False
+    if not _artifact_authority_enabled() or not getattr(
+        request.app.state, "portal_presentation_ready", False
+    ):
+        raise HTTPException(503, "Portal presentation storage unavailable")
+    return True
+
+
 @router.get(f"{_ROUTE_PREFIX}/workspace")
 async def list_research_workspace(
     request: Request, offset: int = 0, limit: int = 50, run_offset: int = 0
@@ -2015,6 +2046,7 @@ async def list_research_workspace(
     ):
         raise HTTPException(status_code=422, detail="Invalid workspace page")
     scope = _scope_id(request)
+    portal_history = _portal_history_enabled(request)
     records = {record.run_id: record for record in _durable_read_records(request)}
     records.update(
         {record.run_id: record for record in _RUNS.values() if record.scope_id == scope}
@@ -2032,7 +2064,12 @@ async def list_research_workspace(
         live.append(record)
     selected = sorted(
         live,
-        key=lambda record: record.run_id,
+        key=lambda record: (
+            -(record.admitted_at.timestamp() if record.admitted_at else 0)
+            if portal_history
+            else 0,
+            record.run_id,
+        ),
     )
     items = [
         {
@@ -2041,6 +2078,11 @@ async def list_research_workspace(
             "objective": record.objective,
             "state": record.state,
             "url": f"{_ROUTE_PREFIX}/workspace/{record.run_id}",
+            **(
+                {"profile": record.profile, "admitted_at": record.admitted_at}
+                if portal_history
+                else {}
+            ),
         }
         for record in selected[
             (run_offset if _artifact_authority_enabled() else offset) : (
@@ -2051,9 +2093,13 @@ async def list_research_workspace(
     ]
     authority_next = None
     if _artifact_authority_enabled():
-        catalog = await _artifact_authority(request).list_retained(
-            _scope_uuid(scope), limit=limit + 1, offset=offset
+        authority = _artifact_authority(request)
+        list_roots = (
+            authority.list_portal_retained
+            if portal_history
+            else authority.list_retained
         )
+        catalog = await list_roots(_scope_uuid(scope), limit=limit + 1, offset=offset)
         for root in catalog[:limit]:
             identity = str(root["run_id"])
             items.append(
@@ -2065,6 +2111,24 @@ async def list_research_workspace(
                     "revision": root["set_digest"],
                     "expires_at": root["expires_at"].isoformat(),
                     "url": f"{_ROUTE_PREFIX}/workspace/{identity}",
+                    **(
+                        {
+                            "profile": root["profile"],
+                            "admitted_at": root["admitted_at"]
+                            .astimezone(UTC)
+                            .isoformat()
+                            if root["admitted_at"] is not None
+                            else None,
+                            "completed_at": root["committed_at"]
+                            .astimezone(UTC)
+                            .isoformat(),
+                            "expires_at": root["expires_at"]
+                            .astimezone(UTC)
+                            .isoformat(),
+                        }
+                        if portal_history
+                        else {}
+                    ),
                 }
             )
         authority_next = offset + limit if len(catalog) > limit else None
@@ -2079,7 +2143,9 @@ async def list_research_workspace(
         else None,
         "page_bound": "up to limit retained roots plus limit execution records",
         "capabilities": capability_document(),
-        "ordering": "run_id per authority; independent offsets, not a snapshot",
+        "ordering": "recent first per authority; independent offsets, not a snapshot"
+        if portal_history
+        else "run_id per authority; independent offsets, not a snapshot",
     }
 
 
@@ -2100,6 +2166,22 @@ async def inspect_research_workspace(
         revision = hashlib.sha256(record.durable_manifest).hexdigest()
     if expected_revision is not None and expected_revision != revision:
         raise HTTPException(status_code=409, detail="Research revision conflict")
+    presentation = None
+    if (
+        _portal_history_enabled(request)
+        and record.state == "completed"
+        and record.artifact_authority is not None
+    ):
+        try:
+            presentation = await record.artifact_authority.read_portal_presentation(
+                _scope_uuid(record.scope_id), UUID(record.research_id)
+            )
+            if record.profile is not None and presentation is None:
+                raise StorageConflictError("completed portal run has no presentation")
+        except StorageConflictError as exc:
+            raise HTTPException(
+                getattr(exc, "status_code", 503), "Portal presentation unavailable"
+            ) from exc
     result = record.result or {}
     actions: dict[str, Any] = {
         "inspect": {"method": "GET", "url": f"{_ROUTE_PREFIX}/workspace/{run_id}"},
@@ -2195,6 +2277,15 @@ async def inspect_research_workspace(
         if record.durable_ledger is not None or record.journey is not None
         else None,
         "objective": record.objective,
+        **(
+            {
+                "presentation": presentation.model_dump(mode="json")
+                if presentation
+                else None
+            }
+            if portal_scope(request)
+            else {}
+        ),
         "document_context": {
             "mode": "explicit_session_attachment",
             "available": portal_scope(request) is None

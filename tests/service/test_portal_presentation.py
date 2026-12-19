@@ -136,3 +136,16 @@ async def test_startup_skips_when_disabled_and_sanitizes_failure(monkeypatch, ca
     assert not app.state.portal_presentation_ready
     assert migrate.await_args.kwargs == {"auto": False}
     assert "test-raw-secret-database-detail" not in caplog.text
+
+
+def test_portal_lifetime_has_a_bounded_default_and_override(monkeypatch):
+    from agent.experimental.portal_presentation import portal_retention_days
+
+    monkeypatch.delenv("PORTAL_RESEARCH_RETENTION_DAYS", raising=False)
+    assert portal_retention_days() == 30
+    monkeypatch.setenv("PORTAL_RESEARCH_RETENTION_DAYS", "7")
+    assert portal_retention_days() == 7
+    for invalid in ("0", "91", "7.5", "other"):
+        monkeypatch.setenv("PORTAL_RESEARCH_RETENTION_DAYS", invalid)
+        with pytest.raises(ValueError, match="1 to 90"):
+            portal_retention_days()
