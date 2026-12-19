@@ -288,6 +288,11 @@ def test_docker_runtime_uses_isolated_agent_images_and_restarts_after_source_cop
     assert 'docker image rm "groktocrawl-ci/agent:${run_tag}"' in teardown
     assert '"groktocrawl-ci/agent-fixture:${run_tag}"' in teardown
     assert "--rmi local" in teardown
+    cleanup = "Reclaim unused GroktoCrawl service images"
+    assert names.index(cleanup) > names.index("Tear down stack")
+    cleanup_step = next(step for step in steps if step.get("name") == cleanup)
+    assert cleanup_step["if"] == "always()"
+    assert cleanup_step["run"] == "bash scripts/cleanup-ci-images.sh"
     teardown_profiles = set(re.findall(r"--profile ([a-z-]+)", teardown))
     started_profiles = set()
     for name in ("Start the Docker stack", "Start test fixtures"):
@@ -723,3 +728,40 @@ def test_full_integration_steps_allow_report_headroom_without_relaxing_test_time
         assert 'exit "$pytest_status"' in step["run"]
         if filename == "runtime.yml":
             assert job["timeout-minutes"] == 60
+
+
+def test_image_cleanup_only_removes_unused_untagged_service_images(tmp_path):
+    docker = tmp_path / "docker"
+    docker.write_text(
+        """#!/bin/bash
+set -eu
+case "$1 $2" in
+    "image ls")
+        for digit in 1 2 3 4 5; do
+            repo=ghcr.io/groktopus/groktocrawl-agent
+            if [[ $digit == 5 ]]; then repo=other; fi
+            printf 'sha256:%064d %s\\n' "$digit" "$repo"
+        done ;;
+    "ps -aq")
+        if [[ $4 == *2 ]]; then echo container; fi ;;
+    "image inspect")
+        case "$5" in
+            *3) echo 'https://github.com/groktopus/groktocrawl 1' ;;
+            *4) echo 'other 0' ;;
+            *) echo 'https://github.com/groktopus/groktocrawl 0' ;;
+        esac ;;
+    "image rm") echo "$@" ;;
+    *) exit 1 ;;
+esac
+"""
+    )
+    docker.chmod(0o755)
+    script = Path(__file__).parents[2] / "scripts/cleanup-ci-images.sh"
+    result = subprocess.run(
+        ["bash", str(script)],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert result.stdout.strip() == f"image rm --no-prune sha256:{1:064d}"

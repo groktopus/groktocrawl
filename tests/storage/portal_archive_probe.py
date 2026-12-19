@@ -17,7 +17,10 @@ from agent.experimental.export_jobs import (
     UnavailableError,
     export_completeness,
 )
-from agent.experimental.portal_presentation import PortalPresentationDraft
+from agent.experimental.portal_presentation import (
+    AskArtifactManifest,
+    PortalPresentationDraft,
+)
 from agent.outputs.artifacts import PrivateDownload
 from agent.outputs.offline import WHOLE_RUN_WRITER
 
@@ -84,16 +87,22 @@ async def main():
 
     async def commit():
         research, run = uuid4(), uuid4()
+        artifact_set = uuid4()
+        manifest = AskArtifactManifest(
+            artifact_set_id=artifact_set,
+            answer_digest=hashlib.sha256(draft.answer_markdown.encode()).hexdigest(),
+            copy_digest=hashlib.sha256(copy.encode()).hexdigest(),
+            knowledge_digest=hashlib.sha256(knowledge).hexdigest(),
+            policy_version="durable-ask/1",
+            coverage="citation_validated",
+        )
         await authority.commit(
             scope,
             research,
             run,
-            uuid4(),
-            b'{"revision_id":"fixture","coverage":1}',
-            {
-                layer: (f"{layer}-{research}", b"fixture")
-                for layer in ("summary", "analysis", "dossier")
-            },
+            artifact_set,
+            manifest.model_dump_json().encode(),
+            {},
             evidence={snapshot_id: (body, "text/markdown")},
             knowledge=knowledge,
             presentation=draft,
