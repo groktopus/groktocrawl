@@ -139,7 +139,7 @@ presentation with these fields.
 | `run_id`, `research_id` | Native run and root IDs; run ID selects the view |
 | `profile`, `objective`, `source_scope` | `ask\|deep`, exact original question and effective native scope object or null for the default |
 | `admitted_at`, `completed_at`, `expires_at` | UTC RFC 3339 timestamps; actual effective result expiry |
-| `verification` | `citation_validated` for Ask and `source_reviewed` for Deep after its required review |
+| `verification` | `citation_validated` for accepted Ask synthesis, `insufficient_evidence` for Ask without enough evidence to synthesize, and `source_reviewed` for Deep after its required review |
 | `answer_markdown`, `copy_markdown` | Exact accepted answer and versioned Copy representation stored as UTF-8 without later reformatting |
 | `sources` | Ordered rows `{url, title, snapshot_id, availability}`; URL is the recorded source URL, URL, title and snapshot ID are nullable, availability is `retained\|unavailable` |
 | `citations` | Ordered rows `{index, source_index, url, snapshot_id}`; index is the unique positive marker ID, source_index is a positive one-based ordinal into frozen sources, URL and snapshot ID agree with the source row |

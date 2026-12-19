@@ -199,6 +199,7 @@ class SearXNGClient:
         sources: list[str] | None = None,
         *,
         raise_on_rate_limit: bool = False,
+        require_receipt: bool = False,
         scenario: str | None = None,
         page: int = 1,
         offset: int = 0,
@@ -251,7 +252,7 @@ class SearXNGClient:
             # ── Per-request search budget check ────────────────────
             try:
                 self._reserve_search_slot()
-            except RateLimitedError:
+            except (RateLimitedError, UpstreamError):
                 outcome = "rate_limited"
                 raise
 
@@ -318,6 +319,10 @@ class SearXNGClient:
                 )
             if resp.status_code != 200:
                 outcome = "error"
+                if require_receipt:
+                    raise UpstreamError(
+                        detail="Search provider returned an error status"
+                    )
                 logger.warning(
                     "SearXNG returned %d: %s", resp.status_code, resp.text[:200]
                 )
@@ -326,6 +331,8 @@ class SearXNGClient:
                 )
 
             data = resp.json()
+            if require_receipt and not isinstance(data.get("results"), list):
+                raise ValueError("Search response did not confirm a result set")
             proof = (
                 verify_date_proof(
                     data.get("meta", {}).get("date_filter"), date_from, date_to
@@ -405,12 +412,16 @@ class SearXNGClient:
         except RateLimitedError:
             raise
         except httpx.TimeoutException as exc:
+            if require_receipt:
+                raise
             if bounded:
                 raise UpstreamError(detail="Bounded search backend timed out") from exc
             outcome = "timeout"
             logger.warning("SearXNG search timed out")
             return [], SearchHealth(detail="SearXNG request timed out")
         except Exception as e:
+            if require_receipt:
+                raise
             if bounded:
                 raise UpstreamError(
                     detail="Bounded search failed: missing or invalid enforcement proof"

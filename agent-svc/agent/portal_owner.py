@@ -15,6 +15,7 @@ from common.portal_owner import (
     OWNER_TOKEN_HEADER,
     PRIVATE_CACHE,
     PROXY_TOKEN_HEADER,
+    SCOPE_PREFIX,
     SUBJECT,
     SUBJECT_HEADER,
     read_secret,
@@ -64,7 +65,7 @@ def _delegated_scope(request: Request) -> str | None:
         or not hmac.compare_digest(tokens[0], token)
     ):
         return None
-    return "portal-owner:v1:" + hashlib.sha256(subjects[0].encode("ascii")).hexdigest()
+    return SCOPE_PREFIX + hashlib.sha256(subjects[0].encode("ascii")).hexdigest()
 
 
 async def retained_owner_middleware(

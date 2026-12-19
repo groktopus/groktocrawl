@@ -10,7 +10,9 @@ import os
 import runpy
 import sys
 import types
-from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -22,6 +24,7 @@ from agent.experimental.artifact_authority import (
     RetainedArtifactSet,
 )
 from agent.experimental.durable_research import DurableResearchLedger
+from agent.experimental.portal_presentation import PortalPresentation
 from agent.experimental.source_store import StorageConflictError
 from agent.routes import experimental_research as experimental
 from fastapi import FastAPI
@@ -35,8 +38,19 @@ class FakeAuthority:
         self.identities = {}
         self.knowledge = {}
         self.evidence = {}
+        self.presentations = {}
+        self.locks = {}
         self.commits = 0
         self.deletions = 0
+
+    @asynccontextmanager
+    async def execution_lock(self, scope: UUID, research: UUID):
+        lock = self.locks.setdefault((scope, research), asyncio.Lock())
+        async with lock:
+            yield
+
+    async def read_portal_presentation(self, scope: UUID, research: UUID):
+        return self.presentations.get((scope, research))
 
     async def list_retained(self, scope, *, limit=100, offset=0):
         return [
@@ -116,7 +130,9 @@ class FakeAuthority:
     ) -> RetainedArtifactSet:
         self.commits += 1
         manifest_digest, retained, set_digest, _ = ArtifactAuthority._validate(
-            manifest, artifacts
+            manifest,
+            artifacts,
+            ask=presentation is not None and presentation.profile == "ask",
         )
         candidate = RetainedArtifactSet(
             scope,
@@ -137,6 +153,16 @@ class FakeAuthority:
         self.knowledge[(scope, research)] = knowledge
         self.evidence[(scope, research)] = evidence or {}
         self.values[(scope, research)] = candidate
+        if presentation is not None:
+            now = datetime.now(UTC)
+            self.presentations[(scope, research)] = PortalPresentation(
+                **presentation.model_dump(),
+                schema_version="portal-research-result/1",
+                run_id=run,
+                research_id=research,
+                completed_at=now,
+                expires_at=now + timedelta(days=30),
+            )
         return candidate
 
     async def read(self, scope: UUID, research: UUID) -> RetainedArtifactSet:
@@ -177,8 +203,10 @@ def authority_app(monkeypatch: pytest.MonkeyPatch):
     redis = Redis.from_url(url, decode_responses=True)
     created_ledgers: list[DurableResearchLedger] = []
 
-    def namespaced_ledger_factory(redis_url: str) -> DurableResearchLedger:
-        ledger = DurableResearchLedger(redis_url, namespace=namespace)
+    def namespaced_ledger_factory(redis_url: str, **options) -> DurableResearchLedger:
+        ledger = DurableResearchLedger(
+            redis_url, namespace=namespace + (":portal" if options else "")
+        )
         created_ledgers.append(ledger)
         return ledger
 
@@ -216,6 +244,7 @@ def authority_app(monkeypatch: pytest.MonkeyPatch):
         for ledger in created_ledgers:
             ledger.redis.close()
         experimental._DURABLE_LEDGERS.pop(url, None)
+        experimental._DURABLE_LEDGERS.pop(f"portal:{url}", None)
         redis.close()
 
 
@@ -630,6 +659,32 @@ async def test_portal_presentation_reopens_after_ledger_expiry(
         )
         return await call_next(request)
 
+    # A compatible worker can finish a prior completed/queued owner admission
+    # made before portal profiles became mandatory on fresh requests.
+    objective = "Retained exact answer"
+    legacy_payload = experimental.CreateResearchRunRequest(objective=objective)
+    digest = sha256(
+        legacy_payload.model_dump_json(
+            exclude={"source_scope", "preserve_html"}
+        ).encode()
+    ).hexdigest()
+    legacy = DurableResearchLedger(
+        app.state.valkey_url, namespace=app.state.research_durable_namespace
+    )
+    try:
+        legacy.admit(
+            "portal-fixture:one",
+            "portal-fixture",
+            digest,
+            payload={
+                "objective": objective,
+                "research_id": str(uuid4()),
+                "execution_mode": "fixture",
+            },
+        )
+    finally:
+        legacy.redis.close()
+
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
@@ -713,3 +768,103 @@ async def test_portal_presentation_reopens_after_ledger_expiry(
             await client.delete(prefix + "/research/" + str(research))
         ).status_code == 202
         assert (await client.get(detailed)).status_code == 410
+
+
+@pytest.mark.asyncio
+async def test_portal_reopen_reconciles_committed_ask_without_running_it_again(
+    authority_app, monkeypatch
+):
+    from agent.experimental.durable_research import DurableResearchError
+
+    app, authority, url = authority_app
+    monkeypatch.setenv("FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS", "false")
+    for flag in (
+        "PORTAL_RETAINED_RESEARCH_OWNERS",
+        "PORTAL_RETAINED_RESEARCH_PRESENTATION",
+        "PORTAL_RETAINED_RESEARCH_ASK",
+    ):
+        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    app.state.portal_presentation_ready = True
+    app.state.searxng_url = "http://isolated-search"
+    app.state.scraper_url = "http://isolated-capture"
+    app.state.llm_base_url = "http://isolated-model"
+    app.state.llm_model = "fixture-model"
+
+    @app.middleware("http")
+    async def controlled_owner(request, call_next):
+        request.state.retained_research_owner = "portal-owner:v1:service-test"
+        return await call_next(request)
+
+    executions = 0
+    allow_completion = asyncio.Event()
+    running = asyncio.Event()
+    source = "https://example.test/source"
+
+    async def fixture_ask(admitted, _app, _recorder, progress):
+        nonlocal executions
+        executions += 1
+        assert admitted.payload["profile"] == "ask"
+        await progress("sources_pending", 1)
+        running.set()
+        await allow_completion.wait()
+        return {
+            "answer": "Accepted result [1].",
+            "sources": [{"url": source, "title": "Recorded title"}],
+            "citations": [{"index": 1, "url": source}],
+            "source_contents": {source: "Original source.\n"},
+            "source_acquired_at": {source: "2026-12-18T00:00:00+00:00"},
+            "evidence_coverage": {},
+            "evidence_outcome": "citation_validated",
+        }
+
+    monkeypatch.setattr(experimental, "execute_ask", fixture_ask)
+    checkpoint = DurableResearchLedger.checkpoint
+    interrupted = False
+
+    def interrupt_after_storage(self, *args, **kwargs):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            assert authority.commits == 1
+            raise DurableResearchError("fixture loss of terminal ledger projection")
+        return checkpoint(self, *args, **kwargs)
+
+    monkeypatch.setattr(DurableResearchLedger, "checkpoint", interrupt_after_storage)
+    root = "/experimental/research/v1"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        started = await client.post(
+            f"{root}/runs",
+            headers={"Idempotency-Key": "commit-interruption"},
+            json={"objective": "Retain once", "profile": "ask"},
+        )
+        assert started.status_code == 202, started.text
+        run = started.json()
+        await asyncio.wait_for(running.wait(), timeout=2)
+        replay = await client.get(run["events_url"])
+        assert replay.status_code == 200 and "sources_pending" in replay.text
+        assert "event: done" not in replay.text
+        assert (await client.get(run["status_url"])).json()["state"] == "running"
+        assert executions == 1
+        task = experimental._RUNS[run["run_id"]].task
+        assert task is not None
+        allow_completion.set()
+        await asyncio.wait_for(task, timeout=2)
+        assert interrupted
+        experimental._RUNS.clear()
+        fixture_ledger = DurableResearchLedger(
+            url, namespace=app.state.research_durable_namespace + ":portal"
+        )
+        try:
+            fixture_ledger.redis.delete(fixture_ledger._lease_key(run["run_id"]))
+            assert fixture_ledger.get(run["run_id"]).state == "running"
+            reopened = await client.get(f"{root}/workspace/{run['run_id']}")
+            assert reopened.status_code == 200, reopened.text
+            result = reopened.json()["presentation"]
+            assert result["answer_markdown"] == "Accepted result [1]."
+            assert result["copy_markdown"].endswith(f"[1]: <{source}>")
+            assert fixture_ledger.get(run["run_id"]).state == "completed"
+            assert executions == authority.commits == 1
+        finally:
+            fixture_ledger.redis.close()

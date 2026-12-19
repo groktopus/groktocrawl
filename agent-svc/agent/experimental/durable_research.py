@@ -386,6 +386,21 @@ class DurableResearchLedger:
             raise DurableResearchError("admitted run disappeared before read")
         return DurableRun.from_record(json.loads(raw))
 
+    def read_admission(
+        self, scope_id: str, idempotency_key: str, request_digest: str
+    ) -> DurableRun | None:
+        """Read a retained key from a previous execution namespace without admitting."""
+        raw = self.redis.get(self._idempotency_key(scope_id, idempotency_key))
+        if raw is None:
+            return None
+        binding = json.loads(raw)
+        if binding["request_digest"] != request_digest:
+            raise DurableConflictError("idempotency key conflicts with retained input")
+        run = self.get(binding["run_id"])
+        if run is None:
+            raise DurableResearchError("retained admission is unavailable")
+        return run
+
     def get(self, run_id: str) -> DurableRun | None:
         raw = self.redis.get(self._run_key(run_id))
         return None if raw is None else DurableRun.from_record(json.loads(raw))

@@ -5,6 +5,7 @@ Ollama, llama.cpp, vLLM, etc.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -237,6 +238,16 @@ def collect_provider_calls() -> Iterator[list[ProviderCall]]:
         _provider_calls.reset(token)
 
 
+@dataclass(frozen=True)
+class RecordedLLMOptions:
+    """Admission-pinned parameters for one exact provider dispatch."""
+
+    token_params: dict[str, int]
+    timeout: float
+    enable_thinking: bool
+    disable_template_thinking: bool
+
+
 class LLMClient:
     """Client for any OpenAI-compatible LLM API."""
 
@@ -246,6 +257,7 @@ class LLMClient:
         api_key: str = "",
         model: str = "",
         admission=None,
+        recorded: RecordedLLMOptions | None = None,
     ):
         if not model:
             raise ValueError(
@@ -257,7 +269,12 @@ class LLMClient:
         self.context_fallback_calls = 0
         self.output_truncation_retries = 0
         self._admission = admission if admission is not None else get_admission()
-        self._client = httpx.AsyncClient(timeout=load_settings().llm_call_timeout)
+        self._recorded = recorded
+        self._client = (
+            httpx.AsyncClient(timeout=recorded.timeout, trust_env=False)
+            if recorded
+            else httpx.AsyncClient(timeout=load_settings().llm_call_timeout)
+        )
 
     def _completion_url(self) -> str:
         """Append the endpoint while preserving optional fixture query params."""
@@ -354,17 +371,27 @@ class LLMClient:
             "temperature": 0.3,
             "stream": True,
         }
-        body.update(_token_budget_params())
+        body.update(
+            self._recorded.token_params if self._recorded else _token_budget_params()
+        )
 
         # Only enable thinking/reasoning for providers that support it
         # (Anthropic/DeepSeek). Default is off; omit the param otherwise.
         _llm_settings = load_settings()
-        if _llm_settings.llm_enable_thinking:
+        if (
+            self._recorded.enable_thinking
+            if self._recorded
+            else _llm_settings.llm_enable_thinking
+        ):
             body["enable_thinking"] = True
 
         # Disable template-level reasoning for llama.cpp Qwen-family models
         # that ignore enable_thinking:false on the top-level body.
-        if _llm_settings.llm_llama_cpp_disable_thinking:
+        if (
+            self._recorded.disable_template_thinking
+            if self._recorded
+            else _llm_settings.llm_llama_cpp_disable_thinking
+        ):
             body["chat_template_kwargs"] = {"enable_thinking": False}
 
         headers = {
@@ -382,8 +409,10 @@ class LLMClient:
         outcome = "success"
         started = time.monotonic()
         try:
-            async with httpx.AsyncClient(
-                timeout=load_settings().llm_call_timeout
+            async with (
+                contextlib.nullcontext(self._client)
+                if self._recorded
+                else httpx.AsyncClient(timeout=load_settings().llm_call_timeout)
             ) as client:
                 async with client.stream(
                     "POST",
@@ -394,9 +423,14 @@ class LLMClient:
                     if resp.status_code != 200:
                         outcome = "error"
                         error_text = await resp.aread()
-                        logger.error(
-                            "LLM API error %d: %s", resp.status_code, error_text[:500]
-                        )
+                        if self._recorded:
+                            logger.error("LLM API error %d", resp.status_code)
+                        else:
+                            logger.error(
+                                "LLM API error %d: %s",
+                                resp.status_code,
+                                error_text[:500],
+                            )
                         if resp.status_code == 429:
                             outcome = "rate_limited"
                             yield {
@@ -561,6 +595,8 @@ class LLMClient:
             raise
         except Exception as e:
             outcome = "error"
+            if self._recorded:
+                raise
             # str(e) can be empty (e.g. httpx read timeouts); always log the
             # exception type name so failures stay diagnosable.
             logger.error("LLM stream call failed (%s): %s", type(e).__name__, e)
@@ -630,7 +666,11 @@ class LLMClient:
         """Return provider provenance with sanitized failures by default."""
         if strict_schema_name is not None and not (schema and any(schema)):
             raise ValueError("A strict response format requires a schema")
-        token_params = _token_budget_params(max_output_tokens=max_output_tokens)
+        token_params = (
+            self._recorded.token_params
+            if self._recorded
+            else _token_budget_params(max_output_tokens=max_output_tokens)
+        )
         raise_if_cancelled()
         llm_weight = self._admission.weight_for("llm")
         try:
@@ -664,12 +704,20 @@ class LLMClient:
         # Only enable thinking/reasoning for providers that support it
         # (Anthropic/DeepSeek). Default is off; omit the param otherwise.
         _llm_settings = load_settings()
-        if _llm_settings.llm_enable_thinking:
+        if (
+            self._recorded.enable_thinking
+            if self._recorded
+            else _llm_settings.llm_enable_thinking
+        ):
             body["enable_thinking"] = True
 
         # Disable template-level reasoning for llama.cpp Qwen-family models
         # that ignore enable_thinking:false on the top-level body.
-        if _llm_settings.llm_llama_cpp_disable_thinking:
+        if (
+            self._recorded.disable_template_thinking
+            if self._recorded
+            else _llm_settings.llm_llama_cpp_disable_thinking
+        ):
             body["chat_template_kwargs"] = {"enable_thinking": False}
 
         # Keep JSON object mode on general routes. A route qualified for
@@ -772,6 +820,8 @@ class LLMClient:
             raise
         except httpx.HTTPError as exc:
             outcome = "provider_error"
+            if self._recorded:
+                raise
             logger.error("LLM transport failed: %s", type(exc).__name__)
             raise ProviderOutputError(detail="LLM provider transport failed") from exc
         except Exception as e:
@@ -781,6 +831,8 @@ class LLMClient:
             if legacy_error_details:
                 logger.error("LLM call failed (%s): %s", type(e).__name__, e)
                 return LLMCompletion(f"Error: LLM call failed: {e}")
+            if self._recorded:
+                raise
             logger.error("LLM call failed (%s)", type(e).__name__)
             raise ProviderOutputError(detail="LLM call failed") from e
         finally:

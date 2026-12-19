@@ -45,6 +45,7 @@ async def run_query(
     source_bound: bool = False,
     timeout_seconds: int = 180,
     model_timeout_seconds: int | None = None,
+    portal_summary: bool = False,
 ) -> JourneyResult:
     """Run a bounded query plan, retained acquisitions, construction and checks.
 
@@ -191,4 +192,5 @@ async def run_query(
             evidence_budget_chars=evidence_budget_chars,
             source_bound=source_bound,
             model_timeout_seconds=model_timeout_seconds,
+            portal_summary=portal_summary,
         )

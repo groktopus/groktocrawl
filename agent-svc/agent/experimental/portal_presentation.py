@@ -2,7 +2,7 @@
 
 import os
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -33,6 +33,21 @@ def portal_retention_days() -> int:
             "Portal research retention must be an integer from 1 to 90 days"
         )
     return days
+
+
+ASK_ARTIFACT_SCHEMA: Final = "portal-ask-artifact/1"
+
+
+class AskArtifactManifest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schema_version: Literal["portal-ask-artifact/1"] = ASK_ARTIFACT_SCHEMA
+    artifact_set_id: UUID
+    answer_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    knowledge_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    copy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    policy_version: Literal["durable-ask/1"]
+    coverage: Literal["citation_validated", "insufficient"]
 
 
 class PortalSource(BaseModel):
@@ -75,7 +90,9 @@ class PortalPresentationDraft(BaseModel):
     objective: str = Field(min_length=1, max_length=10_000)
     source_scope: SourceScope | None = None
     admitted_at: AwareDatetime
-    verification: Literal["citation_validated", "source_reviewed"]
+    verification: Literal[
+        "citation_validated", "source_reviewed", "insufficient_evidence"
+    ]
     answer_markdown: str = Field(min_length=1, max_length=MAX_PRESENTATION_BYTES)
     copy_markdown: str = Field(min_length=1, max_length=MAX_PRESENTATION_BYTES)
     sources: tuple[PortalSource, ...] = Field(max_length=64)
@@ -90,9 +107,14 @@ class PortalPresentationDraft(BaseModel):
     def validate_links(self):
         if (self.profile, self.verification) not in {
             ("ask", "citation_validated"),
+            ("ask", "insufficient_evidence"),
             ("deep", "source_reviewed"),
         }:
             raise ValueError("verification does not match the research profile")
+        if self.verification == "insufficient_evidence" and self.citations:
+            raise ValueError(
+                "insufficient evidence presentation cannot assert citations"
+            )
         if len({item.index for item in self.citations}) != len(self.citations):
             raise ValueError("citation indices must be unique")
         for citation in self.citations:

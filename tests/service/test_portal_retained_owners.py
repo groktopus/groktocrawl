@@ -1,5 +1,6 @@
 """Verify authorization at the public retained-research and archive routes."""
 
+from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -9,10 +10,10 @@ from agent import auth
 from agent.experimental.export_jobs import Exports, UnavailableError
 from agent.outputs.artifacts import PrivateDownload
 from agent.portal_owner import retained_owner_middleware
-from agent.routes import offline_exports
+from agent.routes import experimental_research, offline_exports
 from fastapi import Depends
 
-from common.portal_owner import OWNER_TOKEN_HEADER, SUBJECT_HEADER
+from common.portal_owner import OWNER_TOKEN_HEADER, SCOPE_PREFIX, SUBJECT_HEADER
 from tests.service import test_experimental_research_runs as research_cases
 from tests.service.test_experimental_research_runs import (
     _client,
@@ -56,16 +57,33 @@ async def test_portal_workspace_run_and_artifacts_are_owner_scoped(
     alice = portal_headers["alice"]
     bob = portal_headers["bob"]
     async with await _client(research_app) as client:
-        admissions = []
-        for headers in (alice, bob, {**PORTAL_KEY, "Idempotency-Key": "same-button"}):
-            response = await client.post(
-                f"{PREFIX}/runs", headers=headers, json={"objective": "Same question"}
+        owned = []
+        for headers in (alice, bob):
+            # Seed historical retained exercise material before checking the
+            # current public authorization boundary. The portal cannot admit
+            # process-local fixtures after durable profiles are introduced.
+            subject = headers[SUBJECT_HEADER]
+            record = experimental_research._RunRecord(
+                run_id=str(uuid4()),
+                research_id=str(uuid4()),
+                scope_id=SCOPE_PREFIX + sha256(subject.encode("ascii")).hexdigest(),
+                objective="Same question",
+                request_digest="fixture",
             )
-            assert response.status_code == 202
-            admissions.append(response.json())
-        assert len({run["run_id"] for run in admissions}) == 3
+            experimental_research._event(record, "accepted", "accepted")
+            experimental_research._RUNS[record.run_id] = record
+            await experimental_research._execute_run(record)
+            owned.append(experimental_research._record_projection(record))
 
-        mine, theirs, legacy = admissions
+        admitted = await client.post(
+            f"{PREFIX}/runs",
+            headers={**PORTAL_KEY, "Idempotency-Key": "same-button"},
+            json={"objective": "Same question"},
+        )
+        assert admitted.status_code == 202
+        mine, theirs = owned
+        legacy = admitted.json()
+        assert len({run["run_id"] for run in (mine, theirs, legacy)}) == 3
         status = await _wait_for_terminal(client, mine["run_id"], alice)
         assert status["state"] == "completed"
         listing = await client.get(f"{PREFIX}/workspace", headers=bob)
