@@ -512,14 +512,32 @@
     manualCopy.value = '';
   }
 
+  function markdownWithSources() {
+    const titles = new Map(Array.from(sourcesList.querySelectorAll('.source-item'),
+      item => [item.dataset.url, item.querySelector('a')?.textContent.trim()]));
+    const sources = [];
+    const definitions = [];
+    for (const [index, url] of Object.entries(currentCitations)) {
+      if (!/^https?:\/\/[^\s<>\\]+$/i.test(url)) continue;
+      const label = (titles.get(url) || url).replace(/\s+/g, ' ')
+        .replace(/[\\[\]*_`<>&~|]/g, '\\$&');
+      // Markdown renumbers ordered lists, so keep sparse citation numbers explicit.
+      sources.push(index + '. [' + label + '][' + index + ']');
+      definitions.push('[' + index + ']: <' + url.replaceAll('&', '&amp;') + '>');
+    }
+    if (!sources.length) return fullAnswerText;
+    const numbered = sources.every((line, i) => line.startsWith((i + 1) + '. '))
+      ? sources : sources.map(line => '- ' + line.replace('.', '\\.'));
+    // Adjacent [1][2] would otherwise be a single link to source 2.
+    const answer = fullAnswerText.replace(/\[(\d+)\](?=\[(\d+)\])/g,
+      (marker, a, b) => currentCitations[a] && currentCitations[b] ? marker + ' ' : marker);
+    return [answer, '## Sources', numbered.join('\n'), definitions.join('\n')].join('\n\n');
+  }
+
   copyAnswer.addEventListener('click', async () => {
     resetCopy();
     const attempt = copyAttempt;
-    const sources = Object.entries(currentCitations)
-      .map(([index, url]) => `- [${index}] <${url}>`);
-    const markdown = sources.length
-      ? fullAnswerText + '\n\n## Sources\n\n' + sources.join('\n')
-      : fullAnswerText;
+    const markdown = markdownWithSources();
     try {
       await navigator.clipboard.writeText(markdown);
       if (attempt !== copyAttempt) return;

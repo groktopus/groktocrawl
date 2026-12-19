@@ -45,6 +45,15 @@ def test_query_submission_without_navigation(browser_name, entry):
                     events[1].update(
                         result="**Answer** [1]", sources=["https://example.org/"]
                     )
+                    events.insert(
+                        0,
+                        {
+                            "type": "sources_pending",
+                            "sources": [
+                                {"title": "Guide [v2]", "url": "https://example.org/"}
+                            ],
+                        },
+                    )
                 # A token-only stream followed by the protocol sentinel is also terminal.
                 stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
                 if entry == "recent":
@@ -84,7 +93,14 @@ def test_query_submission_without_navigation(browser_name, entry):
             expected = f"**Answer** [{index}]"
         expect(page.locator("#answerArea")).to_have_text(expected)
         if entry in ("ask", "deep"):
-            expected += f"\n\n## Sources\n\n- [{index}] <https://example.org/>"
+            source = (
+                r"- 3\. [https://example.org/][3]"
+                if entry == "ask"
+                else r"1. [Guide \[v2\]][1]"
+            )
+            expected += (
+                f"\n\n## Sources\n\n{source}\n\n[{index}]: <https://example.org/>"
+            )
         copy.click()
         expect(page.locator("#copyStatus")).to_have_text("Copied")
         assert page.evaluate("window.copied") == expected
