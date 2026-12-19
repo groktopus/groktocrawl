@@ -51,6 +51,7 @@ class LocalProviderTwin:
 
     def __init__(self) -> None:
         self.current_claim = False
+        self.portal_ask = False
         self.incomplete_ask = False
         self.limit_on_model_call: int | None = None
         self.search_requests: list[dict] = []
@@ -73,11 +74,33 @@ class LocalProviderTwin:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def _reply_stream(self, answer: str) -> None:
-                chunk = {"choices": [{"delta": {"content": answer}}]}
+            def _send_portal_answer(self, answer: str, stream: bool) -> None:
+                if not stream:
+                    self._reply(
+                        200,
+                        {
+                            "choices": [
+                                {
+                                    "finish_reason": "stop",
+                                    "message": {"content": answer},
+                                }
+                            ]
+                        },
+                    )
+                    return
+                events = (
+                    {
+                        "choices": [
+                            {"delta": {"content": answer}, "finish_reason": None}
+                        ]
+                    },
+                    {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+                )
+                if owner.incomplete_ask:
+                    events = events[:1]
+                frames = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
                 body = (
-                    f"data: {json.dumps(chunk)}\n\n"
-                    + ("" if owner.incomplete_ask else "data: [DONE]\n\n")
+                    frames + ("" if owner.incomplete_ask else "data: [DONE]\n\n")
                 ).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -208,11 +231,21 @@ class LocalProviderTwin:
                         )
                         return
                     user = payload["messages"][1]["content"]
-                    if payload.get("stream"):
-                        answer = next(
-                            text for _, text in OBJECTIVES.values() if text in user
+                    ask = payload["messages"][0]["content"].startswith(
+                        "You are GroktoCrawl, a helpful Q&A agent."
+                    )
+                    if payload.get("stream") or (owner.portal_ask and ask):
+                        evidence = next(
+                            text
+                            for _url, text in OBJECTIVES.values()
+                            if any(
+                                text in message["content"]
+                                for message in payload["messages"]
+                            )
                         )
-                        self._reply_stream(answer + " [1]")
+                        self._send_portal_answer(
+                            evidence + " [1]", payload.get("stream") is True
+                        )
                         return
                     session_query = user.startswith(
                         "Here is the information I gathered:"
@@ -377,15 +410,16 @@ async def durable_apps(
         monkeypatch.setenv(f"FEATURE_{flag}", "true")
     monkeypatch.setenv("FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS", "false")
 
-    namespace = f"groktocrawl:test:live-http:{uuid4()}"
+    fixture_namespace = f"groktocrawl:test:live-http:{uuid4()}"
     redis = Redis.from_url(redis_url, decode_responses=True)
     original_factory = experimental.DurableResearchLedger
     created_ledgers: list[DurableResearchLedger] = []
 
-    def namespaced_ledger(url: str, **options) -> DurableResearchLedger:
-        ledger = original_factory(
-            url, namespace=namespace + (":portal" if options else "")
-        )
+    def namespaced_ledger(
+        url: str, *, namespace: str | None = None
+    ) -> DurableResearchLedger:
+        isolated = f"{fixture_namespace}:portal" if namespace else fixture_namespace
+        ledger = original_factory(url, namespace=isolated)
         created_ledgers.append(ledger)
         return ledger
 
@@ -426,7 +460,7 @@ async def durable_apps(
     try:
         yield (
             apps,
-            namespace,
+            fixture_namespace,
             redis,
             created_ledgers,
             make_app,
@@ -460,7 +494,7 @@ async def durable_apps(
             experimental._ARTIFACT_AUTHORITIES,
         ):
             cache.clear()
-        prefix = f"{namespace}:"
+        prefix = f"{fixture_namespace}:"
         for key in redis.scan_iter(match=f"{prefix}*"):
             redis.delete(key)
         redis.close()
