@@ -24,6 +24,12 @@ from common.middleware import add_request_id_middleware
 from common.portal_owner import FEATURE, PRIVATE_CACHE
 
 from .retained_owner import require_retained_owner
+from .retained_proxy import FEATURE as RETAINED_FEATURE
+from .retained_proxy import (
+    PRIVATE_HEADERS,
+    build_retained_router,
+    owner_headers,
+)
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -52,6 +58,7 @@ app = FastAPI(
 
 # ── Instrumentation ──────────────────────────────────────────
 add_request_id_middleware(app)
+app.include_router(build_retained_router(BASE))
 _queries_counter = METRICS.counter("portal_queries_total", "Total portal queries")
 
 
@@ -71,6 +78,18 @@ async def metrics():
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
+    if is_enabled(RETAINED_FEATURE):
+        owner_headers(request)
+        return templates.TemplateResponse(
+            request=request,
+            name="retained_home.html",
+            headers=PRIVATE_HEADERS,
+            context={
+                "legacy_fallback": is_enabled(
+                    "portal_retained_research_legacy_fallback"
+                )
+            },
+        )
     return templates.TemplateResponse(request=request, name="index.html")
 
 

@@ -9,16 +9,21 @@ import json
 from pathlib import Path
 
 import pytest
+from jinja2 import Environment, FileSystemLoader
 from markdown_it import MarkdownIt
 from playwright.sync_api import expect, sync_playwright
+
+
+def render_legacy_template():
+    path = Path(__file__).resolve().parents[2] / "portal-svc/portal/templates"
+    environment = Environment(loader=FileSystemLoader(path), autoescape=True)
+    return environment.get_template("index.html").render()
 
 
 @pytest.mark.parametrize("browser_name", ["firefox", "chromium"])
 @pytest.mark.parametrize("entry", ["deep", "ask", "enter", "recent"])
 def test_query_submission_without_navigation(browser_name, entry):
-    html = (
-        Path(__file__).resolve().parents[2] / "portal-svc/portal/templates/index.html"
-    ).read_text()
+    html = render_legacy_template()
     requests = []
     with sync_playwright() as playwright:
         browser = getattr(playwright, browser_name).launch()
@@ -148,9 +153,7 @@ def test_query_submission_without_navigation(browser_name, entry):
 def test_research_failure_is_visible_and_clears_loading(
     browser_name, entry, stream, message
 ):
-    html = (
-        Path(__file__).resolve().parents[2] / "portal-svc/portal/templates/index.html"
-    ).read_text()
+    html = render_legacy_template()
     with sync_playwright() as playwright:
         browser = getattr(playwright, browser_name).launch()
         page = browser.new_page()
@@ -180,9 +183,7 @@ def test_research_failure_is_visible_and_clears_loading(
 
 @pytest.mark.parametrize("browser_name", ["firefox", "chromium"])
 def test_copied_markdown_references(browser_name):
-    html = (
-        Path(__file__).resolve().parents[2] / "portal-svc/portal/templates/index.html"
-    ).read_text()
+    html = render_legacy_template()
     urls = [
         "https://example.org/a(b)?x=1&y=2#part",
         "https://example.org/b",
