@@ -6,12 +6,20 @@ on:
     paths:
       - 'portal-svc/portal/**'
       - 'tests/browser/**'
+      - 'tests/integration/test_live_research_http_adapters.py'
+      - 'agent-svc/agent/routes/experimental_research.py'
+      - 'agent-svc/agent/routes/offline_exports.py'
+      - 'agent-svc/agent/experimental/**'
       - '.github/workflows/portal-browser-tests.yml'
   push:
     branches: [main]
     paths:
       - 'portal-svc/portal/**'
       - 'tests/browser/**'
+      - 'tests/integration/test_live_research_http_adapters.py'
+      - 'agent-svc/agent/routes/experimental_research.py'
+      - 'agent-svc/agent/routes/offline_exports.py'
+      - 'agent-svc/agent/experimental/**'
       - '.github/workflows/portal-browser-tests.yml'
 
 permissions:
@@ -20,6 +28,26 @@ permissions:
 jobs:
   portal-browser-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
+        env:
+          POSTGRES_DB: portal_fixture
+          POSTGRES_USER: portal_fixture
+          POSTGRES_PASSWORD: local-portal-fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U portal_fixture -d portal_fixture"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -28,5 +56,23 @@ jobs:
       - uses: astral-sh/setup-uv@v7
       - run: uv sync --locked --no-dev --group fast-tests
       - run: uv run --no-sync playwright install --with-deps firefox chromium
-      - name: Verify Firefox and Chromium submissions
+      - name: Verify Firefox and Chromium portal journeys
+        env:
+          PYTHONPATH: agent-svc:portal-svc:.
         run: uv run --no-sync pytest tests/browser --no-cov -n 0
+
+      - name: Initialize disposable research store
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          for migration in agent-svc/agent/experimental/migrations/*.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -X -U portal_fixture -d portal_fixture \
+              --set=ON_ERROR_STOP=1 --single-transaction < "$migration"
+          done
+      - name: Verify native retained research with local providers
+        env:
+          PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
+          DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
+          DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
+        run: uv run --no-sync pytest tests/browser/native_portal_journey.py --no-cov -n 0
