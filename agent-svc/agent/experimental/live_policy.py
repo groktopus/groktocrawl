@@ -1,7 +1,10 @@
 """Admission-versioned live execution bounds; older work keeps its deadline."""
 
+from typing import Final
+
 CURRENT_LIVE_POLICY = "durable-live/5"
 SCOPED_LIVE_POLICY = "durable-live/6"
+QUICK_ASK_POLICY: Final = "durable-ask/1"
 
 
 def execution_timeout_seconds(policy_version: str | None) -> int:
