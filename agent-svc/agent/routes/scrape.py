@@ -26,7 +26,7 @@ from ..models import (
     ScrapeResponse,
 )
 from ..store import JobStore
-from ._helpers import _index_scrape
+from ._helpers import _index_scrape, get_public_job
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ async def get_batch_scrape_status(
 ) -> BatchScrapeStatusResponse:
     """Get batch scrape job status and paginated results."""
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     data = job.get("data") or {}
@@ -212,7 +212,7 @@ async def get_batch_scrape_errors(
 ) -> BatchScrapeErrorsResponse:
     """Get per-URL errors for a batch scrape job."""
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     data = job.get("data") or {}

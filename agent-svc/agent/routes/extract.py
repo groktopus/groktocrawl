@@ -14,6 +14,8 @@ from ..store import JobStore
 
 logger = logging.getLogger(__name__)
 
+from ._helpers import get_public_job
+
 router = APIRouter()
 
 
@@ -52,7 +54,7 @@ async def create_extract(
 async def get_extract_status(request: Request, job_id: str) -> ExtractStatusResponse:
     """Get extract job status and results."""
     store: JobStore = request.app.state.job_store
-    job = store.get_job(job_id)
+    job = get_public_job(store, job_id)
     if job is None:
         raise NotFoundError(detail="Job not found", details={"job_id": job_id})
     return ExtractStatusResponse(

@@ -1,0 +1,29 @@
+"""Wire contract for trusted portal research identity."""
+
+import os
+import re
+from pathlib import Path
+
+FEATURE = "portal_retained_research_owners"
+SUBJECT_HEADER = "X-GroktoCrawl-Portal-Subject"
+PROXY_TOKEN_HEADER = "X-GroktoCrawl-Portal-Proxy-Token"
+OWNER_TOKEN_HEADER = "X-GroktoCrawl-Portal-Token"
+OWNER_TOKEN_FILE = "PORTAL_RESEARCH_OWNER_TOKEN_FILE"
+PRIVATE_CACHE = {"Cache-Control": "private, no-store"}
+
+SUBJECT = re.compile(r"[A-Za-z0-9._~:-]{1,200}")
+
+
+def read_secret(variable: str, *, minimum_length: int = 1) -> str | None:
+    path = os.getenv(variable)
+    if not path:
+        return None
+    try:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return None
+    if len(value) < minimum_length or any(
+        not 33 <= ord(char) <= 126 or char == "," for char in value
+    ):
+        return None
+    return value

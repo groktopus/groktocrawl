@@ -62,7 +62,7 @@ and mount the agent API credential as a read-only secret into `portal-svc`. Set
 `PORTAL_AGENT_API_KEY_FILE` in that container to the secret's path and
 `PORTAL_PUBLIC_ORIGIN` to the browser-facing origin (for example,
 `https://research.example.com`). The portal uses this credential only for Ask and
-Deep Research. Workspace requests still require the caller's own credential.
+Deep Research. By default, workspace requests use the caller's own credential.
 With a shared credential configured, submissions must include a matching Origin
 header. An unreadable or empty
 configured secret fails closed; omitting the file setting preserves local setups
@@ -72,6 +72,44 @@ Do not enable the shared credential on a publicly reachable portal without
 authentication: anyone who can submit a portal request could run research under
 that credential. The agent API still requires its key; reverse-proxy login does
 not replace API authentication.
+
+### Retained portal research owner isolation
+
+The owner bridge is disabled by default. An authenticated ingress must assign
+each account a stable, opaque subject representing a unique issuer and subject
+pair. The value must contain 1–200 ASCII letters, digits, or `._~:-`. Use an
+immutable identity, such as an opaque account ID from the identity provider.
+Access survives API-key and token rotation if the subject stays the same.
+
+- Keep the portal behind the authenticating proxy. Strip incoming
+  `X-GroktoCrawl-Portal-Subject`, `X-GroktoCrawl-Portal-Proxy-Token` and
+  `X-GroktoCrawl-Portal-Token` at public ingress, including on the public agent
+  API, and add the first two only on the authenticated path to the portal.
+  Set the subject from the verified identity and the proxy token from a
+  private proxy credential. Keep the portal-to-agent hop private and protect
+  both internal hops from credential capture.
+- Mount the same proxy credential into the portal as a read-only file and set
+  `PORTAL_RESEARCH_PROXY_TOKEN_FILE`. Mount a separate shared owner credential
+  into the portal and agent and set `PORTAL_RESEARCH_OWNER_TOKEN_FILE` in each
+  container. Use distinct, independently generated tokens of at least 32
+  printable ASCII characters without commas, separate from the agent API key.
+  Keep all three credentials out of browser responses, logs and public routes.
+- Configure the agent API key, `PORTAL_AGENT_API_KEY_FILE` in the portal and the
+  exact browser-facing `PORTAL_PUBLIC_ORIGIN`. Enable
+  `FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS=true` in both services using a
+  deployment override with the private secret mounts. Mutations through the
+  portal require a matching browser Origin header. Disable caching at ingress
+  for the workspace and delegated retained API responses.
+- Check workspace and known-ID access with two signed-in accounts using the
+  same service key before admitting portal runs. Existing caller-key research
+  remains in its original scope. The owner bridge supports retained research
+  without granting access to caller-key session documents or attachments.
+
+Disable the bridge in both services to close delegated access. Keep this
+version's legacy-job isolation while portal export jobs remain in Valkey. Before
+restoring an older agent without that isolation, close its public job and
+activity routes until the portal export jobs have expired. No stored owner
+identities need to change during a bridge rollback.
 
 ### Direct SlopSearX MCP grants
 
