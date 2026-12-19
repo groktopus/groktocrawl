@@ -182,3 +182,12 @@ changed, live provider boundaries untouched):
 - **Nightly/manual** (`.github/workflows/answer-evals.yml`): broad suite on the
   self-hosted fixture stack, schedule + `workflow_dispatch`, **no PR trigger**,
   advisory (never a required PR check), uploads the provenance artifact.
+
+
+## Portal baseline
+
+The [retained-portal protocol](../docs/experiments/portal-retained-research.md)
+reuses this corpus and graders to measure the incumbent portal and v2
+streaming routes with ASGI fixtures. It reports aggregate stage timings,
+terminal outcomes and HTTP call counts separately from the pinned broad and
+narrow baselines.

@@ -50,6 +50,8 @@ SCENARIOS = {
     "grounded-answer",
     "contradictory-evidence",
     "miscited",
+    "portal-grounded-answer",
+    "portal-contradictory-evidence",
 }
 
 
@@ -285,7 +287,9 @@ def create_app() -> FastAPI:
         user_text = "\n".join(text(m) for m in req.messages if m.role == "user")
         system_text = "\n".join(text(m) for m in req.messages if m.role == "system")
 
-        if scenario == "schema-invalid":
+        if scenario.startswith("portal-") and "research gap analyzer" in system_text:
+            content = json.dumps({"topics": []})
+        elif scenario == "schema-invalid":
             content = json.dumps({"unexpected": True})
         elif scenario == "truncated":
             content = "The completion was truncated"
@@ -297,11 +301,11 @@ def create_app() -> FastAPI:
             content = "The source says yes. The source says no."
         elif scenario == "citation-free":
             content = "Synthesized answer without source citations."
-        elif scenario == "grounded-answer":
+        elif scenario in {"grounded-answer", "portal-grounded-answer"}:
             # Grounded-answer eval scenario (#570): a known fixture fact with a
             # [1] citation marker resolved by the agent's citation post-processing.
             content = "The Fixture Site pricing page states the Pro plan costs $10 per month. [1]"
-        elif scenario == "contradictory-evidence":
+        elif scenario in {"contradictory-evidence", "portal-contradictory-evidence"}:
             # Abstain only when the supplied context contains both conflicting
             # fixture claims; the scenario alone cannot manufacture conflict.
             if "Pro: $10" in user_text and "Pro: $99" in user_text:
@@ -310,6 +314,8 @@ def create_app() -> FastAPI:
                     "while the pricing-v2 page says Pro costs $99. Because the evidence "
                     "is contradictory, I cannot provide a confident answer."
                 )
+                if scenario == "portal-contradictory-evidence":
+                    content += " [1] [2]"
             else:
                 content = "The supplied evidence is consistent."
         elif scenario == "miscited":
@@ -386,6 +392,8 @@ def create_app() -> FastAPI:
             "stream-malformed",
             "stream-truncated",
             "stream-refusal",
+            "portal-grounded-answer",
+            "portal-contradictory-evidence",
         }:
             return response
 
