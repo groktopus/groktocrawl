@@ -63,7 +63,7 @@ def test_query_submission_without_navigation(browser_name, entry):
             elif "marked" in request.url:
                 route.fulfill(
                     content_type="application/javascript",
-                    body="window.marked = {parse: text => text};",
+                    body="window.marked = {parse: text => text, lexer: () => ({links: {}})};",
                 )
             else:
                 route.abort()
@@ -190,16 +190,20 @@ def test_copied_markdown_references(browser_name):
         "https://example.org/d",
         "https://example.org/e",
     ]
-    titles = ["Guide [v2]", "Notes", "Report", "Summary | Daily", "Appendix"]
+    titles = ["Guide [v2]", "Notes", "Report", "Summary | Daily", "Appendix <draft>"]
     sources = [
         {"url": url, "title": title} for url, title in zip(urls, titles, strict=True)
     ]
+    final_sources = [{"url": urls[1], "title": "Final notes"}]
     answer = (
-        "Findings [1][2] [4]. Details [2] [3] [5].\n\n`a[1][2]`\n\n```js\na[1][2]\n```"
+        "Findings [1][2] [4]. Details [2] [3] [5].\n\n"
+        "`a[1][2]` and ``a`[1][2]`` and `a\n[1][2]`.\n\n"
+        "```js\na[1][2]"
     )
     expected = r"""Findings [1] [2] [4]. Details [2] [3] [5].
 
-`a[1][2]`
+`a[1][2]` and ``a`[1][2]`` and `a
+[1][2]`.
 
 ```js
 a[1][2]
@@ -208,10 +212,10 @@ a[1][2]
 ## Sources
 
 1. [Guide \[v2\]][1]
-2. [Notes][2]
+2. [Final notes][2]
 3. [Report][3]
 4. [Summary \| Daily][4]
-5. [Appendix][5]
+5. [Appendix \<draft\>][5]
 
 [1]: <https://example.org/a(b)?x=1&y=2#part>
 [2]: <https://example.org/b>
@@ -233,27 +237,39 @@ a[1][2]
             "**/marked.min.js",
             lambda route: route.fulfill(
                 content_type="application/javascript",
-                body="window.marked = {parse: text => text};",
+                body="window.marked = {parse: text => text, lexer: () => ({links: {}})};",
             ),
         )
         page.goto("http://portal.test/")
         copy = page.locator("#copyAnswer")
+        requests = []
 
         def respond(route):
+            requests.append(route.request.url)
             expect(copy).to_be_hidden()
+            if len(requests) == 1:
+                page.locator(".recent-item").first.dispatch_event("click")
             events = [
                 {"type": "sources_pending", "sources": sources},
-                {"type": "done", "result": answer, "sources": urls},
+                {"type": "sources_pending", "sources": sources[-1:]},
+                {
+                    "type": "done",
+                    "result": answer,
+                    "sources": urls,
+                    "source_details": final_sources,
+                },
             ]
             route.fulfill(
                 content_type="text/event-stream",
                 body="".join(f"data: {json.dumps(event)}\n\n" for event in events),
             )
 
+        page.route("http://portal.test/ask", respond)
         page.route("http://portal.test/ask/deep", respond)
         page.locator("#queryInput").fill("first query")
         page.locator("#deepBtn").click()
         copy.click()
+        expect(page.get_by_role("link", name=titles[-1])).to_be_visible()
         copied = page.evaluate("window.copied")
         assert copied == expected
         links = [
@@ -263,12 +279,33 @@ a[1][2]
             if child.type == "link_open"
         ]
         assert links == [urls[i - 1] for i in (1, 2, 4, 2, 3, 5)] + urls
-        answer = "No references"
+
+        answer = "[1]: <https://example.org/old>\n\nUpdated finding [1]."
+        urls = ["https://example.org/new"]
+        final_sources = [{"url": urls[0], "title": "New source"}]
         sources = []
-        urls = []
+        parsed = {}
+        MarkdownIt("commonmark").parse(answer, parsed)
+        page.evaluate(
+            "links => { window.marked.lexer = () => ({links}); }", parsed["references"]
+        )
         page.locator("#queryInput").fill("second query")
+        page.locator("#deepBtn").click()
+        copy.click()
+        copied = page.evaluate("window.copied")
+        assert copied.startswith(f"[1]: <{urls[0]}>\n\n{answer}")
+        assert "1. [New source][1]" in copied
+        parsed = {}
+        MarkdownIt("commonmark").parse(copied, parsed)
+        assert parsed["references"]["1"]["href"] == urls[0]
+
+        answer = "No references"
+        urls = []
+        final_sources = []
+        page.locator("#queryInput").fill("third query")
         page.locator("#deepBtn").click()
         expect(page.locator("#answerArea")).to_have_text(answer)
         copy.click()
         assert page.evaluate("window.copied") == answer
+        assert requests == ["http://portal.test/ask/deep"] * 3
         browser.close()

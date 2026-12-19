@@ -321,6 +321,7 @@
 
   let currentCitations = {};
   let fullAnswerText = '';
+  const sourceTitles = new Map();
 
   // ── Markdown renderer (uses marked library) ──
   function renderMarkdown(text) {
@@ -449,10 +450,11 @@
         updateSourceStatus(event.url, 'done');
         break;
       case 'sources':
-        // Agent sends sources at end; only render if sources_pending wasn't already sent
+        // Ask sends source objects. Deep Research sends URL strings.
+        const srcObjs = event.sources.map(source => typeof source === 'string'
+          ? { url: source } : source);
+        rememberSourceTitles(srcObjs);
         if (sourcesList.children.length === 0) {
-          // Build source objects from URL list
-          const srcObjs = event.sources.map(url => ({ url, title: url, relevance: '' }));
           renderSources(srcObjs);
         }
         break;
@@ -465,17 +467,34 @@
     }
   }
 
+  function rememberSourceTitles(sources) {
+    for (const { url, title } of sources) {
+      if (typeof title === 'string' && title.trim() && title.trim() !== url) {
+        sourceTitles.set(url, title.trim());
+      }
+    }
+  }
+
+  function isHttpSourceUrl(url) {
+    return typeof url === 'string' && /^https?:\/\/[^\s<>\\]+$/i.test(url) && URL.canParse(url);
+  }
+
   function renderSources(sources) {
+    rememberSourceTitles(sources);
     sourcesList.innerHTML = '';
     sources.forEach((s, i) => {
       const el = document.createElement('div');
       el.className = 'source-item';
       el.id = `src-${i}`;
       el.setAttribute('data-url', s.url);
-      el.innerHTML = `
-        <span class="status loading"></span>
-        <a href="${s.url}" target="_blank" rel="noopener">${s.title || s.url}</a>
-      `;
+      const status = document.createElement('span');
+      status.className = 'status loading';
+      const link = document.createElement('a');
+      if (isHttpSourceUrl(s.url)) link.href = s.url;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = s.title || s.url;
+      el.append(status, link);
       sourcesList.appendChild(el);
     });
   }
@@ -512,39 +531,63 @@
     manualCopy.value = '';
   }
 
+  function separateAdjacentCitations(markdown, linkedCitations) {
+    // A code span can cross a line break and contain shorter runs of backticks.
+    const inline = /\\[^\r\n]|(?<!`)(`+)(?!`)(?:[^\r\n]|\r?\n(?![ \t]*\r?\n))*?(?<!`)\1(?!`)|\[(\d+)\](?=\[(\d+)\])/g;
+    const separate = text => text.replace(inline, (marker, code, a, b) =>
+      !code && linkedCitations.has(a) && linkedCitations.has(b) ? marker + ' ' : marker);
+    let fence = '';
+    let paragraph = '';
+    let answer = '';
+    for (const line of markdown.split(/(?<=\n)/)) {
+      const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)/);
+      if (fence) {
+        answer += line;
+        if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
+      } else if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'))) {
+        fence = delimiter[1];
+        answer += separate(paragraph) + line;
+        paragraph = '';
+      } else if (!line.trim() || (!paragraph && /^(?:    |\t)/.test(line))) {
+        answer += separate(paragraph) + line;
+        paragraph = '';
+      } else {
+        paragraph += line;
+      }
+    }
+    // An unclosed fence extends to EOF. Close it before appending sources.
+    return answer + separate(paragraph) + (fence ? '\n' + fence : '');
+  }
+
   function markdownWithSources() {
-    const titles = new Map(Array.from(sourcesList.querySelectorAll('.source-item'),
-      item => [item.dataset.url, item.querySelector('a')?.textContent.trim()]));
     const sources = [];
     const definitions = [];
+    const linkedCitations = new Set();
     for (const [index, url] of Object.entries(currentCitations)) {
-      if (!/^https?:\/\/[^\s<>\\]+$/i.test(url)) continue;
-      const title = titles.get(url);
-      const label = (title && title !== url ? title : url.split('/')[2]).replace(/\s+/g, ' ')
+      if (!isHttpSourceUrl(url)) continue;
+      const label = (sourceTitles.get(url) ?? url.split('/')[2]).replace(/\s+/g, ' ')
         .replace(/[\\[\]*_`<>&~|]/g, '\\$&');
       // Markdown renumbers ordered lists, so keep sparse citation numbers explicit.
       sources.push(index + '. [' + label + '][' + index + ']');
       const destination = url.replace(/&(?=(?:#\d+|#x[\da-f]+|[a-z][\da-z]+);)/gi, '&amp;');
       definitions.push('[' + index + ']: <' + destination + '>');
+      linkedCitations.add(index);
     }
     if (!sources.length) return fullAnswerText;
     const numbered = sources.every((line, i) => line.startsWith((i + 1) + '. '))
       ? sources : sources.map(line => '- ' + line.replace('.', '\\.'));
     // Adjacent [1][2] would otherwise be a single link to source 2.
-    let fence = null;
-    const answer = fullAnswerText.split('\n').map(line => {
-      const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
-      if (fence) {
-        if (delimiter && delimiter[1].startsWith(fence) && !delimiter[2].trim()) fence = null;
-        return line;
-      }
-      if (delimiter) fence = delimiter[1];
-      if (fence || /^(?:    |\t)/.test(line)) return line;
-      return line.replace(/(`+)[^`]*?\1|\[(\d+)\](?=\[(\d+)\])/g,
-        (marker, code, a, b) => !code && currentCitations[a] && currentCitations[b]
-          ? marker + ' ' : marker);
-    }).join('\n');
-    return [answer, '## Sources', numbered.join('\n'), definitions.join('\n')].join('\n\n');
+    const answer = separateAdjacentCitations(fullAnswerText, linkedCitations);
+    const parts = [answer, '## Sources', numbered.join('\n')];
+    const existingDefinitions = marked.lexer(fullAnswerText).links;
+    const references = definitions.join('\n');
+    // CommonMark uses the first definition when labels collide.
+    if ([...linkedCitations].some(index => Object.hasOwn(existingDefinitions, index))) {
+      parts.unshift(references);
+    } else {
+      parts.push(references);
+    }
+    return parts.join('\n\n');
   }
 
   copyAnswer.addEventListener('click', async () => {
@@ -584,6 +627,7 @@
       // Agent endpoint format: sources is array of URL strings
       event.sources.forEach((url, i) => { currentCitations[String(i + 1)] = url; });
     }
+    if (event.source_details) rememberSourceTitles(event.source_details);
 
     // Render markdown to HTML
     answerArea.innerHTML = renderMarkdown(fullAnswerText);
@@ -596,8 +640,6 @@
 
     // Hide phase indicator — research is done
     phaseIndicator.style.display = 'none';
-
-    setLoading(false);
   }
 
   function showError(content) {
@@ -606,7 +648,6 @@
     message.textContent = `Error: ${content}`;
     answerArea.replaceChildren(message);
     phaseIndicator.style.display = 'none';
-    setLoading(false);
   }
 
   function setLoading(loading, mode = 'ask') {
@@ -626,13 +667,14 @@
   // ── Shared query entry point ──
   async function startQuery(mode = 'ask') {
     const query = input.value.trim();
-    if (!query) return;
+    if (!query || askBtn.disabled) return;
 
     resetCopy();
     copyAnswer.hidden = true;
     hero.classList.add('has-results');
     results.classList.add('active');
     sourcesList.innerHTML = '';
+    sourceTitles.clear();
     fullAnswerText = '';
     answerArea.innerHTML = '<span class="cursor">|</span>';
     phaseIndicator.style.display = 'none';
