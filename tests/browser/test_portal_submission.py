@@ -35,6 +35,16 @@ def test_query_submission_without_navigation(browser_name, entry):
                     {"type": "token", "content": "Research result"},
                     {"type": "done", "result": "Research result", "sources": []},
                 ]
+                if entry == "ask":
+                    events[1] = {
+                        "type": "done",
+                        "answer": "**Answer** [3]",
+                        "citations": [{"index": 3, "url": "https://example.org/"}],
+                    }
+                elif entry == "deep":
+                    events[1].update(
+                        result="**Answer** [1]", sources=["https://example.org/"]
+                    )
                 # A token-only stream followed by the protocol sentinel is also terminal.
                 stream = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
                 if entry == "recent":
@@ -53,6 +63,11 @@ def test_query_submission_without_navigation(browser_name, entry):
             "localStorage.setItem('groktocrawl_recent', JSON.stringify(['test query']));"
         )
         page.goto("http://portal.test/")
+        copy = page.get_by_role("button", name="Copy Markdown with sources")
+        expect(copy).to_be_hidden()
+        page.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+            value: {writeText: async text => {window.copied = text}}
+        })""")
         navigations = []
         page.on("framenavigated", lambda frame: navigations.append(frame.url))
         page.locator("#queryInput").fill("test query")
@@ -63,7 +78,21 @@ def test_query_submission_without_navigation(browser_name, entry):
         else:
             page.locator("#deepBtn" if entry == "deep" else "#askBtn").click()
 
-        expect(page.locator("#answerArea")).to_have_text("Research result")
+        expected = "Research result"
+        if entry in ("ask", "deep"):
+            index = 3 if entry == "ask" else 1
+            expected = f"**Answer** [{index}]"
+        expect(page.locator("#answerArea")).to_have_text(expected)
+        if entry in ("ask", "deep"):
+            expected += f"\n\n## Sources\n\n- [{index}] <https://example.org/>"
+        copy.click()
+        expect(page.locator("#copyStatus")).to_have_text("Copied")
+        assert page.evaluate("window.copied") == expected
+        page.evaluate(
+            "() => { navigator.clipboard.writeText = async () => {throw Error()} }"
+        )
+        copy.click()
+        expect(page.locator("#manualCopy")).to_have_value(expected)
         expect(page.locator("#deepBtn")).to_be_enabled()
         expect(page.locator("#askBtn")).to_be_enabled()
         assert len(requests) == 1

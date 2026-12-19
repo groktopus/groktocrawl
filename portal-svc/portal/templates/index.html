@@ -129,6 +129,21 @@
   .results { display: none; width: 100%; margin-top: 16px; }
   .results.active { display: block; }
 
+  #copyAnswer {
+    margin-top: 4px;
+    width: 40px;
+    height: 40px;
+    vertical-align: middle;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    color: #bbb;
+    cursor: pointer;
+  }
+  #copyAnswer:hover, #copyAnswer:focus-visible { background: #292929; color: white; }
+  #copyStatus { font-size: 0.85rem; color: #bbb; }
+  #manualCopy { width: 100%; }
+
   .answer-area {
     background: #1a1a1a;
     border-radius: 8px;
@@ -262,6 +277,16 @@
     <div class="answer-area" id="answerArea">
       <span class="cursor">|</span>
     </div>
+    <button type="button" id="copyAnswer" hidden
+            aria-label="Copy Markdown with sources" title="Copy Markdown with sources">
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"
+           fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <rect x="8" y="8" width="13" height="13" rx="3"/>
+        <path d="M5 16a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3h8a2 2 0 0 1 2 2"/>
+      </svg>
+    </button>
+    <span id="copyStatus" role="status"></span>
+    <textarea id="manualCopy" aria-label="Markdown with sources" rows="5" readonly hidden></textarea>
     <div class="sources-panel" id="sourcesPanel">
       <h3>Sources</h3>
       <div id="sourcesList"></div>
@@ -473,6 +498,43 @@
     }
   }
 
+  const copyAnswer = document.getElementById('copyAnswer');
+  const copyStatus = document.getElementById('copyStatus');
+  const manualCopy = document.getElementById('manualCopy');
+  let copyAttempt = 0;
+  let copyTimer;
+
+  function resetCopy() {
+    copyAttempt++;
+    clearTimeout(copyTimer);
+    copyStatus.textContent = '';
+    manualCopy.hidden = true;
+    manualCopy.value = '';
+  }
+
+  copyAnswer.addEventListener('click', async () => {
+    resetCopy();
+    const attempt = copyAttempt;
+    const sources = Object.entries(currentCitations)
+      .map(([index, url]) => `- [${index}] <${url}>`);
+    const markdown = sources.length
+      ? fullAnswerText + '\n\n## Sources\n\n' + sources.join('\n')
+      : fullAnswerText;
+    try {
+      await navigator.clipboard.writeText(markdown);
+      if (attempt !== copyAttempt) return;
+      copyStatus.textContent = 'Copied';
+      copyTimer = setTimeout(resetCopy, 2000);
+    } catch {
+      if (attempt !== copyAttempt) return;
+      copyStatus.textContent = 'Copy the selected Markdown manually.';
+      manualCopy.value = markdown;
+      manualCopy.hidden = false;
+      manualCopy.focus();
+      manualCopy.select();
+    }
+  });
+
   function finishAnswer(event) {
     // If we have the full answer in the done event, use that
     if (event.answer) {
@@ -494,6 +556,8 @@
 
     // Render markdown to HTML
     answerArea.innerHTML = renderMarkdown(fullAnswerText);
+
+    copyAnswer.hidden = !fullAnswerText.trim();
 
     // Mark sources as done
     const items = sourcesList.querySelectorAll('.status');
@@ -533,6 +597,8 @@
     const query = input.value.trim();
     if (!query) return;
 
+    resetCopy();
+    copyAnswer.hidden = true;
     hero.classList.add('has-results');
     results.classList.add('active');
     sourcesList.innerHTML = '';
