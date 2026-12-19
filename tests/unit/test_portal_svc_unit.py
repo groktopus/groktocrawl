@@ -536,3 +536,83 @@ def test_research_requires_origin_with_shared_key(monkeypatch, tmp_path, path):
         result = client.post(path, data={"query": "hello"})
     assert result.status_code == 403
     async_client.assert_not_called()
+
+
+def test_retained_workspace_uses_proxy_identity_and_rejects_untrusted_requests(
+    monkeypatch, tmp_path
+):
+    from common.portal_owner import (
+        OWNER_TOKEN_HEADER,
+        PROXY_TOKEN_HEADER,
+        SUBJECT_HEADER,
+    )
+
+    owner_token = "fixture-owner-token-for-agent-bridge"
+    proxy_token = "fixture-token-for-signed-in-ingress"
+    for name, value in (
+        ("PORTAL_AGENT_API_KEY_FILE", "fixture-agent-key"),
+        ("PORTAL_RESEARCH_PROXY_TOKEN_FILE", proxy_token),
+        ("PORTAL_RESEARCH_OWNER_TOKEN_FILE", owner_token),
+    ):
+        file = tmp_path / name
+        file.write_text(value)
+        monkeypatch.setenv(name, str(file))
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS", "true")
+    monkeypatch.setenv("PORTAL_PUBLIC_ORIGIN", "https://portal.test")
+    proof = {SUBJECT_HEADER: "alice", PROXY_TOKEN_HEADER: proxy_token}
+    forged = {SUBJECT_HEADER: "alice", "Authorization": "Bearer caller-key"}
+    workspace = "/workspace/api/workspace"
+    action = "/workspace/action/research/known-root"
+    mock = AsyncMock(spec=httpx.AsyncClient)
+    mock.__aenter__.return_value = mock
+    mock.get.return_value = httpx.Response(200, json={"items": []})
+    mock.request.return_value = httpx.Response(202, json={"state": "deleted"})
+    with patch("portal.app.httpx.AsyncClient", return_value=mock):
+        assert client.get("/workspace", headers=forged).status_code == 403
+        assert client.get(workspace, headers=forged).status_code == 403
+        assert (
+            client.get(
+                workspace, headers=[*proof.items(), (SUBJECT_HEADER, "bob")]
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                workspace, headers=[*proof.items(), (PROXY_TOKEN_HEADER, proxy_token)]
+            ).status_code
+            == 403
+        )
+        assert (
+            client.get(
+                workspace, headers={**proof, OWNER_TOKEN_HEADER: owner_token}
+            ).status_code
+            == 403
+        )
+        assert client.delete(action, headers=proof).status_code == 403
+        assert (
+            client.delete(
+                action, headers={**proof, "Origin": "https://unrelated.test"}
+            ).status_code
+            == 403
+        )
+        mock.get.assert_not_called()
+        mock.request.assert_not_called()
+        response = client.get(workspace, headers={**forged, **proof})
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        expected = {
+            "Authorization": "Bearer fixture-agent-key",
+            SUBJECT_HEADER: "alice",
+            OWNER_TOKEN_HEADER: owner_token,
+        }
+        assert mock.get.call_args.kwargs["headers"] == expected
+        assert (
+            client.delete(
+                action, headers={**proof, "Origin": "https://portal.test"}
+            ).status_code
+            == 202
+        )
+        assert mock.request.call_args.kwargs["headers"] == expected
+        monkeypatch.delenv("PORTAL_RESEARCH_PROXY_TOKEN_FILE")
+        assert client.get(workspace, headers={**forged, **proof}).status_code == 503
+        assert mock.get.call_count == 1

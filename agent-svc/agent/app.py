@@ -30,6 +30,7 @@ from .experimental.portal_startup import start_portal_presentation
 from .health import check_all
 from .llm import LLMClient
 from .models import ErrorDetail, ErrorResponse
+from .portal_owner import retained_owner_middleware
 from .rate_limiter import SlidingWindowRateLimiter, build_rate_limiter
 from .research_memory import (
     DEFAULT_SWEEP_INTERVAL_SECONDS,
@@ -347,7 +348,7 @@ def create_app() -> FastAPI:
         # Update queue depth gauge before exporting
         try:
             active_jobs = app.state.job_store.list_active_jobs(
-                status="processing", limit=1000
+                status="processing", limit=1000, include_portal_owned=True
             )
             METRICS.gauge("queue_depth", "Current number of processing jobs").set(
                 value=float(len(active_jobs))
@@ -409,6 +410,8 @@ def create_app() -> FastAPI:
                 details=details_list,
             ).model_dump(),
         )
+
+    app.middleware("http")(retained_owner_middleware)
 
     # ── Include API router with auth dependency ─────────────────
     app.include_router(router, dependencies=[Depends(verify_api_key)])

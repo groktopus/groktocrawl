@@ -377,3 +377,17 @@ class TestJobStore:
         meta = store.get_job(jid)
         assert meta["status"] == "failed"
         assert meta["error"] == "Error"
+
+
+def test_private_archive_jobs_are_excluded_from_legacy_job_access(store):
+    from agent.routes._helpers import get_public_job
+
+    private = store.create_job("offline_export", payload={"portal_owned": True})
+    caller = store.create_job("offline_export", payload={})
+    assert get_public_job(store, private) is None
+    assert get_public_job(store, caller)["id"] == caller
+    assert [job["id"] for job in store.list_active_jobs()] == [caller]
+    assert len(store.list_active_jobs(include_portal_owned=True)) == 2
+    assert not store.cancel_job(private)
+    assert store.get_job(private)["status"] == "processing"
+    assert store.cancel_job(caller)

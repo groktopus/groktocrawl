@@ -196,6 +196,7 @@ dev = [
     "vulture>=2.16",
 ]
 fast-tests = [
+    "markdown-it-py>=4.0",
     "pytest>=8.0",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",
