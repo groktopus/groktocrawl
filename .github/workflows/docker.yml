@@ -587,7 +587,7 @@ jobs:
         run: |
           set -euo pipefail
           seed_container="${COMPOSE_PROJECT_NAME}-research-inputs"
-          trap 'docker rm -f "$seed_container" >/dev/null 2>&1 || true' EXIT
+          trap 'docker rm -f -v "$seed_container" >/dev/null 2>&1 || true' EXIT
           for volume in ci_research_secret ci_research_init; do
             docker volume create \
               --label "com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
@@ -1283,7 +1283,7 @@ jobs:
         run: |
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           trap 'docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" >/dev/null 2>&1 || true; rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"' EXIT
-          docker rm -f "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
+          docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
           # Include every profile started by this job. Omitting fixture (or
           # indexing) leaves those services outside the Compose teardown set;
           # their restart policy can bring them back after a runner reboot.
