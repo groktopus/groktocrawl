@@ -540,12 +540,20 @@
     let paragraph = '';
     let answer = '';
     for (const line of markdown.split(/(?<=\n)/)) {
-      const delimiter = line.match(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)/);
+      // A fence may start on the same line as a list marker or inside a quote.
+      const quote = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] || '';
+      const body = line.slice(quote.length);
+      if (fence && (quote.length === 0 && fence.quoted ||
+          body.trim() && !body.startsWith(fence.indent))) fence = null;
       if (fence) {
         answer += line;
-        if (delimiter?.[1].startsWith(fence) && !delimiter[2].trim()) fence = '';
-      } else if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'))) {
-        fence = delimiter[1];
+        const close = body.slice(fence.indent.length).trimEnd().replace(/^ {0,3}/, '');
+        if (close.startsWith(fence.marker) && /^(`+|~+)$/.test(close)) fence = null;
+        continue;
+      }
+      const delimiter = body.match(/^( {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+)? {0,3}(`{3,}|~{3,})([^\r\n]*)/);
+      if (delimiter && (delimiter[2][0] === '~' || !delimiter[3].includes('`'))) {
+        fence = { marker: delimiter[2], quoted: !!quote, indent: ' '.repeat((delimiter[1] || '').length) };
         answer += separate(paragraph) + line;
         paragraph = '';
       } else if (!line.trim() || (!paragraph && /^(?:    |\t)/.test(line))) {
@@ -556,7 +564,9 @@
       }
     }
     // An unclosed fence extends to EOF. Close it before appending sources.
-    return answer + separate(paragraph) + (fence ? '\n' + fence : '');
+    const close = fence && !fence.quoted && !fence.indent
+      ? (markdown.endsWith('\n') ? '' : '\n') + fence.marker : '';
+    return answer + separate(paragraph) + close;
   }
 
   function markdownWithSources() {

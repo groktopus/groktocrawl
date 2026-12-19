@@ -198,12 +198,24 @@ def test_copied_markdown_references(browser_name):
     answer = (
         "Findings [1][2] [4]. Details [2] [3] [5].\n\n"
         "`a[1][2]` and ``a`[1][2]`` and `a\n[1][2]`.\n\n"
-        "```js\na[1][2]"
+        "- ```\n  before\n\n  [1][2]\n  ```\n\n"
+        "> ~~~\n> [1][2]\n> ~~~\n\n"
+        "```js\na[1][2]\n"
     )
     expected = r"""Findings [1] [2] [4]. Details [2] [3] [5].
 
 `a[1][2]` and ``a`[1][2]`` and `a
 [1][2]`.
+
+- ```
+  before
+
+  [1][2]
+  ```
+
+> ~~~
+> [1][2]
+> ~~~
 
 ```js
 a[1][2]
