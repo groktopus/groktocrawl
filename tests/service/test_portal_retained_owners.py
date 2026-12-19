@@ -19,6 +19,8 @@ from tests.service.test_experimental_research_runs import (
     _wait_for_terminal,
 )
 
+pytestmark = pytest.mark.asyncio
+
 research_app = research_cases.app
 
 PREFIX = "/experimental/research/v1"
