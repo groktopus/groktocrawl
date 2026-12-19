@@ -2,6 +2,34 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.3.0](https://github.com/groktopus/groktocrawl/compare/v1.2.0...v1.3.0) (2026-12-19)
+
+
+### Features
+
+* **portal:** copy completed Markdown answers with numbered sources ([d5285d8](https://github.com/groktopus/groktocrawl/commit/d5285d883e127ea663dae7d0e6f244662ff70558))
+
+
+### Bug Fixes
+
+* **portal:** keep nested code intact when copying adjacent citations ([ae287c0](https://github.com/groktopus/groktocrawl/commit/ae287c0d093b178651eac55bed21920661485c3e))
+* **portal:** link copied citations and source titles with Markdown references ([d8da0c2](https://github.com/groktopus/groktocrawl/commit/d8da0c27d048f78dba917872ec09956d28ef54b2))
+* **portal:** preserve copy references and source titles ([ee03952](https://github.com/groktopus/groktocrawl/commit/ee03952490f66e98dd0a472aa99d10278f75af55))
+* **portal:** restore angle-delimited references and test copied Markdown links ([18bf720](https://github.com/groktopus/groktocrawl/commit/18bf720ea18aedf6d57879992d683ab25ac9206f))
+* **portal:** use bare URLs in copied Markdown reference definitions ([b383e0f](https://github.com/groktopus/groktocrawl/commit/b383e0f3f3109f431c0cae21a91c8ddfba47753c))
+
+
+### Documentation
+
+* define retained portal research contracts and baseline ([9eb3666](https://github.com/groktopus/groktocrawl/commit/9eb3666e325a2ee38556854587242de3d5f738cc))
+* mark context, decision and consequences in ADR-0092 ([89aa6a2](https://github.com/groktopus/groktocrawl/commit/89aa6a2a12dba28cf052be05a5d5d350a428bc90))
+* require justified workload limits and correct the session import decision ([#851](https://github.com/groktopus/groktocrawl/issues/851)) ([5ef7b28](https://github.com/groktopus/groktocrawl/commit/5ef7b28f3b263d2173c473756af04a8af61571ab))
+
+
+### Tests
+
+* **portal:** require expected model scenarios and size held-out quality checks ([da34409](https://github.com/groktopus/groktocrawl/commit/da34409be046c40eadc27e51fbb6712dc92b9582))
+
 ## [1.2.0](https://github.com/groktopus/groktocrawl/compare/v1.1.0...v1.2.0) (2026-12-18)
 
 
