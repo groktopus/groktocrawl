@@ -26,6 +26,7 @@ from .auth import (
 )
 from .browser_metrics import BrowserMetricsRelay
 from .exceptions import GroktoCrawlError, RateLimitedError
+from .experimental.portal_startup import start_portal_presentation
 from .health import check_all
 from .llm import LLMClient
 from .models import ErrorDetail, ErrorResponse
@@ -295,6 +296,14 @@ def create_app() -> FastAPI:
             }
             if not ready and result["status"] == "ok":
                 result["status"] = "degraded"
+        if hasattr(app.state, "portal_presentation_detail"):
+            ready = app.state.portal_presentation_ready
+            result.setdefault("checks", {})["portal_presentation_schema"] = {
+                "status": "ok" if ready else "degraded",
+                "detail": app.state.portal_presentation_detail,
+            }
+            if not ready and result["status"] == "ok":
+                result["status"] = "degraded"
         # Record health check outcomes as metrics
         dh_gauge = METRICS.gauge(
             "dependency_health",
@@ -430,6 +439,8 @@ def create_app() -> FastAPI:
                 from .experimental.offline_startup import start_offline
 
                 await start_offline(app, target)
+
+        await start_portal_presentation(app)
 
         if is_enabled("experimental_research_runs") and is_enabled(
             "experimental_research_durable"

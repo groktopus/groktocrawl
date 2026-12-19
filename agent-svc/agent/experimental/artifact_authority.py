@@ -12,6 +12,13 @@ from typing import Any
 from uuid import UUID
 
 from .offline_storage import OfflineStorage
+from .portal_presentation import PortalPresentation, PortalPresentationDraft
+from .portal_presentation_store import (
+    decode_presentation,
+    encode_presentation,
+    insert_presentation,
+    verify_presentation_replay,
+)
 from .source_store import StorageConflictError
 
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -168,6 +175,8 @@ class ArtifactAuthority(OfflineStorage):
         evidence: Mapping[str, tuple[bytes, str]] | None = None,
         knowledge: bytes | None = None,
         captures: dict[str, str] | None = None,
+        *,
+        presentation: PortalPresentationDraft | None = None,
     ) -> RetainedArtifactSet:
         manifest_digest, retained, set_digest, total = self._validate(
             manifest, artifacts
@@ -204,6 +213,17 @@ class ArtifactAuthority(OfflineStorage):
         if len(evidence) > 1000 or total + evidence_total > MAX_SET_BYTES:
             raise ValueError("artifact and evidence byte limit exceeded")
         total += evidence_total
+        if presentation is not None:
+            if objective is not None and objective != presentation.objective:
+                raise ValueError(
+                    "portal presentation objective differs from retained knowledge"
+                )
+            if any(
+                source.snapshot_id is not None and source.snapshot_id not in evidence
+                for source in presentation.sources
+            ):
+                raise ValueError("portal presentation refers to an uncommitted source")
+            objective = presentation.objective
         async with self._transaction() as conn:
             version = await (
                 await conn.execute(
@@ -212,20 +232,23 @@ class ArtifactAuthority(OfflineStorage):
             ).fetchall()
             if version not in ([{"version": 14}], [{"version": 15}], [{"version": 16}]):
                 raise StorageConflictError("artifact authority schema unavailable")
-            if (evidence or knowledge is not None) and version != [{"version": 16}]:
+            if (
+                evidence or knowledge is not None or presentation is not None
+            ) and version != [{"version": 16}]:
                 raise StorageConflictError("evidence authority migration required")
             prior = await (
                 await conn.execute(
-                    "SELECT research_id,artifact_set_id,set_digest,deleted FROM research_staging.research_artifact_sets WHERE scope_id=%s AND (research_id=%s OR run_id=%s) FOR UPDATE",
+                    "SELECT research_id,run_id,artifact_set_id,set_digest,deleted,committed_at,expires_at FROM research_staging.research_artifact_sets WHERE scope_id=%s AND (research_id=%s OR run_id=%s) FOR UPDATE",
                     (scope, research, run),
                 )
             ).fetchone()
             if prior is not None:
                 if prior["deleted"] or (
                     prior["research_id"],
+                    prior["run_id"],
                     prior["artifact_set_id"],
                     prior["set_digest"],
-                ) != (research, artifact_set, set_digest):
+                ) != (research, run, artifact_set, set_digest):
                     raise StorageConflictError("artifact set replay changed")
                 if evidence:
                     stored = await (
@@ -253,9 +276,14 @@ class ArtifactAuthority(OfflineStorage):
                         or existing["knowledge_digest"] != _sha256(knowledge)
                     ):
                         raise StorageConflictError("knowledge replay changed")
+                if presentation is not None:
+                    body = encode_presentation(presentation, research, run, prior)
+                    await verify_presentation_replay(
+                        conn, scope, research, presentation, body
+                    )
                 return await self._read(conn, scope, research)
-            await conn.execute(
-                "INSERT INTO research_staging.research_artifact_sets(scope_id,research_id,run_id,artifact_set_id,manifest,manifest_digest,set_digest,total_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+            cur = await conn.execute(
+                "INSERT INTO research_staging.research_artifact_sets(scope_id,research_id,run_id,artifact_set_id,manifest,manifest_digest,set_digest,total_bytes) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING committed_at,expires_at",
                 (
                     scope,
                     research,
@@ -291,6 +319,18 @@ class ArtifactAuthority(OfflineStorage):
                 )
             if captures and knowledge:
                 await self.bind_html(conn, scope, research, captures, knowledge)
+            if presentation is not None:
+                lifetime = await cur.fetchone()
+                assert lifetime is not None
+                encoded = encode_presentation(presentation, research, run, lifetime)
+                if total + len(encoded) > MAX_SET_BYTES:
+                    raise ValueError("combined portal result byte limit exceeded")
+                await insert_presentation(conn, scope, research, presentation, encoded)
+                await conn.execute(
+                    "UPDATE research_staging.research_artifact_sets "
+                    "SET objective=%s,total_bytes=%s WHERE scope_id=%s AND research_id=%s",
+                    (objective, total + len(encoded), scope, research),
+                )
             return RetainedArtifactSet(
                 scope,
                 research,
@@ -537,6 +577,68 @@ class ArtifactAuthority(OfflineStorage):
                     (scope, limit, offset),
                 )
             ).fetchall()
+
+    async def read_portal_presentation(
+        self, scope: UUID, research: UUID
+    ) -> PortalPresentation | None:
+        """Read a checked v1 presentation, or None for an older completed root."""
+        async with self._transaction(read=True) as conn:
+            row = await (
+                await conn.execute(
+                    """
+                    SELECT a.research_id,a.run_id,a.committed_at,a.expires_at,
+                           a.deleted,a.expires_at>now() AS live,
+                           p.version,p.profile,p.admitted_at,p.body,p.digest
+                    FROM research_staging.research_artifact_sets a
+                    LEFT JOIN research_staging.portal_presentations p USING(scope_id,research_id)
+                    WHERE a.scope_id=%s AND a.research_id=%s
+                    """,
+                    (scope, research),
+                )
+            ).fetchone()
+            if row is None:
+                raise ArtifactLifecycleError(404)
+            if row["deleted"] or not row["live"]:
+                raise ArtifactLifecycleError(410)
+            return decode_presentation(row) if row["body"] is not None else None
+
+    async def list_portal_retained(
+        self, scope: UUID, *, limit: int, offset: int
+    ) -> list[dict[str, Any]]:
+        """Return recent scoped roots and small metadata without loading answer bytes."""
+        if not 1 <= limit <= 101 or not 0 <= offset <= 100_000:
+            raise ValueError("invalid authority page")
+        async with self._transaction(read=True) as conn:
+            return await (
+                await conn.execute(
+                    """
+                    SELECT a.research_id,a.run_id,a.set_digest,a.objective,
+                           a.committed_at,a.expires_at,p.profile,p.admitted_at
+                    FROM research_staging.research_artifact_sets a
+                    LEFT JOIN research_staging.portal_presentations p USING(scope_id,research_id)
+                    WHERE a.scope_id=%s AND NOT a.deleted AND a.expires_at>now()
+                    ORDER BY a.committed_at DESC,a.run_id LIMIT %s OFFSET %s
+                    """,
+                    (scope, limit, offset),
+                )
+            ).fetchall()
+
+    async def expire_portal_presentations(self) -> None:
+        """Clean a bounded batch through the same fence as explicit deletion."""
+        async with self._transaction(read=True) as conn:
+            candidates = await (
+                await conn.execute(
+                    """
+                    SELECT a.scope_id,a.research_id
+                    FROM research_staging.research_artifact_sets a
+                    JOIN research_staging.portal_presentations p USING(scope_id,research_id)
+                    WHERE NOT a.deleted AND a.expires_at<=now()
+                    ORDER BY a.expires_at,a.scope_id,a.research_id LIMIT 25
+                    """
+                )
+            ).fetchall()
+        for row in candidates:
+            await self.delete(row["scope_id"], row["research_id"])
 
     async def lookup(
         self,
