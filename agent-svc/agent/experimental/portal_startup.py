@@ -10,7 +10,7 @@ from common.features import is_enabled
 
 from .artifact_authority import ArtifactAuthority
 from .migration_runner import migrate
-from .portal_presentation import FEATURE
+from .portal_presentation import FEATURE, portal_retention_days
 from .portal_schema import PORTAL_PRESENTATION_V1
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,11 @@ async def start_portal_presentation(app: Any) -> None:
         )
         return
 
+    try:
+        portal_retention_days()
+    except ValueError as exc:
+        state.portal_presentation_detail = str(exc)
+        return
     authority = ArtifactAuthority(dsn)
     try:
         async with asyncio.timeout(30):

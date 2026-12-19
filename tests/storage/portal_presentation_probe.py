@@ -1,6 +1,7 @@
 """Run against the disposable schema-16 database in the storage probe job."""
 
 import asyncio
+import os
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -110,11 +111,14 @@ async def main():
     evidence = {"source": (b"Original evidence\n", "text/markdown")}
     first = (uuid4(), uuid4(), uuid4())
     second = (uuid4(), uuid4(), uuid4())
-    for ids in (first, second):
-        async with authority.execution_lock(scope, ids[0]):
-            await authority.commit(
-                scope, *ids, manifest, artifacts, evidence=evidence, presentation=draft
-            )
+    os.environ.pop("PORTAL_RESEARCH_RETENTION_DAYS", None)
+    await authority.commit(
+        scope, *first, manifest, artifacts, evidence=evidence, presentation=draft
+    )
+    os.environ["PORTAL_RESEARCH_RETENTION_DAYS"] = "7"
+    await authority.commit(
+        scope, *second, manifest, artifacts, evidence=evidence, presentation=draft
+    )
     async with authority.execution_lock(scope, first[0]):
         await authority.commit(
             scope, *first, manifest, artifacts, evidence=evidence, presentation=draft

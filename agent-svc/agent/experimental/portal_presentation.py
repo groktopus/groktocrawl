@@ -1,5 +1,6 @@
 """Versioned, immutable presentation for portal research."""
 
+import os
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -17,6 +18,21 @@ from .source_scope import SourceScope, canonical_source_url
 
 FEATURE = "portal_retained_research_presentation"
 MAX_PRESENTATION_BYTES = 1024 * 1024
+
+
+def portal_retention_days() -> int:
+    """Read the bounded lifetime used for new portal publications."""
+    try:
+        days = int(os.getenv("PORTAL_RESEARCH_RETENTION_DAYS", "30"))
+    except ValueError as exc:
+        raise ValueError(
+            "Portal research retention must be an integer from 1 to 90 days"
+        ) from exc
+    if not 1 <= days <= 90:
+        raise ValueError(
+            "Portal research retention must be an integer from 1 to 90 days"
+        )
+    return days
 
 
 class PortalSource(BaseModel):

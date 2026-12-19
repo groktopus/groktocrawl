@@ -272,9 +272,12 @@ grant the runtime role SELECT, INSERT and DELETE on
 revision that can delete a research root. A PostgreSQL trigger removes only that
 root's presentation when either agent revision tombstones the root.
 
-Portal results inherit the effective PostgreSQL artifact expiry, normally 30
-days from commit. The presentation persists independently of the Valkey execution ledger.
-This storage upgrade alone does not enable the portal history interface. A bounded sweep cleans
+`PORTAL_RESEARCH_RETENTION_DAYS` controls new portal publications. Set it to an
+integer from 1 to 90 days. The default is 30 days from commit. Restart the
+agent after editing the setting. Existing results and caller-key retention keep
+their original expiry. The retained answer, evidence and exports share the
+same root expiry. The workspace reports the effective expiry and can reopen
+accepted presentations after the Valkey execution ledger expires. A bounded sweep cleans
 up expired portal publications while the extension is enabled. Existing
 evidence and archive retention controls continue to apply. Close delegated
 admissions before rolling back, keep the additive tables and retain a compatible
