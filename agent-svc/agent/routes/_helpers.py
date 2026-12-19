@@ -8,8 +8,7 @@ from typing import Any
 from fastapi import Request
 
 from agent.browser_client import browser_request_url, create_browser_client
-
-from ..store import JobStore, is_portal_owned_job
+from agent.store import JobStore, is_portal_owned_job
 
 logger = logging.getLogger(__name__)
 
