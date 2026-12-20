@@ -30,7 +30,7 @@ permissions:
 jobs:
   portal-browser-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     services:
       postgres:
         image: pgvector/pgvector@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
@@ -110,4 +110,21 @@ jobs:
         with:
           name: portal-browser-aa-evidence
           path: ${{ runner.temp }}/portal-browser-aa-*.json
+          if-no-files-found: error
+
+      - name: Compare Fast Ask with fresh v2 in Firefox and Chromium
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        env:
+          PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
+          DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
+          DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
+          PORTAL_FAST_ASK_COMPARISON_REPORT: ${{ runner.temp }}/portal-fast-ask-comparison
+        run: uv run --no-sync pytest tests/browser/portal_fast_ask_comparison.py --no-cov -n 0
+        timeout-minutes: 16
+      - name: Upload Fast Ask comparison evidence
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: portal-fast-ask-comparison-evidence
+          path: ${{ runner.temp }}/portal-fast-ask-comparison-*.json
           if-no-files-found: error

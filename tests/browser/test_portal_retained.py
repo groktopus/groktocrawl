@@ -568,6 +568,7 @@ def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
         assert page.evaluate("window.copiedMarkdown") == COPY
         assert ("GET", "workspace/new-1") not in fixture.requests
         assert not fixture.replay_requests
+        assert fixture.requests.count(("GET", "workspace")) == 1
         if outcome == "saved":
             page.evaluate(
                 "data => window.sendFrame('saved', data)", payload | {"state": "saved"}

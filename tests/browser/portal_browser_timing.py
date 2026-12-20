@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import sys
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from time import perf_counter
@@ -46,16 +47,45 @@ def capture_stages(monkeypatch, caplog):
     monkeypatch.setattr(portal_timing, "logger", logger)
 
 
-async def measure(browser, origin, case, twin, caplog):
+SOURCE_PAINT = """
+document.addEventListener('DOMContentLoaded', () => {
+    const sources = document.querySelector('#sources');
+    new MutationObserver(() => {
+        if (!sources.children.length || window.firstSourcePaint !== undefined) return;
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (sources.children.length && sources.getClientRects().length &&
+                window.firstSourcePaint === undefined) window.firstSourcePaint = performance.now();
+        }));
+    }).observe(sources, {childList: true});
+});
+"""
+
+
+def citation_mapping_digest(citations):
+    pairs = sorted((citation["index"], citation["url"]) for citation in citations)
+    return sha256(json.dumps(pairs).encode()).hexdigest()
+
+
+async def measure(
+    browser, origin, case, twin, caplog, *, on_usable=None, deadline=DEADLINE_SECONDS
+):
     context, page = await journey.open_browser_owner(
         browser, origin, "timing-" + uuid4().hex
     )
+    await page.add_init_script(SOURCE_PAINT)
     await page.add_init_script("""
         window.portalTiming = [];
         window.addEventListener('groktocrawl:portal-timing', event => {
             window.portalTiming.push(event.detail);
         });
     """)
+    direct_stream = []
+
+    def record_response(response):
+        if urlsplit(response.url).path.endswith("/ask-stream"):
+            direct_stream.append(response.status)
+
+    page.on("response", record_response)
     caplog.clear()
     twin.select(case)
     started = perf_counter()
@@ -63,10 +93,11 @@ async def measure(browser, origin, case, twin, caplog):
     run_id = None
     saved = None
     failure = None
+    citation_digest = None
     export_started = None
     started_at = None
     try:
-        async with asyncio.timeout(DEADLINE_SECONDS):
+        async with asyncio.timeout(deadline):
             await page.goto(origin)
             await page.get_by_role("textbox", name="Research question").fill(
                 case["query"]
@@ -83,6 +114,8 @@ async def measure(browser, origin, case, twin, caplog):
                 "window.portalTiming.find(event => event.stage === 'submit').runId"
             )
             copied = await journey.copy_result(page)
+            if on_usable is not None:
+                on_usable()
             await page.wait_for_function(
                 "window.portalTiming.some(event => event.stage === 'saved_ack')",
                 timeout=0,
@@ -103,6 +136,7 @@ async def measure(browser, origin, case, twin, caplog):
                 grading.GRADERS[grader](result, case)["pass"]
                 for grader in grading.applicable_graders(case)
             )
+            citation_digest = citation_mapping_digest(result["citations"])
             assert copied == presentation["copy_markdown"]
             export_started = await page.evaluate("performance.now()")
             _, archive = await journey.download_result(page)
@@ -129,13 +163,20 @@ async def measure(browser, origin, case, twin, caplog):
                 and metrics[event["stage"]] is None
             ):
                 metrics[event["stage"]] = round(event["time"] - started_at, 3)
+        sources_painted = await page.evaluate("window.firstSourcePaint ?? null")
+        metrics["first_sources"] = (
+            round(sources_painted - started_at, 3)
+            if sources_painted is not None and started_at is not None
+            else None
+        )
         transport = await page.evaluate("""() => performance.getEntriesByType('resource')
             .flatMap(entry => {
                 const url = new URL(entry.name);
                 if (url.origin !== location.origin) return [];
                 const [, route, id, action] = url.pathname.split('/').slice(2);
                 if (!id || !['runs', 'workspace'].includes(route)) return [];
-                return [{kind: action === 'events' ? 'replay' :
+                return [{kind: action === 'ask-stream' ? 'direct_stream' :
+                    action === 'events' ? 'replay' :
                     route === 'runs' ? 'status' : 'workspace',
                     elapsed_ms: entry.duration}];
             })""")
@@ -156,6 +197,8 @@ async def measure(browser, origin, case, twin, caplog):
     saved_ack = metrics["saved_ack"]
     return {
         "browser_ms": metrics,
+        "citation_mapping_digest": citation_digest,
+        "direct_stream_status": direct_stream,
         "combined_save_and_delivery_ms": (
             max(usable, saved_ack)
             if usable is not None and saved_ack is not None
