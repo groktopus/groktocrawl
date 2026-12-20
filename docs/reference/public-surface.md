@@ -78,6 +78,7 @@ POST /experimental/research/v1/exports/{export_id}/retry
 POST /experimental/research/v1/runs
 GET /experimental/research/v1/runs/{run_id}
 GET /experimental/research/v1/runs/{run_id}/events
+GET /experimental/research/v1/runs/{run_id}/ask-stream
 POST /experimental/research/v1/runs/{run_id}/cancel
 GET /experimental/research/v1/artifact-sets/{artifact_set_id}
 GET /experimental/research/v1/artifacts/{artifact_id}
@@ -193,6 +194,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - FEATURE_EXPERIMENTAL_RESEARCH_RUNS
 - FEATURE_PORTAL_ASK_BACKGROUND_SAVE
 - FEATURE_PORTAL_RETAINED_RESEARCH_ASK
+- FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM
 - FEATURE_PORTAL_RETAINED_RESEARCH_DEEP
 - FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS
 - FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION
