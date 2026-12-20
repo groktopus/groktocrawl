@@ -607,7 +607,9 @@ async def test_known_output_limit_receipt_survives_recovery_without_dispatch(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("interruption", ["process_exit", "postgres_unavailable"])
+@pytest.mark.parametrize(
+    "interruption", ["process_exit", "postgres_unavailable", "rejected"]
+)
 async def test_ask_handoff_recovery_finalizes_without_provider_calls(
     ledger, monkeypatch, interruption
 ):
@@ -654,6 +656,8 @@ async def test_ask_handoff_recovery_finalizes_without_provider_calls(
         assert presentation == accepted.draft
         assert record.state == "running"
         calls.append(result)
+        if interruption == "rejected":
+            raise ValueError("publication rejected")
         if len(calls) == 1 and interruption == "postgres_unavailable":
             raise OSError("temporary PostgreSQL outage")
         ledger.commit_result(
@@ -667,6 +671,12 @@ async def test_ask_handoff_recovery_finalizes_without_provider_calls(
         record.artifact_authority = EmptyAuthority()
         record.durable_ledger = ledger
         await routes._execute_bound_run(record)
+        if interruption == "rejected":
+            assert record.state == "failed"
+            assert record.ask_unsaved_draft == accepted.draft
+            assert ledger.get(base.run_id).ask_handoff is None
+            assert calls == [accepted]
+            return
         if interruption == "postgres_unavailable" and len(calls) == 1:
             assert ledger.get(base.run_id).ask_handoff
             ledger.redis.delete(ledger._lease_key(base.run_id))
