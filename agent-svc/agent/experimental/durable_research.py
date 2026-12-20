@@ -19,6 +19,8 @@ from uuid import uuid4
 from redis import Redis
 
 MAX_OPERATION_RECEIPT_BYTES = 512_000
+MAX_ASK_HANDOFF_BYTES = 128_000
+MAX_PENDING_ASK_SAVES = 32
 
 
 class DurableResearchError(RuntimeError):
@@ -56,6 +58,7 @@ class DurableRun:
     created_at_ms: int
     payload: dict[str, Any]
     notification: dict[str, Any] | None = None
+    ask_handoff: str | None = None
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> DurableRun:
@@ -75,6 +78,7 @@ class DurableRun:
             created_at_ms=int(record["created_at_ms"]),
             payload=dict(record.get("payload") or {}),
             notification=record.get("notification"),
+            ask_handoff=record.get("ask_handoff"),
         )
 
 
@@ -102,7 +106,9 @@ if record.state == 'cancelled' or record.state == 'completed' or record.state ==
 end
 local now = redis.call('TIME')
 local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
-if now_ms >= tonumber(record.retry_deadline_ms) then return {-3, 'expired'} end
+if now_ms >= tonumber(record.retry_deadline_ms) and not record.ask_handoff then
+  return {-3, 'expired'}
+end
 local lease = redis.call('GET', KEYS[2])
 if lease then return {0, lease} end
 local generation = tonumber(record.owner_generation or 0) + 1
@@ -140,12 +146,15 @@ if record.state == 'cancelled' or record.state == 'deleted' then return {-2, rec
 if lease ~= ARGV[1] or record.owner_id .. ':' .. record.owner_generation ~= ARGV[1] then return {0, 'lease_lost'} end
 if record.state ~= 'running' then return {-3, record.state} end
 record.state = 'completed'
+local had_ask_handoff = record.ask_handoff
+record.ask_handoff = nil
 record.result_digest = ARGV[2]
 record.terminal_payload = cjson.decode(ARGV[3])
 record.owner_id = false
 record.lease_expires_at_ms = false
 redis.call('SET', KEYS[1], cjson.encode(record), 'PX', ARGV[4])
 redis.call('DEL', KEYS[2])
+if had_ask_handoff then redis.call('ZREM', KEYS[3], record.run_id) end
 return {1, 'completed'}
 """
 
@@ -167,12 +176,15 @@ if not raw then return {-1, 'missing'} end
 local record = cjson.decode(raw)
 if record.state == 'completed' or record.state == 'cancelled' or record.state == 'failed' or record.state == 'deleted' then return {1, record.state} end
 record.state = 'cancelled'
+local had_ask_handoff = record.ask_handoff
+record.ask_handoff = nil
 record.terminal_payload = cjson.decode(ARGV[2])
 record.owner_id = false
 record.lease_expires_at_ms = false
 record.cancel_requested = true
 redis.call('SET', KEYS[1], cjson.encode(record), 'PX', ARGV[1])
 redis.call('DEL', KEYS[2])
+if had_ask_handoff then redis.call('ZREM', KEYS[3], record.run_id) end
 return {1, 'cancelled'}
 """
 
@@ -182,12 +194,46 @@ if not raw then return {-1, 'missing'} end
 local record = cjson.decode(raw)
 if record.state == 'deleted' then return {1, 'deleted'} end
 record.state = 'deleted'
+local had_ask_handoff = record.ask_handoff
+record.ask_handoff = nil
 record.terminal_payload = cjson.decode(ARGV[2])
 record.owner_id = false
 record.lease_expires_at_ms = false
 redis.call('SET', KEYS[1], cjson.encode(record), 'PX', ARGV[1])
 redis.call('DEL', KEYS[2])
+if had_ask_handoff then redis.call('ZREM', KEYS[3], record.run_id) end
 return {1, 'deleted'}
+"""
+
+_ASK_HANDOFF_SCRIPT = """
+local raw = redis.call('GET', KEYS[1])
+if not raw or redis.call('GET', KEYS[2]) ~= ARGV[1] then return -1 end
+local record = cjson.decode(raw)
+if record.state ~= 'running' or record.scope_id ~= ARGV[2] or record.payload.profile ~= 'ask' then
+  return -1
+end
+if record.ask_handoff then
+  if record.ask_handoff == ARGV[3] then return 1 end
+  return -2
+end
+for _, operation in pairs(record.operations or {}) do
+  if operation.state ~= 'receipt' then return -2 end
+end
+local now = redis.call('TIME')
+local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+if now_ms >= tonumber(record.retry_deadline_ms) then return -2 end
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', now_ms)
+if redis.call('ZCARD', KEYS[3]) >= tonumber(ARGV[4]) then return -2 end
+record.ask_handoff = ARGV[3]
+-- Reserve before the write, with expiry even if Valkey exhausts memory.
+redis.call('ZADD', KEYS[3], record.retry_deadline_ms, record.run_id)
+redis.call('PEXPIRE', KEYS[3], ARGV[5])
+local result = redis.pcall('SET', KEYS[1], cjson.encode(record), 'KEEPTTL')
+if result.err then
+  redis.call('ZREM', KEYS[3], record.run_id)
+  return result
+end
+return 1
 """
 
 _STEP_SCRIPT = """
@@ -226,11 +272,14 @@ if not raw or redis.call('GET', KEYS[2]) ~= ARGV[1] then return 0 end
 local record = cjson.decode(raw)
 if record.state ~= 'running' then return 0 end
 record.state = 'failed'
+local had_ask_handoff = record.ask_handoff
+record.ask_handoff = nil
 record.terminal_payload = cjson.decode(ARGV[2])
 record.owner_id = false
 record.lease_expires_at_ms = false
 redis.call('SET', KEYS[1], cjson.encode(record), 'PX', ARGV[3])
 redis.call('DEL', KEYS[2])
+if had_ask_handoff then redis.call('ZREM', KEYS[3], record.run_id) end
 return 1
 """
 
@@ -444,6 +493,46 @@ class DurableResearchLedger:
         if int(result) != 1:
             raise LeaseLostError("heartbeat rejected by the fencing authority")
 
+    def save_ask_handoff(self, admitted: DurableRun, handoff: str) -> None:
+        """Atomically record bounded publication input under the current owner."""
+        if len(handoff.encode("utf-8")) > MAX_ASK_HANDOFF_BYTES:
+            raise DurableResearchError("Ask handoff exceeds the byte budget")
+        code = int(
+            self.redis.eval(
+                _ASK_HANDOFF_SCRIPT,
+                3,
+                self._run_key(admitted.run_id),
+                self._lease_key(admitted.run_id),
+                self._index_key() + ":ask-saves",
+                f"{admitted.owner_id}:{admitted.owner_generation}",
+                admitted.scope_id,
+                handoff,
+                MAX_PENDING_ASK_SAVES,
+                self.retention_ms,
+            )
+        )
+        if code == -1:
+            raise LeaseLostError("Ask handoff rejected by the fencing authority")
+        if code != 1:
+            raise DurableConflictError("Ask handoff cannot be retained")
+
+    def ask_acquisition_receipts(self, admitted: DurableRun) -> dict[str, Any]:
+        """Load recorded scrape outputs for this fenced Ask, never dispatch."""
+        raw = self.redis.get(self._run_key(admitted.run_id))
+        record = json.loads(raw) if raw is not None else {}
+        if (
+            record.get("state") != "running"
+            or record.get("scope_id") != admitted.scope_id
+            or record.get("owner_id") != admitted.owner_id
+            or record.get("owner_generation") != admitted.owner_generation
+        ):
+            raise LeaseLostError("Ask acquisition receipts are no longer owned")
+        return {
+            identity: operation["output"]
+            for identity, operation in record.get("operations", {}).items()
+            if identity.startswith("ask:scrape:") and operation["state"] == "receipt"
+        }
+
     def step(
         self,
         run_id: str,
@@ -492,9 +581,10 @@ class DurableResearchLedger:
         """Persist a terminal failure only while this worker still owns the run."""
         result = self.redis.eval(
             _FAIL_SCRIPT,
-            2,
+            3,
             self._run_key(run_id),
             self._lease_key(run_id),
+            self._index_key() + ":ask-saves",
             f"{owner_id}:{generation}",
             json.dumps(terminal_payload),
             str(self.retention_ms),
@@ -587,9 +677,10 @@ class DurableResearchLedger:
         token = f"{owner_id}:{generation}"
         result = self.redis.eval(
             _COMMIT_SCRIPT,
-            2,
+            3,
             self._run_key(run_id),
             self._lease_key(run_id),
+            self._index_key() + ":ask-saves",
             token,
             result_digest,
             json.dumps(terminal_payload or {}, separators=(",", ":")),
@@ -618,9 +709,10 @@ class DurableResearchLedger:
         """Persist cancellation before any worker can publish a result."""
         result = self.redis.eval(
             _CANCEL_SCRIPT,
-            2,
+            3,
             self._run_key(run_id),
             self._lease_key(run_id),
+            self._index_key() + ":ask-saves",
             str(self.retention_ms),
             json.dumps(terminal_payload or {}, separators=(",", ":")),
         )
@@ -640,9 +732,10 @@ class DurableResearchLedger:
         """Persist a minimal deletion tombstone that fences future reads."""
         result = self.redis.eval(
             _DELETE_SCRIPT,
-            2,
+            3,
             self._run_key(run_id),
             self._lease_key(run_id),
+            self._index_key() + ":ask-saves",
             str(self.retention_ms),
             json.dumps(terminal_payload or {}, separators=(",", ":")),
         )

@@ -20,6 +20,9 @@ class AskStream:
 
     def emit(self, event: str, **data: Any) -> None:
         self.events.append(encode_ask_event(self.run_id, event, **data))
+        self.notify()
+
+    def notify(self) -> None:
         self.changed.set()
         self.changed = asyncio.Event()
 

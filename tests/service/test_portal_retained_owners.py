@@ -417,3 +417,61 @@ async def test_portal_export_status_retry_and_download_require_the_same_owner(
         assert (
             await client.post(saved + "/retry", headers=alice, json={})
         ).status_code == 202
+
+
+async def test_direct_ask_displays_pending_handoff_during_publication(monkeypatch):
+    from starlette.requests import Request
+
+    run_id, research_id = str(uuid4()), str(uuid4())
+    record = experimental_research._RunRecord(
+        run_id,
+        research_id,
+        "owner",
+        "question",
+        "digest",
+        state="running",
+        profile="ask",
+        execution_mode="live",
+    )
+    draft = {"answer_markdown": "Finding [1].", "copy_markdown": "Finding [1].\n"}
+    handoff = SimpleNamespace(ask_handoff=json.dumps({"presentation": draft}))
+    committed = {**draft, "schema_version": "portal-research-result/1"}
+    read = AsyncMock(
+        return_value=SimpleNamespace(run_id=run_id, model_dump=lambda **_: committed)
+    )
+    record.artifact_authority = SimpleNamespace(read_portal_presentation=read)
+
+    monkeypatch.setattr(experimental_research, "_require_runs", lambda: None)
+    monkeypatch.setattr(experimental_research, "portal_scope", lambda _: "owner")
+    monkeypatch.setattr(
+        experimental_research,
+        "_select_workspace_record",
+        AsyncMock(return_value=record),
+    )
+    monkeypatch.setattr(
+        experimental_research,
+        "_check_retained_ledger",
+        lambda _: handoff if record.state == "running" else None,
+    )
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
+
+    response = await experimental_research.stream_portal_ask(
+        run_id, Request({"type": "http"})
+    )
+    stream = response.body_iterator
+    async with record.lock:
+        early = await asyncio.wait_for(anext(stream), timeout=1)
+        assert early.startswith("event: answer\n")
+        payload = json.loads(early.splitlines()[1].removeprefix("data: "))
+        assert payload["state"] == "saving"
+        assert payload["presentation"] == draft
+        read.assert_not_awaited()
+        record.state = "completed"
+    saved = await asyncio.wait_for(anext(stream), timeout=1)
+    assert saved.startswith("event: saved\n")
+    payload = json.loads(saved.splitlines()[1].removeprefix("data: "))
+    assert payload["state"] == "saved"
+    assert payload["presentation"] == committed
+    read.assert_awaited_once()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)
