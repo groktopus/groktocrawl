@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import sys
 from hashlib import sha256
@@ -13,6 +14,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import pytest
+from agent.experimental import portal_timing
 from playwright.async_api import async_playwright, expect
 from portal import retained_proxy
 
@@ -35,6 +37,14 @@ STAGES = (
     "zip_available",
 )
 LOGGER = "agent.experimental.portal_timing"
+
+
+def capture_stages(monkeypatch, caplog):
+    # The loopback services configure their own root handlers. Keep the timing
+    # sink local to this fixture, independent of application logging policy.
+    logger = logging.Logger(LOGGER, level=logging.INFO)
+    logger.addHandler(caplog.handler)
+    monkeypatch.setattr(portal_timing, "logger", logger)
 
 
 SOURCE_PAINT = """
@@ -225,7 +235,7 @@ async def test_browser_aa(
     native = durable_apps[0][0]
     journey.configure_sign_in(monkeypatch, tmp_path)
     monkeypatch.setenv("GROKTOCRAWL_PORTAL_TIMING_FIXTURE", "1")
-    caplog.set_level("INFO", logger=LOGGER)
+    capture_stages(monkeypatch, caplog)
     original_forward = retained_proxy._forward
 
     async def local_forward(method, url, *args):
