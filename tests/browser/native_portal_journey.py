@@ -1,5 +1,6 @@
 """Run explicitly against disposable PostgreSQL and Valkey with loopback twins."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from hashlib import sha256
@@ -190,6 +191,18 @@ async def test_native_portal_reopen_export_repeat_and_delete(
     native = apps[0]
     configure_sign_in(monkeypatch, tmp_path)
     provider_twin.portal_ask = profile == "ask"
+    release = asyncio.Event()
+    if profile == "ask":
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
+        monkeypatch.setenv("FEATURE_PORTAL_ASK_BACKGROUND_SAVE", "true")
+        publish = experimental_research._publish_run
+
+        async def delayed_publish(*args, **kwargs):
+            # No committed presentation can exist until the browser has copied it.
+            await asyncio.wait_for(release.wait(), timeout=45)
+            await publish(*args, **kwargs)
+
+        monkeypatch.setattr(experimental_research, "_publish_run", delayed_publish)
     destination = ""
     original_forward = retained_proxy._forward
 
@@ -225,6 +238,13 @@ async def test_native_portal_reopen_export_repeat_and_delete(
             if profile == "ask":
                 assert before_reads[2] - before_first[2] == 1
             saved_markdown = await copy_result(page)
+            if profile == "ask":
+                await expect(page.locator("#progress")).to_have_text("Saving…")
+                await expect(page.locator("#download")).to_be_disabled()
+                release.set()
+                await expect(page.locator("#progress")).to_have_text("Saved")
+                await expect(page.locator("#download")).to_be_enabled()
+                assert await copy_result(page) == saved_markdown
             archive_id, archive = await download_result(page)
             assert_archive(archive, saved_markdown, first_id)
             assert provider_counts(provider_twin) == before_reads

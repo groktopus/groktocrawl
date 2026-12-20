@@ -6,7 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -18,8 +18,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
+from common.portal_owner import ASK_STREAM_FEATURE, PRIVATE_CACHE, REPLAY_MAX_WAIT_MS
 from common.portal_owner import FEATURE as PORTAL_OWNER_FEATURE
-from common.portal_owner import REPLAY_MAX_WAIT_MS
 from common.portal_owner import SCOPE_PREFIX as PORTAL_SCOPE_PREFIX
 from common.url import (
     WebhookDestinationDNSRetryableError,
@@ -62,6 +62,7 @@ from ..experimental.portal_ask_runner import (
     execute_ask,
     verify_portal_endpoints,
 )
+from ..experimental.portal_ask_stream import AskStream, encode_ask_event
 from ..experimental.portal_presentation import (
     ASK_ARTIFACT_SCHEMA,
     PortalPresentationDraft,
@@ -70,7 +71,9 @@ from ..experimental.portal_presentation import FEATURE as PORTAL_PRESENTATION_FE
 from ..experimental.portal_publication import (
     AskPublication,
     ask_publication,
+    decode_ask_handoff,
     deep_presentation,
+    encode_ask_handoff,
 )
 from ..experimental.portal_timing import portal_stage, record_portal_timing
 from ..experimental.publication_gate import UnverifiedResearchError
@@ -162,6 +165,8 @@ class _RunRecord:
     output_routing: dict[str, Any] | None = None
     captures: dict[str, str] = field(default_factory=dict)
     portal_source_titles: dict[str, str] = field(default_factory=dict)
+    ask_stream: AskStream | None = None
+    ask_unsaved_draft: PortalPresentationDraft | None = None
     profile: str | None = None
     admitted_at: datetime | None = None
     app: Any = None
@@ -497,7 +502,8 @@ def _record_projection(record: _RunRecord) -> dict[str, Any]:
     }
 
 
-def _check_retained_ledger(record: _RunRecord) -> None:
+def _check_retained_ledger(record: _RunRecord) -> DurableRun | None:
+    current = None
     if record.durable_ledger is not None:
         current = record.durable_ledger.get(record.run_id)
         if current is None:
@@ -509,7 +515,7 @@ def _check_retained_ledger(record: _RunRecord) -> None:
                 record.durable_ledger = (
                     None  # completed PostgreSQL roots outlive the execution ledger
                 )
-                return
+                return None
             raise HTTPException(status_code=410, detail="Research run expired")
         if current.state == "deleted":
             record.deleted = True
@@ -534,6 +540,7 @@ def _check_retained_ledger(record: _RunRecord) -> None:
         record.notification = current.notification
     if record.deleted:
         raise HTTPException(status_code=410, detail="Research run deleted")
+    return current
 
 
 def _find_run(run_id: str, request: Request) -> _RunRecord:
@@ -840,10 +847,52 @@ async def _execute_run(record: _RunRecord) -> None:
     await _execute_bound_run(record)
 
 
+class _RetryAskSaveError(Exception):
+    """Publication is unavailable or its commit outcome must be reconciled."""
+
+
+async def _complete_ask_save(
+    record: _RunRecord, claimed: DurableRun, handoff: str
+) -> None:
+    ledger = record.durable_ledger
+    assert ledger is not None and claimed.owner_id is not None
+    app_state = record.app.state
+    slots = getattr(app_state, "ask_save_slots", None)
+    if slots is None:
+        slots = app_state.ask_save_slots = asyncio.Semaphore(2)
+    async with slots:
+        try:
+            async with asyncio.timeout(15), record.lock, _execution_lock(record):
+                if record.deleted or record.state in {"cancelled", "cancel_requested"}:
+                    return
+                await asyncio.to_thread(
+                    ledger.heartbeat,
+                    record.run_id,
+                    claimed.owner_id,
+                    claimed.owner_generation,
+                )
+                if datetime.now(UTC).timestamp() * 1000 >= claimed.retry_deadline_ms:
+                    raise DurableResearchError("Ask publication window expired")
+                receipts = await asyncio.to_thread(
+                    ledger.ask_acquisition_receipts, claimed
+                )
+                result = decode_ask_handoff(handoff, receipts)
+                with portal_stage(record.run_id, "publication"):
+                    await _publish_run(
+                        record, result, presentation=result.draft, from_ask_handoff=True
+                    )
+        except (ValueError, DurableResearchError):
+            raise
+        except Exception as exc:
+            # The next owner checks for a committed root before retrying storage.
+            raise _RetryAskSaveError from exc
+
+
 async def _execute_bound_run(record: _RunRecord) -> None:
     renewal = None
     claimed: DurableRun | None = None
     presentation: PortalPresentationDraft | None = None
+    handoff = None
     try:
         async with record.lock, _execution_lock(record):
             if record.deleted:
@@ -878,6 +927,9 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                 renewal = asyncio.create_task(_renew_owner(record, worker))
             record.state = "running"
             _event(record, "progress", "running", stage="acquisition")
+        if claimed is not None and claimed.ask_handoff is not None:
+            await _complete_ask_save(record, claimed, claimed.ask_handoff)
+            return
         if record.execution_mode == "live":
             if claimed is None:
                 raise LeaseLostError("live research requires a durable admission")
@@ -901,13 +953,46 @@ async def _execute_bound_run(record: _RunRecord) -> None:
 
                     async def progress(stage: str, _count: int) -> None:
                         _event(record, "progress", "running", stage=stage)
+                        if record.ask_stream is not None:
+                            record.ask_stream.emit("progress", stage=stage)
+
+                    def sources_ready(rows: list[dict[str, Any]]) -> None:
+                        if record.ask_stream is not None:
+                            record.ask_stream.emit(
+                                "sources",
+                                sources=[
+                                    {
+                                        "url": row["url"],
+                                        "title": (row.get("title") or "")[:1000],
+                                    }
+                                    for row in rows
+                                ],
+                            )
 
                     with portal_stage(record.run_id, "provider"):
-                        accepted = await execute_ask(
-                            claimed, record.app, recorder, progress
-                        )
-                    result: Any = ask_publication(claimed, accepted)
+                        if is_enabled(ASK_STREAM_FEATURE):
+                            if record.ask_stream is None:
+                                record.ask_stream = AskStream(record.run_id)
+                            accepted = await execute_ask(
+                                claimed,
+                                record.app,
+                                recorder,
+                                progress,
+                                sources_ready=sources_ready,
+                            )
+                        else:
+                            accepted = await execute_ask(
+                                claimed, record.app, recorder, progress
+                            )
+                    background_save = is_enabled(ASK_STREAM_FEATURE) and is_enabled(
+                        "portal_ask_background_save"
+                    )
+                    result: Any = ask_publication(
+                        claimed, accepted, include_evidence=not background_save
+                    )
                     presentation = result.draft
+                    if background_save:
+                        handoff = encode_ask_handoff(result)
                 else:
                     result = await run_live(record, record.app)
                     if record.profile == "deep":
@@ -938,11 +1023,22 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                     record.durable_owner_id,
                     record.durable_generation,
                 )
-            if presentation is not None:
+            if handoff is not None:
+                assert claimed is not None and record.durable_ledger is not None
+                with portal_stage(record.run_id, "durable_handoff"):
+                    await asyncio.to_thread(
+                        record.durable_ledger.save_ask_handoff, claimed, handoff
+                    )
+                if record.ask_stream is not None:
+                    record.ask_stream.notify()
+            elif presentation is not None:
                 with portal_stage(record.run_id, "publication"):
                     await _publish_run(record, result, presentation=presentation)
             else:
                 await _publish_run(record, result)
+        if handoff is not None:
+            assert claimed is not None
+            await _complete_ask_save(record, claimed, handoff)
     except asyncio.CancelledError:
         # Shutdown/lease loss leaves running work reclaimable. A client cancel
         # has its own durable fence; neither invents successful provider receipts.
@@ -953,7 +1049,7 @@ async def _execute_bound_run(record: _RunRecord) -> None:
             record.state = "cancelled"
             _event(record, "cancelled", "cancelled")
         raise
-    except LeaseLostError:
+    except (LeaseLostError, _RetryAskSaveError):
         return
     except Exception as exc:
         if record.artifact_authority is not None:
@@ -990,6 +1086,10 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                 else "fixture_run_failed",
                 "retryable": False,
             }
+            if handoff is not None or (
+                claimed is not None and claimed.ask_handoff is not None
+            ):
+                record.error = {"code": "ask_save_failed", "retryable": False}
             if record.profile == "ask" and not pending_dispatch:
                 if isinstance(
                     exc,
@@ -1053,6 +1153,8 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                 except DurableResearchError:
                     return
             record.state = "failed"
+            if handoff is not None and record.error["code"] == "ask_save_failed":
+                record.ask_unsaved_draft = presentation
             record.events.append(failure)
     finally:
         if renewal is not None:
@@ -1125,6 +1227,7 @@ async def _publish_run(
     result: Any,
     *,
     presentation: PortalPresentationDraft | None = None,
+    from_ask_handoff: bool = False,
 ) -> None:
     if presentation is not None and (
         record.artifact_authority is None
@@ -1149,7 +1252,11 @@ async def _publish_run(
                 raise StorageConflictError(
                     "Ask publication requires its owned presentation"
                 )
-            with portal_stage(record.run_id, "durable_handoff"):
+            with (
+                nullcontext()
+                if from_ask_handoff
+                else portal_stage(record.run_id, "durable_handoff")
+            ):
                 retained = await record.artifact_authority.commit(
                     _scope_uuid(record.scope_id),
                     UUID(record.research_id),
@@ -1348,6 +1455,8 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
             "ask": {
                 "available": _available_portal_profile(request, "ask"),
                 "source_scope_modes": ["open"],
+                "direct_stream": is_enabled(ASK_STREAM_FEATURE)
+                and _available_portal_profile(request, "ask"),
             },
             "deep": {
                 "available": _available_portal_profile(request, "deep"),
@@ -1710,6 +1819,105 @@ async def stream_experimental_research_events(
             yield f"id: {event.event_id}\nevent: {event.event}\ndata: {event.model_dump_json()}\n\n"
 
     return StreamingResponse(body(), media_type="text/event-stream")
+
+
+@router.get(f"{_ROUTE_PREFIX}/runs/{{run_id}}/ask-stream")
+async def stream_portal_ask(run_id: str, request: Request) -> StreamingResponse:
+    """Deliver the existing Ask execution without initiating or cancelling work."""
+    _require_runs()
+    if not is_enabled(ASK_STREAM_FEATURE) or portal_scope(request) is None:
+        raise HTTPException(404, "Direct Ask stream unavailable", headers=PRIVATE_CACHE)
+    record = await _select_workspace_record(run_id, request)
+    if record.profile != "ask" or (
+        record.execution_mode != "live" and record.state != "completed"
+    ):
+        raise HTTPException(404, "Direct Ask stream unavailable", headers=PRIVATE_CACHE)
+    if record.ask_stream is None:
+        record.ask_stream = AskStream(run_id)
+    stream = record.ask_stream
+
+    async def body():
+        cursor = 0
+        showed_answer = False
+        remote_wait_until = None
+        while True:
+            # Local worker events are ephemeral; the owner ledger still fences
+            # delivery if another process cancels, deletes or expires the run.
+            try:
+                durable = _check_retained_ledger(record)
+            except HTTPException:
+                return
+
+            events = stream.events[cursor:]
+            cursor += len(events)
+            for event in events:
+                yield event
+            if events:
+                continue
+
+            if not showed_answer and durable is not None and durable.ask_handoff:
+                showed_answer = True
+                yield encode_ask_event(
+                    run_id,
+                    "answer",
+                    state="saving",
+                    research_id=record.research_id,
+                    presentation=json.loads(durable.ask_handoff)["presentation"],
+                )
+
+            if record.state == "completed":
+                if record.artifact_authority is None:
+                    return
+                try:
+                    presentation = (
+                        await record.artifact_authority.read_portal_presentation(
+                            _scope_uuid(record.scope_id), UUID(record.research_id)
+                        )
+                    )
+                except StorageConflictError:
+                    return
+                if presentation is not None and str(presentation.run_id) == run_id:
+                    yield encode_ask_event(
+                        run_id,
+                        "saved" if showed_answer else "answer",
+                        state="saved",
+                        research_id=record.research_id,
+                        presentation=presentation.model_dump(mode="json"),
+                    )
+                return
+            if record.state in {"failed", "cancelled"}:
+                if record.state == "failed" and record.ask_unsaved_draft is not None:
+                    yield encode_ask_event(
+                        run_id,
+                        "answer",
+                        state="unsaved",
+                        research_id=record.research_id,
+                        presentation=record.ask_unsaved_draft.model_dump(mode="json"),
+                    )
+                yield encode_ask_event(
+                    run_id, "terminal", state=record.state, error=record.error
+                )
+                return
+
+            worker = record.task
+            if worker is None or worker.done():
+                if showed_answer:
+                    if remote_wait_until is None:
+                        remote_wait_until = perf_counter() + 15
+                    if perf_counter() < remote_wait_until:
+                        await asyncio.sleep(0.25)
+                        continue
+                # A remote or interrupted worker may have a durable projection
+                # later. Let the existing workspace/replay contract recover it.
+                return
+            if not await stream.wait(worker):
+                yield ": keepalive\n\n"
+
+    return StreamingResponse(
+        body(),
+        media_type="text/event-stream",
+        headers={**PRIVATE_CACHE, "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post(f"{_ROUTE_PREFIX}/runs/{{run_id}}/cancel", status_code=202)

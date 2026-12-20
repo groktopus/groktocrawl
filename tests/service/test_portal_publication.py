@@ -1,14 +1,19 @@
 """Independent portal publication material and Copy invariants."""
 
+import hashlib
 import json
 from uuid import uuid4
 
 import pytest
 from agent.experimental.artifact_authority import ArtifactAuthority
-from agent.experimental.durable_research import DurableRun
+from agent.experimental.durable_research import DurableResearchError, DurableRun
 from agent.experimental.portal_copy import copy_markdown
 from agent.experimental.portal_presentation import PortalCitation, PortalSource
-from agent.experimental.portal_publication import ask_publication
+from agent.experimental.portal_publication import (
+    ask_publication,
+    decode_ask_handoff,
+    encode_ask_handoff,
+)
 from markdown_it import MarkdownIt
 
 
@@ -101,6 +106,19 @@ def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
         json.loads(ready.knowledge)["context"]["snapshots"][0]["snapshot_id"]
         == snapshot
     )
+    lean = ask_publication(admitted, result, include_evidence=False)
+    handoff = encode_ask_handoff(lean)
+    assert exact.strip() not in handoff and extra.strip() not in handoff
+    receipts = {
+        f"ask:scrape:{hashlib.sha256(source_url.encode()).hexdigest()}:browser": {
+            "received_at": result["source_acquired_at"][source_url],
+            "response": {"data": {"markdown": markdown}},
+        }
+        for source_url, markdown in result["source_contents"].items()
+    }
+    assert decode_ask_handoff(handoff, receipts) == ready
+    with pytest.raises(DurableResearchError, match="receipt unavailable"):
+        decode_ask_handoff(handoff, {})
     manifest = ready.manifest.model_dump_json().encode()
     assert ArtifactAuthority._validate(manifest, {}, ask=True)[1] == ()
     with pytest.raises(ValueError, match="Ask publications cannot include"):

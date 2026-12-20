@@ -142,3 +142,47 @@ versioned portal summary derived from the same reviewed claims. Readiness
 and download availability remain separate. The [qualification
 protocol](../experiments/portal-retained-research.md) records the evidence
 required for rollout.
+
+
+### Direct delivery for portal Ask
+
+Set `FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM=true` on the agent service
+to test direct delivery for the existing authenticated Ask profile. It
+defaults off. The owner-only capabilities response advertises
+`operations.runs.profiles.ask.direct_stream`. After the normal idempotent
+admission, the browser opens `GET /research/api/runs/{run_id}/ask-stream`.
+The portal forwards this through the existing owner credential boundary.
+
+The server sends SSE progress and acquired source titles and URLs while
+the local worker runs. The `answer` event carries the committed canonical
+presentation, including citations and Copy Markdown, and reports
+`state: saved`. A failed or cancelled worker sends a `terminal` event.
+Events include the run ID. The stream uses private, no-store responses and
+periodic keepalives. Readers share the worker, and disconnecting only
+closes that reader.
+
+If the stream closes without a result, the browser can recover through
+the owner-scoped workspace and event replay using the same run ID. This
+also covers dispatch on a different agent instance and interruption
+before the terminal projection. The direct stream never starts work.
+Disable the flag to return connected Ask clients to workspace and replay.
+
+### Background retention for direct portal Ask
+
+Enable `FEATURE_PORTAL_ASK_BACKGROUND_SAVE` together with
+`FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM` on the agent service. Both flags
+default off. A direct stream can show the accepted answer and Copy Markdown in
+the Saving state once the owner-fenced Valkey handoff commits. The handoff is
+limited to 128,000 UTF-8 bytes. It contains the immutable presentation and
+evidence references. Acquisition bytes stay in their original operation
+receipts until the worker verifies them against those references and publishes
+the result. Ask history and ZIP eligibility begin after PostgreSQL commits.
+
+Concurrent finalization is limited to two per agent process. The portal ledger
+admits at most 32 pending saves across replicas. Cancellation and deletion
+remove a pending save and fence publication. A recovering worker checks for a
+committed PostgreSQL result before reading the handoff and finishing retention
+from recorded material. Save attempts end at the run's existing retry deadline.
+After disabling background saving, keep this version running with the
+presentation store enabled until admitted saves finish before rolling back to
+a version that predates the handoff.

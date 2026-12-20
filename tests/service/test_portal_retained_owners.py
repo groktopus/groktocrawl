@@ -1,9 +1,10 @@
 """Verify authorization at the public retained-research and archive routes."""
 
 import asyncio
+import json
 from hashlib import sha256
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -225,6 +226,99 @@ async def test_owned_replay_wait_returns_terminal_without_cancelling_worker(
         await worker
 
 
+async def test_direct_ask_stream_waits_for_worker_and_delivers_scoped_presentation(
+    research_app, portal_headers, monkeypatch
+):
+    record = experimental_research._RunRecord(
+        run_id=str(uuid4()),
+        research_id=str(uuid4()),
+        scope_id=SCOPE_PREFIX + sha256(b"alice").hexdigest(),
+        objective="Wait for the canonical Ask answer",
+        request_digest="fixture",
+        profile="ask",
+        execution_mode="live",
+        state="running",
+    )
+    saved = {"answer_markdown": "Result [1]", "copy_markdown": "Result with references"}
+    read = AsyncMock(
+        return_value=SimpleNamespace(run_id=record.run_id, model_dump=lambda **_: saved)
+    )
+    record.artifact_authority = SimpleNamespace(read_portal_presentation=read)
+    record.ask_stream = experimental_research.AskStream(record.run_id)
+    record.ask_stream.emit("progress", stage="acquisition")
+    experimental_research._RUNS[record.run_id] = record
+    path = f"{PREFIX}/runs/{record.run_id}/ask-stream"
+    alice = portal_headers["alice"]
+
+    async with await _client(research_app) as client:
+        monkeypatch.delenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", raising=False)
+        assert (await client.get(path, headers=alice)).status_code == 404
+        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
+        assert (
+            await client.get(path, headers=portal_headers["bob"])
+        ).status_code == 404
+        assert (await client.get(path, headers=PORTAL_KEY)).status_code == 404
+        record.profile = "deep"
+        assert (await client.get(path, headers=alice)).status_code == 404
+        record.profile = "ask"
+        assert read.await_count == 0
+
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        original_wait = record.ask_stream.wait
+
+        async def trace_wait(worker):
+            entered.set()
+            return await original_wait(worker)
+
+        monkeypatch.setattr(record.ask_stream, "wait", trace_wait)
+
+        async def work():
+            await release.wait()
+            record.ask_stream.emit("sources", sources=[{"url": "https://example.org"}])
+            record.state = "completed"
+
+        worker = record.task = asyncio.create_task(work())
+        try:
+            disconnected = asyncio.create_task(client.get(path, headers=alice))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            disconnected.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await disconnected
+            assert not worker.done()
+
+            entered.clear()
+            connected = asyncio.create_task(client.get(path, headers=alice))
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            assert read.await_count == 0
+            release.set()
+            response = await asyncio.wait_for(connected, timeout=2)
+            assert response.headers["cache-control"] == "private, no-store"
+            assert response.headers["x-accel-buffering"] == "no"
+            frames = response.text.strip().split("\n\n")
+            assert [frame.splitlines()[0] for frame in frames] == [
+                "event: progress",
+                "event: sources",
+                "event: answer",
+            ]
+            payloads = [
+                json.loads(frame.splitlines()[1].removeprefix("data: "))
+                for frame in frames
+            ]
+            assert all(payload["run_id"] == record.run_id for payload in payloads)
+            assert payloads[-1] == {
+                "run_id": record.run_id,
+                "research_id": record.research_id,
+                "state": "saved",
+                "presentation": saved,
+            }
+            read.assert_awaited_once()
+            assert (await client.get(path, headers=alice)).text == response.text
+        finally:
+            release.set()
+            await worker
+
+
 async def test_delegation_requires_the_bridge_credential_and_fails_closed(
     research_app, portal_headers, monkeypatch
 ):
@@ -323,3 +417,61 @@ async def test_portal_export_status_retry_and_download_require_the_same_owner(
         assert (
             await client.post(saved + "/retry", headers=alice, json={})
         ).status_code == 202
+
+
+async def test_direct_ask_displays_pending_handoff_during_publication(monkeypatch):
+    from starlette.requests import Request
+
+    run_id, research_id = str(uuid4()), str(uuid4())
+    record = experimental_research._RunRecord(
+        run_id,
+        research_id,
+        "owner",
+        "question",
+        "digest",
+        state="running",
+        profile="ask",
+        execution_mode="live",
+    )
+    draft = {"answer_markdown": "Finding [1].", "copy_markdown": "Finding [1].\n"}
+    handoff = SimpleNamespace(ask_handoff=json.dumps({"presentation": draft}))
+    committed = {**draft, "schema_version": "portal-research-result/1"}
+    read = AsyncMock(
+        return_value=SimpleNamespace(run_id=run_id, model_dump=lambda **_: committed)
+    )
+    record.artifact_authority = SimpleNamespace(read_portal_presentation=read)
+
+    monkeypatch.setattr(experimental_research, "_require_runs", lambda: None)
+    monkeypatch.setattr(experimental_research, "portal_scope", lambda _: "owner")
+    monkeypatch.setattr(
+        experimental_research,
+        "_select_workspace_record",
+        AsyncMock(return_value=record),
+    )
+    monkeypatch.setattr(
+        experimental_research,
+        "_check_retained_ledger",
+        lambda _: handoff if record.state == "running" else None,
+    )
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
+
+    response = await experimental_research.stream_portal_ask(
+        run_id, Request({"type": "http"})
+    )
+    stream = response.body_iterator
+    async with record.lock:
+        early = await asyncio.wait_for(anext(stream), timeout=1)
+        assert early.startswith("event: answer\n")
+        payload = json.loads(early.splitlines()[1].removeprefix("data: "))
+        assert payload["state"] == "saving"
+        assert payload["presentation"] == draft
+        read.assert_not_awaited()
+        record.state = "completed"
+    saved = await asyncio.wait_for(anext(stream), timeout=1)
+    assert saved.startswith("event: saved\n")
+    payload = json.loads(saved.splitlines()[1].removeprefix("data: "))
+    assert payload["state"] == "saved"
+    assert payload["presentation"] == committed
+    read.assert_awaited_once()
+    with pytest.raises(StopAsyncIteration):
+        await anext(stream)

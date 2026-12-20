@@ -491,3 +491,98 @@ def test_completed_ask_can_report_insufficient_evidence(engine):
         page.get_by_role("button", name="Copy Markdown with sources").click()
         assert page.evaluate("window.copiedMarkdown") == fixture.answer_markdown
         browser.close()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "chromium"])
+@pytest.mark.parametrize("outcome", ["saved", "failed", "disconnect", "unsaved"])
+def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page()
+        fixture = ResearchFixture(page)
+        fixture.capabilities["operations"]["runs"]["profiles"]["ask"][
+            "direct_stream"
+        ] = True
+        result = fixture.presentation("saved-1") | {"run_id": "new-1"}
+        page.add_init_script(
+            """
+            const previousFetch = window.fetch;
+            window.fetch = (url, options) => {
+              if (!url.endsWith('/new-1/ask-stream')) return previousFetch(url, options);
+              const body = new ReadableStream({
+                start(controller) {
+                  window.sendFrame = (kind, data) => {
+                    const encoded = new TextEncoder().encode(
+                      'event: ' + kind + '\\r\\ndata: ' + JSON.stringify(data) + '\\r\\n\\r\\n'
+                    );
+                    controller.enqueue(encoded.slice(0, -1));
+                    controller.enqueue(encoded.slice(-1));
+                  };
+                  window.disconnect = () => controller.close();
+                }
+              });
+              return Promise.resolve(new Response(body, {headers: {'Content-Type':'text/event-stream'}}));
+            };
+            """
+        )
+        page.goto(BASE)
+        page.locator("#question").fill(QUESTION)
+        page.locator("#ask").click()
+        page.wait_for_function("typeof window.sendFrame === 'function'")
+        payload = {
+            "run_id": "new-1",
+            "research_id": "root-new-1",
+            "presentation": result,
+        }
+        draft = {
+            key: value
+            for key, value in result.items()
+            if key
+            not in {
+                "schema_version",
+                "run_id",
+                "research_id",
+                "completed_at",
+                "expires_at",
+            }
+        }
+        page.evaluate(
+            "data => window.sendFrame('answer', data)",
+            payload
+            | {
+                "state": "unsaved" if outcome == "unsaved" else "saving",
+                "presentation": draft,
+            },
+        )
+        if outcome == "unsaved":
+            expect(page.locator("#progress")).to_contain_text("Answer not saved")
+            expect(page.locator("#download")).to_be_hidden()
+            page.locator("#copy").click()
+            assert page.evaluate("window.copiedMarkdown") == COPY
+            browser.close()
+            return
+        expect(page.locator("#progress")).to_have_text("Saving…")
+        expect(page.locator("#download")).to_be_disabled()
+        expect(page.locator("#again")).to_be_enabled()
+        page.locator("#copy").click()
+        assert page.evaluate("window.copiedMarkdown") == COPY
+        assert ("GET", "workspace/new-1") not in fixture.requests
+        assert not fixture.replay_requests
+        if outcome == "saved":
+            page.evaluate(
+                "data => window.sendFrame('saved', data)", payload | {"state": "saved"}
+            )
+            assert ("GET", "workspace/new-1") not in fixture.requests
+        else:
+            fixture.states["new-1"] = "failed" if outcome == "failed" else "completed"
+            page.evaluate("window.disconnect()")
+        if outcome == "failed":
+            expect(page.locator("#progress")).to_contain_text("Answer not saved")
+            expect(page.locator("#download")).to_be_hidden()
+            expect(page.locator("#copy")).to_be_enabled()
+        else:
+            expect(page.locator("#progress")).to_have_text("Saved")
+            expect(page.locator("#download")).to_be_enabled()
+        assert len(fixture.admissions) == 1
+        assert not fixture.archived_run
+        browser.close()

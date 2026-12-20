@@ -49,6 +49,8 @@ async def execute_ask(
     app: Any,
     recorder: QuickAskRecorder,
     progress,
+    *,
+    sources_ready=None,
 ) -> dict[str, Any]:
     verify_portal_endpoints(admitted, app)
     payload = admitted.payload
@@ -169,6 +171,7 @@ async def execute_ask(
             recorder=recorder,
             adapters=QuickAskAdapters(search, acquire, complete),
             progress=progress,
+            sources_ready=sources_ready,
         )
     finally:
         await llm.close()

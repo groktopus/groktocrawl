@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,7 +10,7 @@ from typing import Any, Literal
 from uuid import UUID, uuid5
 
 from .consolidated_journey import JourneyResult
-from .durable_research import DurableRun
+from .durable_research import DurableResearchError, DurableRun
 from .knowledge import text_digest
 from .knowledge_context import KnowledgeContext
 from .live_policy import QUICK_ASK_POLICY
@@ -81,7 +82,12 @@ def _draft(
     )
 
 
-def ask_publication(admitted: DurableRun, result: dict[str, Any]) -> AskPublication:
+def ask_publication(
+    admitted: DurableRun,
+    result: dict[str, Any],
+    *,
+    include_evidence: bool = True,
+) -> AskPublication:
     run = UUID(admitted.run_id)
     sources = []
     snapshots = []
@@ -103,7 +109,8 @@ def ask_publication(admitted: DurableRun, result: dict[str, Any]) -> AskPublicat
             continue
         snapshot_id = str(uuid5(run, f"ask-source:{url}"))
         body = markdown.encode("utf-8")
-        material[snapshot_id] = (body, "text/markdown")
+        if include_evidence:
+            material[snapshot_id] = (body, "text/markdown")
         sources.append(
             PortalSource(
                 url=url,
@@ -159,6 +166,53 @@ def ask_publication(admitted: DurableRun, result: dict[str, Any]) -> AskPublicat
         coverage=result["evidence_outcome"],
     )
     return AskPublication(draft, manifest, knowledge, material)
+
+
+def encode_ask_handoff(result: AskPublication) -> str:
+    """Persist the accepted output with evidence references, without source bodies."""
+    return json.dumps(
+        {
+            "version": 1,
+            "presentation": result.draft.model_dump(mode="json"),
+            "manifest": result.manifest.model_dump(mode="json"),
+            "knowledge": result.knowledge.decode("utf-8"),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+
+
+def decode_ask_handoff(raw: str, receipts: dict[str, Any]) -> AskPublication:
+    handoff = json.loads(raw)
+    if handoff["version"] != 1:
+        raise DurableResearchError("unsupported Ask handoff version")
+    draft = PortalPresentationDraft.model_validate_json(
+        json.dumps(handoff["presentation"])
+    )
+    manifest = AskArtifactManifest.model_validate_json(json.dumps(handoff["manifest"]))
+    knowledge = handoff["knowledge"]
+    evidence = {}
+    for snapshot in json.loads(knowledge)["context"]["snapshots"]:
+        url_key = hashlib.sha256(snapshot["canonical_url"].encode()).hexdigest()
+        for tier in ("lightweight", "browser"):
+            receipt = receipts.get(f"ask:scrape:{url_key}:{tier}", {})
+            if receipt.get("received_at") != snapshot["retrieved_at"]:
+                continue
+            response = receipt["response"]
+            markdown = (response.get("data") or {}).get("markdown")
+            if (
+                isinstance(markdown, str)
+                and text_digest(markdown) == snapshot["content_digest"]
+            ):
+                evidence[snapshot["snapshot_id"]] = (
+                    markdown.encode(),
+                    snapshot["media_type"],
+                )
+                break
+        else:
+            raise DurableResearchError("Ask handoff evidence receipt unavailable")
+    return AskPublication(draft, manifest, knowledge.encode("utf-8"), evidence)
 
 
 def deep_presentation(
