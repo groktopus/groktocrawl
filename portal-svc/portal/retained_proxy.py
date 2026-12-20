@@ -21,7 +21,7 @@ PRIVATE_HEADERS = {
 _ID = r"[a-zA-Z0-9-]{1,200}"
 _PATHS = {
     "GET": re.compile(
-        rf"(?:capabilities|workspace(?:/{_ID})?|runs/{_ID}(?:/events)?"
+        rf"(?:capabilities|workspace(?:/{_ID})?|runs/{_ID}(?:/events|/ask-stream)?"
         rf"|research/{_ID}/evidence/{_ID}|exports/{_ID}(?:/download)?)"
     ),
     "POST": re.compile(rf"(?:runs|runs/{_ID}/cancel|exports(?:/{_ID}/retry)?)"),
@@ -181,7 +181,7 @@ async def _forward(
         "application/zip"
         if path.endswith("/download")
         else "text/event-stream"
-        if path.endswith("/events")
+        if path.endswith(("/events", "/ask-stream"))
         else "application/json"
     )
     if upstream.is_success and expected != "application/json":
@@ -189,6 +189,8 @@ async def _forward(
             await close()
             raise _reject(502, "Unexpected research response")
         response_headers = dict(PRIVATE_HEADERS)
+        if path.endswith("/ask-stream"):
+            response_headers["X-Accel-Buffering"] = "no"
         if expected == "application/zip":
             export_id = path.split("/")[1]
             completeness = upstream.headers.get("X-GroktoCrawl-Archive-Completeness")

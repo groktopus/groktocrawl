@@ -317,6 +317,7 @@ async def run_quick_ask(
     recorder: QuickAskRecorder,
     adapters: QuickAskAdapters,
     progress: Callable[[str, int], Awaitable[None]] | None = None,
+    sources_ready: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> Payload:
     """Execute an already admitted open Ask. Return only an accepted result."""
     if policy_version != QUICK_ASK_POLICY or source_scope.constrained or not model:
@@ -356,6 +357,8 @@ async def run_quick_ask(
             source_row["title"] = artifact.title
     if progress is not None:
         await progress("sources", len(artifacts))
+    if sources_ready is not None:
+        sources_ready(built["source_map"])
     coverage = built["evidence_coverage"]
     coverage["acquisition"] = {"candidates": len(urls), "captured": len(captures)}
     result = {
