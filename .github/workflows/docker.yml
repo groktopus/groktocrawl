@@ -369,6 +369,7 @@ jobs:
       - name: Set up .env
         run: |
           cp .env.sample .env
+          echo "MAP_ALLOW_TEST_SITE=1" >> .env
           echo "TWIN_RUN_ID=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> .env
           echo "DURABLE_RESEARCH_REDIS_URL=redis://valkey:6379/15" >> .env
           umask 077
@@ -638,6 +639,10 @@ jobs:
           docker compose --profile fixture build --no-cache llm-svc
           docker compose --profile fixture build test-site tier3-fixture slopsearx-fixture agent-svc-fixture
           docker compose --profile fixture up -d --force-recreate llm-svc tier3-fixture test-site slopsearx-fixture agent-svc-fixture
+          fixture=$(docker compose --profile fixture ps -q test-site)
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture")
+          test -n "$ip"
+          docker compose exec -T agent-svc python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
         timeout-minutes: 5
 
       - name: Wait for services to be healthy
