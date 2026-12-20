@@ -277,3 +277,63 @@ answer to the client. The held-out promotion criteria remain in effect.
 
 The maintainer owns each activation decision. No paid calls or live
 promotion measurements were performed.
+
+## Fast Ask timing contract
+
+Retain the combined submit-to-saved-and-usable endpoint as
+`max(usable_answer, saved_ack)`. Collect independent milestones from the
+same submit. First content is the first painted content-bearing source or
+answer, including a justified abstention. Usable answer requires the
+validated complete answer, rendered citations where applicable and usable
+Copy. The browser timestamps are rendering-opportunity estimates from a
+second animation frame on a visible document. Verify the cited answer
+against the frozen graders and exercise Copy outside the measured milestone.
+Saved acknowledgement is the point at which the portal can acknowledge a
+committed saved result. Save lag is `max(0, saved_ack - usable_answer)`.
+Report ZIP action eligibility separately from the first observed available
+archive after explicit export request. Record export request time so the
+download generation interval can be analyzed independently of delivery.
+
+The browser clock is monotonic. The server records its own durations for
+admission, bounded Ask execution including provider operations, publication
+and the durable write. On the incumbent the durable write is the committed
+publication, so these nested intervals must not be added together. Browser
+Resource Timing measures same-origin replay, status, and workspace requests.
+These durations include transport and processing and may overlap. Correlate
+inside the fixture by run ID and drop IDs from the report. Server observations
+require `GROKTOCRAWL_PORTAL_TIMING_FIXTURE=1` for the isolated fixture.
+Keep queries, source text, tokens, URLs and owner identifiers out of timing
+records.
+
+Use the existing held-out panel, strata, censoring, provider accounting
+and quality requirements for promotion. The independent Ask proposals
+require the upper bounds on both p50 and p95 ratios against fresh v2 to be
+at most 1.10 for first content and for usable answer, in both cold and warm
+strata. Use simultaneous one-sided 95% bounds with Bonferroni correction
+across these eight latency comparisons, four existing usable-latency
+comparisons shared with that contract, and the existing 32 quality
+comparisons (40 distinct comparisons). The separate proposed save criterion
+is p95 lag at most five seconds under normal load, with any missing save an
+unsuccessful observation. Include no-evidence and background-saturation
+results, report Deep independently, and preserve the original combined
+qualification. Failed and deadline-censored attempts remain in denominators.
+
+The browser A/A diagnostic uses the frozen grounded Ask and no-evidence
+Ask cases. It runs five order-balanced pairs per case per browser with fresh
+owner contexts and identical server paths. The browser, fixture providers,
+Valkey, PostgreSQL and private ZIP destination are real components in the
+loopback CI test. The application processes remain warm. These runs estimate
+sequential fixture noise and do not constitute the held-out cold/warm,
+saturated or live-provider panel. Use the separate portal profile timing
+artifact for the unchanged HTTP incumbent comparison.
+
+Run in the environment used by the **Portal Browser Tests** workflow after
+initializing its disposable `portal_fixture` database.
+
+```sh
+uv run --no-sync pytest tests/browser/portal_browser_timing.py --no-cov -n 0
+```
+
+The workflow uploads `portal-browser-aa-evidence` with per-attempt
+durations, p50/p95, paired differences, fixture digests, completion failures,
+provider call counts and tested revision for Chromium and Firefox.

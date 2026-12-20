@@ -95,3 +95,19 @@ jobs:
           name: portal-profile-timing-evidence
           path: ${{ runner.temp }}/portal-profile-timings.json
           if-no-files-found: error
+
+      - name: Measure unchanged Ask paths in Firefox and Chromium
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        env:
+          PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
+          DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
+          DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
+          PORTAL_BROWSER_TIMING_REPORT: ${{ runner.temp }}/portal-browser-aa
+        run: uv run --no-sync pytest tests/browser/portal_browser_timing.py --no-cov -n 0
+      - name: Upload Ask browser timing evidence
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: portal-browser-aa-evidence
+          path: ${{ runner.temp }}/portal-browser-aa-*.json
+          if-no-files-found: error

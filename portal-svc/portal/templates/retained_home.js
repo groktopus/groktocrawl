@@ -24,6 +24,25 @@ let selection;
 let admitting = false;
 let retryIntent;
 
+function portalTiming(stage, runId, time = performance.now()) {
+  window.dispatchEvent(new CustomEvent('groktocrawl:portal-timing', {detail: {stage, runId, time}}));
+}
+
+function markAnswerPaint(view) {
+  // A second frame gives the browser a rendering opportunity after the DOM update.
+  if (view.answerPaintPending) return;
+  view.answerPaintPending = true;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (selection !== view || document.visibilityState !== 'visible') return;
+    if (node.answer.textContent.trim() || node.sources.children.length) {
+      portalTiming('first_content', view.id);
+    }
+    if (node.answer.textContent.trim() && !node.resultActions.hidden && !node.copy.disabled) {
+      portalTiming('usable_answer', view.id);
+    }
+  }));
+}
+
 function enabled(profile) {
   return operations?.runs?.profiles?.[profile]?.available === true;
 }
@@ -103,6 +122,7 @@ function submit(profile, objective, scope) {
 
 async function admit(intent) {
   if (admitting) return;
+  const submittedAt = performance.now();
   const previous = selection;
   admitting = true;
   retryIntent = undefined;
@@ -111,6 +131,8 @@ async function admit(intent) {
   try {
     const run = await request('/runs', {method: 'POST', ...intent});
     if (!validId(run.run_id)) throw new Error('The response did not identify the new run.');
+    portalTiming('submit', run.run_id, submittedAt);
+    portalTiming('admitted', run.run_id);
     node.admissionStatus.textContent = '';
     if (previous === selection) selectRun(run.run_id, {focus: true, objective: intent.body.objective, profile: intent.body.profile});
     loadHistory();
@@ -259,6 +281,9 @@ function showPresentation(view, presentation) {
   const sources = presentation.sources.map((source, ordinal) => sourceRow(view, source, ordinal));
   node.sources.replaceChildren(...sources);
   node.sourceSection.hidden = !sources.length;
+  portalTiming('saved_ack', view.id);
+  if (!node.download.hidden) portalTiming('zip_eligible', view.id);
+  markAnswerPaint(view);
 }
 
 function sourceRow(view, source, ordinal) {

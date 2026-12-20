@@ -9,6 +9,7 @@ import os
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from time import perf_counter
 from typing import Any, Literal, cast
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -72,6 +73,7 @@ from ..experimental.portal_publication import (
     ask_publication,
     deep_presentation,
 )
+from ..experimental.portal_timing import portal_stage, record_portal_timing
 from ..experimental.publication_gate import UnverifiedResearchError
 from ..experimental.query_construction import CapturedSource
 from ..experimental.quick_ask import QuickAskBudgetError, QuickAskRecorder
@@ -917,20 +919,21 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                                 ],
                             )
 
-                    if is_enabled(ASK_STREAM_FEATURE):
-                        if record.ask_stream is None:
-                            record.ask_stream = AskStream(record.run_id)
-                        accepted = await execute_ask(
-                            claimed,
-                            record.app,
-                            recorder,
-                            progress,
-                            sources_ready=sources_ready,
-                        )
-                    else:
-                        accepted = await execute_ask(
-                            claimed, record.app, recorder, progress
-                        )
+                    with portal_stage(record.run_id, "provider"):
+                        if is_enabled(ASK_STREAM_FEATURE):
+                            if record.ask_stream is None:
+                                record.ask_stream = AskStream(record.run_id)
+                            accepted = await execute_ask(
+                                claimed,
+                                record.app,
+                                recorder,
+                                progress,
+                                sources_ready=sources_ready,
+                            )
+                        else:
+                            accepted = await execute_ask(
+                                claimed, record.app, recorder, progress
+                            )
                     result: Any = ask_publication(claimed, accepted)
                     presentation = result.draft
                 else:
@@ -964,7 +967,8 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                     record.durable_generation,
                 )
             if presentation is not None:
-                await _publish_run(record, result, presentation=presentation)
+                with portal_stage(record.run_id, "publication"):
+                    await _publish_run(record, result, presentation=presentation)
             else:
                 await _publish_run(record, result)
     except asyncio.CancelledError:
@@ -1173,17 +1177,18 @@ async def _publish_run(
                 raise StorageConflictError(
                     "Ask publication requires its owned presentation"
                 )
-            retained = await record.artifact_authority.commit(
-                _scope_uuid(record.scope_id),
-                UUID(record.research_id),
-                UUID(record.run_id),
-                result.manifest.artifact_set_id,
-                result.manifest.model_dump_json().encode("utf-8"),
-                {},
-                evidence=result.evidence,
-                knowledge=result.knowledge,
-                presentation=presentation,
-            )
+            with portal_stage(record.run_id, "durable_handoff"):
+                retained = await record.artifact_authority.commit(
+                    _scope_uuid(record.scope_id),
+                    UUID(record.research_id),
+                    UUID(record.run_id),
+                    result.manifest.artifact_set_id,
+                    result.manifest.model_dump_json().encode("utf-8"),
+                    {},
+                    evidence=result.evidence,
+                    knowledge=result.knowledge,
+                    presentation=presentation,
+                )
             record.result = _retained_artifact_result(retained)
             record.authority_set_digest = retained.set_digest
         elif record.artifact_authority is not None:
@@ -1422,6 +1427,7 @@ async def admit_research_run(
     selected_sources: tuple[CapturedSource, ...] = (),
 ) -> dict[str, Any]:
     """Admit live durable work or an explicitly selected development fixture."""
+    admission_started = perf_counter()
     _require_runs()
     owned_portal = portal_scope(request) is not None
     if owned_portal and not _durable_enabled():
@@ -1624,6 +1630,10 @@ async def admit_research_run(
             await authority.ensure_scope(_scope_uuid(scope))
         if record.task is None:
             record.task = asyncio.create_task(_execute_run(record))
+        if payload.profile is not None:
+            record_portal_timing(
+                record.run_id, "admission", (perf_counter() - admission_started) * 1000
+            )
         return {
             "protocol_version": "research/1",
             "run_id": record.run_id,

@@ -50,6 +50,7 @@ node.download.addEventListener('click', async () => {
       const archive = await request(path, {signal});
       if (selection !== view) return;
       if (archive.delivery === 'available') {
+        portalTiming('zip_available', view.id);
         const incomplete = archive.completeness === 'partial' || archive.omissions?.length > 0;
         node.actionStatus.textContent = incomplete
           ? 'Downloading archive. Some captured evidence is unavailable.' : 'Downloading research archive…';
