@@ -235,7 +235,7 @@ def test_self_hosted_research_inputs_use_only_owned_named_volumes():
     steps = {step.get("name"): step for step in job["steps"]}
     assert steps["Seed daemon-owned research inputs"]["timeout-minutes"] == 5
     assert (
-        'docker rm -f "${COMPOSE_PROJECT_NAME}-research-inputs"'
+        'docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs"'
         in steps["Tear down stack"]["run"]
     )
     for workflow in ("docker.yml", "runtime.yml"):
@@ -323,7 +323,7 @@ if args[0] == "inspect":
     assert copied["copied_digest"] == hashlib.sha256(secret.encode()).hexdigest()
     sql = next(item["copied_sql"] for item in records if "copied_sql" in item)
     assert "001_source_staging.sql" in sql and "016_artifact_evidence.sql" in sql
-    assert records[-1]["argv"] == ["rm", "-f", project + "-research-inputs"]
+    assert records[-1]["argv"] == ["rm", "-f", "-v", project + "-research-inputs"]
     assert secret not in result.stdout + result.stderr + log.read_text()
 
 

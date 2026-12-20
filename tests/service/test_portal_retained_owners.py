@@ -1,5 +1,6 @@
 """Verify authorization at the public retained-research and archive routes."""
 
+import asyncio
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -124,6 +125,104 @@ async def test_portal_workspace_run_and_artifacts_are_owner_scoped(
         assert (await client.delete(root, headers=bob)).status_code == 404
         assert (await client.delete(root, headers=alice)).status_code == 202
         assert (await client.get(workspace, headers=alice)).status_code == 410
+
+
+@pytest.mark.parametrize("extra_progress", [False, True])
+async def test_owned_replay_wait_returns_terminal_without_cancelling_worker(
+    research_app, portal_headers, monkeypatch, extra_progress
+):
+    alice = portal_headers["alice"]
+    record = experimental_research._RunRecord(
+        run_id=str(uuid4()),
+        research_id=str(uuid4()),
+        scope_id=SCOPE_PREFIX + sha256(b"alice").hexdigest(),
+        objective="Wait for a saved answer",
+        request_digest="fixture",
+        profile="ask",
+        execution_mode="live",
+    )
+    experimental_research._RUNS[record.run_id] = record
+    experimental_research._event(record, "accepted", "accepted")
+    record.state = "running"
+    progress = experimental_research._event(
+        record, "progress", "running", stage="acquisition"
+    )
+    path = f"{PREFIX}/runs/{record.run_id}/events"
+    cursor = {**alice, "Last-Event-ID": progress.event_id}
+    release = asyncio.Event()
+    located = asyncio.Event()
+    check_ledger = experimental_research._check_retained_ledger
+
+    def traced_check(checked):
+        check_ledger(checked)
+        located.set()
+
+    monkeypatch.setattr(experimental_research, "_check_retained_ledger", traced_check)
+
+    async def work():
+        await release.wait()
+        record.state = "completed"
+        experimental_research._event(
+            record, "done", "completed", result={"research_id": record.research_id}
+        )
+
+    worker = asyncio.create_task(work())
+    try:
+        async with await _client(research_app) as client:
+            # Another worker instance has no local task to wait for.
+            response = await client.get(f"{path}?wait_ms=800", headers=cursor)
+            assert response.status_code == 200
+            assert response.text == ""
+
+            record.task = worker
+            unread = await client.get(f"{path}?wait_ms=800", headers=alice)
+            assert "event: progress" in unread.text
+            assert "event: done" not in unread.text
+            unauthorized = await client.get(
+                f"{path}?wait_ms=800", headers=portal_headers["bob"]
+            )
+            assert unauthorized.status_code == 404
+            invalid = await client.get(f"{path}?wait_ms=1001", headers=cursor)
+            assert invalid.status_code == 422
+            foreign = await client.get(
+                f"{path}?wait_ms=800", headers={**alice, "Last-Event-ID": "other:2"}
+            )
+            assert foreign.status_code == 400
+
+            if extra_progress:
+                experimental_research._event(
+                    record, "progress", "running", stage="sources_pending"
+                )
+            timed_out = await client.get(f"{path}?wait_ms=1", headers=cursor)
+            assert timed_out.status_code == 200
+            assert ("event: progress" in timed_out.text) is extra_progress
+            assert "event: done" not in timed_out.text
+            assert not worker.done()
+
+            located.clear()
+            abandoned = asyncio.create_task(
+                client.get(f"{path}?wait_ms=800", headers=cursor)
+            )
+            await asyncio.wait_for(located.wait(), timeout=1)
+            abandoned.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await abandoned
+            assert not worker.done()
+
+            located.clear()
+            replay = asyncio.create_task(
+                client.get(f"{path}?wait_ms=800", headers=cursor)
+            )
+            await asyncio.wait_for(located.wait(), timeout=1)
+            release.set()
+            events = await replay
+            assert events.status_code == 200
+            assert "event: done" in events.text
+            assert ("event: progress" in events.text) is extra_progress
+            assert progress.event_id not in events.text
+    finally:
+        release.set()
+        await worker
 
 
 async def test_delegation_requires_the_bridge_credential_and_fails_closed(

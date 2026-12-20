@@ -6,6 +6,7 @@ on:
     paths:
       - 'portal-svc/portal/**'
       - 'tests/browser/**'
+      - 'evals/answer_evals/**'
       - 'tests/integration/test_live_research_http_adapters.py'
       - 'agent-svc/agent/routes/experimental_research.py'
       - 'agent-svc/agent/routes/offline_exports.py'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'portal-svc/portal/**'
       - 'tests/browser/**'
+      - 'evals/answer_evals/**'
       - 'tests/integration/test_live_research_http_adapters.py'
       - 'agent-svc/agent/routes/experimental_research.py'
       - 'agent-svc/agent/routes/offline_exports.py'
@@ -62,6 +64,7 @@ jobs:
         run: uv run --no-sync pytest tests/browser --no-cov -n 0
 
       - name: Initialize disposable research store
+        id: portal-fixture-store
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
         run: |
@@ -76,3 +79,19 @@ jobs:
           DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
           DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
         run: uv run --no-sync pytest tests/browser/native_portal_journey.py --no-cov -n 0
+
+      - name: Measure matched legacy and retained portal HTTP paths
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        env:
+          PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
+          DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
+          DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
+          PORTAL_QUALIFICATION_REPORT: ${{ runner.temp }}/portal-profile-timings.json
+        run: uv run --no-sync pytest tests/browser/portal_profile_qualification.py --no-cov -n 0 -o asyncio_mode=strict
+      - name: Upload portal fixture timing evidence
+        if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: portal-profile-timing-evidence
+          path: ${{ runner.temp }}/portal-profile-timings.json
+          if-no-files-found: error

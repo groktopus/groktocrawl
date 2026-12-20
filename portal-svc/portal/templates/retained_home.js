@@ -197,11 +197,20 @@ async function follow(view) {
     while (selection === view) {
       showRun(view, item);
       if (terminal.has(item.state)) return;
-      const {stage, ended} = await readProgress(view);
-      if (selection !== view) return;
-      if (stage && item.state !== 'cancel_requested') {
-        view.stage = stage;
-        node.progress.textContent = 'Research in progress. ' + stage;
+      const replayStarted = performance.now();
+      let ended = false;
+      // Existing events can fill the first replay immediately. Open one more
+      // wait with the new cursor, then pace status checks even on older agents.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const started = performance.now();
+        const replay = await readProgress(view);
+        if (selection !== view) return;
+        if (replay.stage && item.state !== 'cancel_requested') {
+          view.stage = replay.stage;
+          node.progress.textContent = 'Research in progress. ' + replay.stage;
+        }
+        ended = replay.ended;
+        if (ended || !replay.advanced || performance.now() - started >= replayWaitMs / 2) break;
       }
       if (ended) {
         item = await request(workspace, {signal});
@@ -211,7 +220,9 @@ async function follow(view) {
         }
       }
       const intervals = pollIntervals[view.profile ?? item.profile] ?? pollIntervals.default;
-      await pause(intervals[Math.min(view.poll++, intervals.length - 1)]);
+      const interval = intervals[Math.min(view.poll++, intervals.length - 1)];
+      const remaining = interval - (performance.now() - replayStarted);
+      if (remaining > 0) await pause(remaining);
       if (signal.aborted) return;
       const status = await request('/runs/' + view.id, {signal});
       item = terminal.has(status.state) ? await request(workspace, {signal})

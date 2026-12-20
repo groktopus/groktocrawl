@@ -259,6 +259,12 @@ admissions retain their original submission path.
 
 ### Portal presentation storage and history
 
+The portal requests captured Markdown for whole-run ZIPs. The download includes
+the saved answer, captured source text, and generated offline HTML pages for
+navigation. The portal reports missing source bodies as incomplete evidence.
+Direct offline-export API requests keep their existing format defaults.
+
+
 `FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION` defaults to false. When enabled
 in the agent, the startup runner verifies the optional PostgreSQL presentation v1
 extension before serving portal history. Core schema 16 and the four native
@@ -293,3 +299,5 @@ admissions before rolling back, keep the additive tables and retain a compatible
 agent until admitted work has drained. Existing caller-key artifacts remain
 available through the prior schema-16 reader. Re-enable a compatible agent to
 resume portal history and its expired-result cleanup.
+
+Use the [portal rollback runbook](../runbooks/portal-retained-research-rollback.md) to pause individual capabilities and qualify recovery on an isolated clone.

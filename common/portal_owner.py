@@ -11,6 +11,7 @@ PROXY_TOKEN_HEADER = "X-GroktoCrawl-Portal-Proxy-Token"
 OWNER_TOKEN_HEADER = "X-GroktoCrawl-Portal-Token"
 OWNER_TOKEN_FILE = "PORTAL_RESEARCH_OWNER_TOKEN_FILE"
 PRIVATE_CACHE = {"Cache-Control": "private, no-store"}
+REPLAY_MAX_WAIT_MS = 1000
 
 SUBJECT = re.compile(r"[A-Za-z0-9._~:-]{1,200}")
 

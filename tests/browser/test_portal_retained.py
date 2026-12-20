@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 from time import perf_counter
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -49,6 +49,7 @@ class ResearchFixture:
         self.archived_run = None
         self.fail_next = False
         self.finish_on_events = False
+        self.replay_requests = []
         self.answer_markdown = "A saved answer [1]."
         self.verification = "citation_validated"
         page.add_init_script(
@@ -59,7 +60,7 @@ class ResearchFixture:
             window.progressTicks = [];
             const fetchRequest = window.fetch;
             window.fetch = (path, options) => {
-                if (path.endsWith('/new-1/events')) window.progressTicks.push(performance.now());
+                if (path.split('?')[0].endsWith('/new-1/events')) window.progressTicks.push(performance.now());
                 return fetchRequest(path, options);
             };"""
         )
@@ -188,18 +189,27 @@ class ResearchFixture:
             self.states["new-1"] = "cancelled"
             route.fulfill(status=202, json=self.row("new-1"))
         elif path.endswith("/events"):
+            cursor = request.headers.get("last-event-id")
+            self.replay_requests.append((parse_qs(url.query).get("wait_ms"), cursor))
             payload = {
                 "run_id": "new-1",
                 "sequence": 1,
                 "event": "progress",
                 "stage": "Planning",
             }
-            if self.finish_on_events:
+            if self.finish_on_events and cursor:
                 self.states["new-1"] = "completed"
-                payload.update(event="done", state="completed")
+                payload.update(
+                    sequence=2,
+                    event="done",
+                    state="completed",
+                    result={
+                        "answer_markdown": "Only the saved presentation is authoritative."
+                    },
+                )
             route.fulfill(
                 content_type="text/event-stream",
-                body=f"id: new-1:1\nevent: {payload['event']}\ndata: "
+                body=f"id: new-1:{payload['sequence']}\nevent: {payload['event']}\ndata: "
                 + json.dumps(payload)
                 + "\n\n",
             )
@@ -338,10 +348,14 @@ def test_advanced_cancel_and_confirm_delete(engine):
                 },
             }
         ]
-        page.wait_for_function("window.progressTicks.length >= 3", timeout=6000)
-        ticks = page.evaluate("window.progressTicks.slice(0, 3)")
-        assert ticks[1] - ticks[0] >= 300
-        assert ticks[2] - ticks[1] >= 600
+        page.wait_for_function("window.progressTicks.length >= 4", timeout=6000)
+        ticks = page.evaluate("window.progressTicks.slice(0, 4)")
+        assert ticks[2] - ticks[0] >= 300
+        assert ticks[3] - ticks[2] >= 600
+        page.locator('[data-run-id="saved-1"]').click()
+        expect(page.locator("#answer")).to_have_text("A saved answer [1].")
+        assert ("POST", "runs/new-1/cancel") not in fixture.requests
+        page.locator('[data-run-id="new-1"]').click()
         page.get_by_role("button", name="Cancel research").click()
         expect(page.get_by_text("Research cancelled.", exact=True)).to_be_visible()
         page.get_by_role("button", name="Delete research").click()
@@ -366,7 +380,8 @@ def test_advanced_cancel_and_confirm_delete(engine):
 
 
 @pytest.mark.parametrize("engine", ["firefox", "chromium"])
-def test_ask_reads_saved_result_immediately_and_safely(engine):
+@pytest.mark.parametrize("mode", ["Ask", "Deep Research"])
+def test_notification_reads_saved_result_immediately_and_safely(engine, mode):
     with sync_playwright() as playwright:
         browser = getattr(playwright, engine).launch()
         page = browser.new_page()
@@ -379,13 +394,14 @@ def test_ask_reads_saved_result_immediately_and_safely(engine):
         )
         page.goto(BASE)
         page.get_by_role("textbox", name="Research question").fill("Quick fixture")
-        ask = page.get_by_role("button", name="Ask", exact=True)
-        expect(ask).to_be_enabled()
+        submit = page.get_by_role("button", name=mode, exact=True)
+        expect(submit).to_be_enabled()
         start = perf_counter()
-        ask.click()
+        submit.click()
         expect(page.locator("#answer em")).to_have_text("with context", timeout=1000)
         assert perf_counter() - start < 1.1
         assert ("GET", "runs/new-1") not in fixture.requests
+        assert fixture.replay_requests == [(["800"], None), (["800"], "new-1:1")]
         expect(page.locator("#answer a")).to_have_count(1)
         expect(page.locator("#answer a")).to_have_attribute(
             "href", "https://example.org/"
