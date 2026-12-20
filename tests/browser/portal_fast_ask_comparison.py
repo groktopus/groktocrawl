@@ -106,7 +106,7 @@ async def measure_v2(browser, origin, case, twin):
         })""")
         if "submit" in observed:
             for stage in (*PRIMARY, "first_sources"):
-                if stage in observed:
+                if observed.get(stage) is not None:
                     metrics[stage] = round(observed[stage] - observed["submit"], 3)
         await context.close()
     if failure:
