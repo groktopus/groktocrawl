@@ -44,6 +44,7 @@ async function followAsk(view) {
             return row;
           }));
           node.sourceSection.hidden = !data.sources.length;
+          markAnswerPaint(view);
         }
       }
     }

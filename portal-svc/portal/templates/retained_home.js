@@ -33,11 +33,14 @@ function markAnswerPaint(view) {
   if (view.answerPaintPending) return;
   view.answerPaintPending = true;
   requestAnimationFrame(() => requestAnimationFrame(() => {
+    view.answerPaintPending = false;
     if (selection !== view || document.visibilityState !== 'visible') return;
-    if (node.answer.textContent.trim() || node.sources.children.length) {
+    if (!view.firstPaint && (node.answer.textContent.trim() || node.sources.children.length)) {
+      view.firstPaint = true;
       portalTiming('first_content', view.id);
     }
-    if (node.answer.textContent.trim() && !node.resultActions.hidden && !node.copy.disabled) {
+    if (!view.usablePaint && node.answer.textContent.trim() && !node.resultActions.hidden && !node.copy.disabled) {
+      view.usablePaint = true;
       portalTiming('usable_answer', view.id);
     }
   }));
@@ -301,8 +304,10 @@ function showPresentation(view, presentation) {
   const sources = presentation.sources.map((source, ordinal) => sourceRow(view, source, ordinal));
   node.sources.replaceChildren(...sources);
   node.sourceSection.hidden = !sources.length;
-  portalTiming('saved_ack', view.id);
-  if (!node.download.hidden) portalTiming('zip_eligible', view.id);
+  if (!view.saving) {
+    portalTiming('saved_ack', view.id);
+    if (!node.download.hidden) portalTiming('zip_eligible', view.id);
+  }
   markAnswerPaint(view);
 }
 
