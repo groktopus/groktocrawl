@@ -494,7 +494,7 @@ def test_completed_ask_can_report_insufficient_evidence(engine):
 
 
 @pytest.mark.parametrize("engine", ["firefox", "chromium"])
-@pytest.mark.parametrize("outcome", ["saved", "failed", "disconnect"])
+@pytest.mark.parametrize("outcome", ["saved", "failed", "disconnect", "unsaved"])
 def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
     with sync_playwright() as playwright:
         browser = getattr(playwright, engine).launch()
@@ -534,9 +534,33 @@ def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
             "research_id": "root-new-1",
             "presentation": result,
         }
+        draft = {
+            key: value
+            for key, value in result.items()
+            if key
+            not in {
+                "schema_version",
+                "run_id",
+                "research_id",
+                "completed_at",
+                "expires_at",
+            }
+        }
         page.evaluate(
-            "data => window.sendFrame('answer', data)", payload | {"state": "saving"}
+            "data => window.sendFrame('answer', data)",
+            payload
+            | {
+                "state": "unsaved" if outcome == "unsaved" else "saving",
+                "presentation": draft,
+            },
         )
+        if outcome == "unsaved":
+            expect(page.locator("#progress")).to_contain_text("Answer not saved")
+            expect(page.locator("#download")).to_be_hidden()
+            page.locator("#copy").click()
+            assert page.evaluate("window.copiedMarkdown") == COPY
+            browser.close()
+            return
         expect(page.locator("#progress")).to_have_text("Saving…")
         expect(page.locator("#download")).to_be_disabled()
         expect(page.locator("#again")).to_be_enabled()

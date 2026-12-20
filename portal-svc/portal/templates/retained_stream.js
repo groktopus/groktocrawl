@@ -23,14 +23,25 @@ async function followAsk(view) {
         if (kind === 'terminal') return false;
         if (kind === 'answer' || kind === 'saved') {
           const result = data.presentation;
-          if (result?.schema_version !== 'portal-research-result/1' || result.profile !== 'ask'
-              || result.run_id !== view.id || typeof result.copy_markdown !== 'string'
-              || !['saving', 'saved'].includes(data.state)) return false;
-          view.saving = data.state === 'saving';
+          // Pending drafts have no committed schema, expiry or root identity.
+          // The stream envelope binds the draft to this particular admission.
+          if (result?.profile !== 'ask' || typeof result.copy_markdown !== 'string'
+              || typeof result.answer_markdown !== 'string' || !Array.isArray(result.sources)
+              || !Array.isArray(result.citations) || !['saving', 'saved', 'unsaved'].includes(data.state)
+              || (result.run_id !== undefined && result.run_id !== view.id)) return false;
+          if (data.state === 'saved' && (result.schema_version !== 'portal-research-result/1'
+              || result.run_id !== view.id)) return false;
+          view.saving = data.state !== 'saved';
           view.researchId = data.research_id;
           node.cancelRun.hidden = true;
           node.deleteRun.hidden = view.saving || !validId(view.researchId);
           showPresentation(view, result);
+          if (data.state === 'unsaved') {
+            node.progress.textContent = 'Answer not saved. Copy it now to keep it.';
+            node.download.hidden = true;
+            loadHistory();
+            return true;
+          }
           if (!view.saving) {
             loadHistory();
             return true;
