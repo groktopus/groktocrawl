@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import ssl
 import time
 
 import httpx
@@ -27,11 +28,14 @@ class ScraperClient:
         self,
         base_url: str = "http://scraper-svc:8001",
         admission=None,
+        *,
+        tls_context: ssl.SSLContext | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self._admission = admission if admission is not None else get_admission()
         self._client = httpx.AsyncClient(
             timeout=60,
+            verify=tls_context or True,
             limits=httpx.Limits(
                 max_connections=100,
                 max_keepalive_connections=50,

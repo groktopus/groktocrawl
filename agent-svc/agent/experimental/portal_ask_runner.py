@@ -7,6 +7,8 @@ import json
 from contextlib import aclosing
 from typing import Any
 
+from common.portal_transport import portal_trust
+
 from ..exceptions import ProviderOutputError, RetryableRateLimitError, UpstreamError
 from ..llm import LLMClient, RecordedLLMOptions
 from ..scraper_client import ScraperClient
@@ -57,12 +59,16 @@ async def execute_ask(
     searxng = SearXNGClient(
         getattr(app.state, "searxng_url", None) or app.state.searxng_client.base_url,
         max_searches=1,
+        tls_context=portal_trust(trust_env=True),
     )
-    scraper = ScraperClient(app.state.scraper_url)
+    scraper = ScraperClient(
+        app.state.scraper_url, tls_context=portal_trust(trust_env=True)
+    )
     llm = LLMClient(
         base_url=app.state.llm_base_url,
         api_key=app.state.llm_api_key,
         model=payload["model"],
+        recorded_tls_context=portal_trust(trust_env=False),
         recorded=RecordedLLMOptions(
             token_params=payload["token_params"], **payload["ask_transport"]
         ),
