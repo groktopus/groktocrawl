@@ -18,8 +18,8 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from common.features import is_enabled
+from common.portal_owner import ASK_STREAM_FEATURE, PRIVATE_CACHE, REPLAY_MAX_WAIT_MS
 from common.portal_owner import FEATURE as PORTAL_OWNER_FEATURE
-from common.portal_owner import REPLAY_MAX_WAIT_MS
 from common.portal_owner import SCOPE_PREFIX as PORTAL_SCOPE_PREFIX
 from common.url import (
     WebhookDestinationDNSRetryableError,
@@ -62,6 +62,7 @@ from ..experimental.portal_ask_runner import (
     execute_ask,
     verify_portal_endpoints,
 )
+from ..experimental.portal_ask_stream import AskStream, encode_ask_event
 from ..experimental.portal_presentation import (
     ASK_ARTIFACT_SCHEMA,
     PortalPresentationDraft,
@@ -162,6 +163,7 @@ class _RunRecord:
     output_routing: dict[str, Any] | None = None
     captures: dict[str, str] = field(default_factory=dict)
     portal_source_titles: dict[str, str] = field(default_factory=dict)
+    ask_stream: AskStream | None = None
     profile: str | None = None
     admitted_at: datetime | None = None
     app: Any = None
@@ -901,11 +903,37 @@ async def _execute_bound_run(record: _RunRecord) -> None:
 
                     async def progress(stage: str, _count: int) -> None:
                         _event(record, "progress", "running", stage=stage)
+                        if record.ask_stream is not None:
+                            record.ask_stream.emit("progress", stage=stage)
+
+                    def sources_ready(rows: list[dict[str, Any]]) -> None:
+                        if record.ask_stream is not None:
+                            record.ask_stream.emit(
+                                "sources",
+                                sources=[
+                                    {
+                                        "url": row["url"],
+                                        "title": (row.get("title") or "")[:1000],
+                                    }
+                                    for row in rows
+                                ],
+                            )
 
                     with portal_stage(record.run_id, "provider"):
-                        accepted = await execute_ask(
-                            claimed, record.app, recorder, progress
-                        )
+                        if is_enabled(ASK_STREAM_FEATURE):
+                            if record.ask_stream is None:
+                                record.ask_stream = AskStream(record.run_id)
+                            accepted = await execute_ask(
+                                claimed,
+                                record.app,
+                                recorder,
+                                progress,
+                                sources_ready=sources_ready,
+                            )
+                        else:
+                            accepted = await execute_ask(
+                                claimed, record.app, recorder, progress
+                            )
                     result: Any = ask_publication(claimed, accepted)
                     presentation = result.draft
                 else:
@@ -1348,6 +1376,8 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
             "ask": {
                 "available": _available_portal_profile(request, "ask"),
                 "source_scope_modes": ["open"],
+                "direct_stream": is_enabled(ASK_STREAM_FEATURE)
+                and _available_portal_profile(request, "ask"),
             },
             "deep": {
                 "available": _available_portal_profile(request, "deep"),
@@ -1710,6 +1740,79 @@ async def stream_experimental_research_events(
             yield f"id: {event.event_id}\nevent: {event.event}\ndata: {event.model_dump_json()}\n\n"
 
     return StreamingResponse(body(), media_type="text/event-stream")
+
+
+@router.get(f"{_ROUTE_PREFIX}/runs/{{run_id}}/ask-stream")
+async def stream_portal_ask(run_id: str, request: Request) -> StreamingResponse:
+    """Deliver the existing Ask execution without initiating or cancelling work."""
+    _require_runs()
+    if not is_enabled(ASK_STREAM_FEATURE) or portal_scope(request) is None:
+        raise HTTPException(404, "Direct Ask stream unavailable", headers=PRIVATE_CACHE)
+    record = await _select_workspace_record(run_id, request)
+    if record.profile != "ask" or (
+        record.execution_mode != "live" and record.state != "completed"
+    ):
+        raise HTTPException(404, "Direct Ask stream unavailable", headers=PRIVATE_CACHE)
+    if record.ask_stream is None:
+        record.ask_stream = AskStream(run_id)
+    stream = record.ask_stream
+
+    async def body():
+        cursor = 0
+        while True:
+            # Local worker events are ephemeral; the owner ledger still fences
+            # delivery if another process cancels, deletes or expires the run.
+            try:
+                _check_retained_ledger(record)
+            except HTTPException:
+                return
+
+            events = stream.events[cursor:]
+            cursor += len(events)
+            for event in events:
+                yield event
+            if len(stream.events) > cursor:
+                continue
+
+            if record.state == "completed":
+                if record.artifact_authority is None:
+                    return
+                try:
+                    presentation = (
+                        await record.artifact_authority.read_portal_presentation(
+                            _scope_uuid(record.scope_id), UUID(record.research_id)
+                        )
+                    )
+                except StorageConflictError:
+                    return
+                if presentation is not None and str(presentation.run_id) == run_id:
+                    yield encode_ask_event(
+                        run_id,
+                        "answer",
+                        state="saved",
+                        research_id=record.research_id,
+                        presentation=presentation.model_dump(mode="json"),
+                    )
+                return
+            if record.state in {"failed", "cancelled"}:
+                yield encode_ask_event(
+                    run_id, "terminal", state=record.state, error=record.error
+                )
+                return
+
+            worker = record.task
+            if worker is None or worker.done():
+                # A remote or interrupted worker may have a durable projection
+                # later. Let the existing workspace/replay contract recover it.
+                return
+            if not await stream.wait(worker):
+                yield ": keepalive\n\n"
+
+    return StreamingResponse(
+        body(),
+        media_type="text/event-stream",
+        headers={**PRIVATE_CACHE, "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post(f"{_ROUTE_PREFIX}/runs/{{run_id}}/cancel", status_code=202)

@@ -27,7 +27,7 @@ _PREFIX = "/experimental/research/v1/"
 _ID = r"[A-Za-z0-9-]+"
 _RETAINED_PATHS = {
     "GET": re.compile(
-        rf"(?:capabilities|workspace(?:/{_ID})?|runs/{_ID}(?:/events)?"
+        rf"(?:capabilities|workspace(?:/{_ID})?|runs/{_ID}(?:/events|/ask-stream)?"
         rf"|artifact-sets/{_ID}|artifacts/{_ID}|research/{_ID}/evidence/{_ID}"
         rf"|exports/{_ID}(?:/download)?)"
     ),

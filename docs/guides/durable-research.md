@@ -142,3 +142,27 @@ versioned portal summary derived from the same reviewed claims. Readiness
 and download availability remain separate. The [qualification
 protocol](../experiments/portal-retained-research.md) records the evidence
 required for rollout.
+
+
+### Direct delivery for portal Ask
+
+Set `FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM=true` on the agent service
+to test direct delivery for the existing authenticated Ask profile. It
+defaults off. The owner-only capabilities response advertises
+`operations.runs.profiles.ask.direct_stream`. After the normal idempotent
+admission, the browser opens `GET /research/api/runs/{run_id}/ask-stream`.
+The portal forwards this through the existing owner credential boundary.
+
+The server sends SSE progress and acquired source titles and URLs while
+the local worker runs. The `answer` event carries the committed canonical
+presentation, including citations and Copy Markdown, and reports
+`state: saved`. A failed or cancelled worker sends a `terminal` event.
+Events include the run ID. The stream uses private, no-store responses and
+periodic keepalives. Readers share the worker, and disconnecting only
+closes that reader.
+
+If the stream closes without a result, the browser can recover through
+the owner-scoped workspace and event replay using the same run ID. This
+also covers dispatch on a different agent instance and interruption
+before the terminal projection. The direct stream never starts work.
+Disable the flag to return connected Ask clients to workspace and replay.

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 FEATURE = "portal_retained_research_owners"
+ASK_STREAM_FEATURE = "portal_retained_research_ask_stream"
 SCOPE_PREFIX = "portal-owner:v1:"
 SUBJECT_HEADER = "X-GroktoCrawl-Portal-Subject"
 PROXY_TOKEN_HEADER = "X-GroktoCrawl-Portal-Proxy-Token"
