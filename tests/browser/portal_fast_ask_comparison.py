@@ -44,12 +44,7 @@ BROWSER_LEGACY_PROBE = """
     }));
     new MutationObserver(capture).observe(answer, {childList: true, subtree: true});
     new MutationObserver(capture).observe(actions, {attributes: true});
-    const read = readLegacyAnswer;
-    readLegacyAnswer = async (...args) => {
-        const result = await read(...args);
-        window.legacyResult = result;
-        return result;
-    };
+
 }
 """
 
@@ -79,14 +74,23 @@ async def measure_v2(browser, origin, case, twin):
                 "window.legacyTiming.usable_answer !== undefined", timeout=0
             )
             copied = await journey.copy_result(page)
-            result = await page.evaluate("""() => ({
-                protocol: {status: 200, success: true},
-                answer: window.legacyResult.answer,
-                citations: window.legacyResult.citations,
-                sources: window.legacyResult.citations.map(({url}) => ({
-                    url, title: window.legacyResult.titles.get(url) || url
-                })),
-            })""")
+            # Read the same rendered links and clipboard the user receives.
+            # The legacy parser is private to the page's ES module.
+            sources = await page.locator("#sources li").evaluate_all(
+                """rows => rows.map(row => ({
+                    index: row.value,
+                    url: row.querySelector('a').getAttribute('href'),
+                    title: row.textContent
+                }))"""
+            )
+            result = {
+                "protocol": {"status": 200, "success": True},
+                "answer": copied.partition("\n\n## Sources\n")[0],
+                "sources": sources,
+                "citations": [
+                    {"index": row["index"], "url": row["url"]} for row in sources
+                ],
+            }
             assert copied.strip()
             assert all(
                 grading.GRADERS[grader](result, case)["pass"]
@@ -230,7 +234,7 @@ async def test_fast_ask_comparison(
     ):
         monkeypatch.setenv(f"FEATURE_{flag}", "true")
     monkeypatch.setenv("GROKTOCRAWL_PORTAL_TIMING_FIXTURE", "1")
-    caplog.set_level("INFO", logger=timing.LOGGER)
+    timing.capture_stages(monkeypatch, caplog)
     original_forward = retained_proxy._forward
 
     async def local_forward(method, url, *args):
