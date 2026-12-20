@@ -197,3 +197,48 @@ def test_snapshot_restore_rejects_tampering_and_nonempty_targets(
     with pytest.raises(RuntimeError, match="target is not empty"):
         ledger.restore_snapshot(snapshot)
     assert ledger.get(admitted.run_id) is not None
+
+
+def test_ask_handoff_survives_reclaim_and_rejects_mutation(
+    ledger: DurableResearchLedger,
+) -> None:
+    run = ledger.admit("portal:a", "ask", "digest", payload={"profile": "ask"})
+    first = ledger.claim(run.run_id, "first")
+    handoff = '{"answer":"Cited content","sources":[]}'
+    ledger.save_ask_handoff(first, handoff)
+    ledger.save_ask_handoff(first, handoff)
+    with pytest.raises(DurableConflictError):
+        ledger.save_ask_handoff(first, '{"answer":"Different content"}')
+    ledger.redis.delete(ledger._lease_key(run.run_id))
+    next_owner = ledger.claim(run.run_id, "next")
+    assert next_owner.ask_handoff == handoff
+    with pytest.raises(LeaseLostError):
+        ledger.save_ask_handoff(first, handoff)
+    assert ledger.delete(run.run_id).ask_handoff is None
+    with pytest.raises(LeaseLostError):
+        ledger.save_ask_handoff(next_owner, handoff)
+
+
+def test_ask_handoff_respects_receipts_and_backlog(ledger, monkeypatch):
+    monkeypatch.setattr("agent.experimental.durable_research.MAX_PENDING_ASK_SAVES", 1)
+    first = ledger.admit("portal:a", "first", "digest", payload={"profile": "ask"})
+    second = ledger.admit("portal:b", "second", "digest", payload={"profile": "ask"})
+    first = ledger.claim(first.run_id, "worker-a")
+    second = ledger.claim(second.run_id, "worker-b")
+    ledger.step(first.run_id, "worker-a", first.owner_generation, "scrape", "digest")
+    with pytest.raises(DurableConflictError):
+        ledger.save_ask_handoff(first, "{}")
+    ledger.step(
+        first.run_id,
+        "worker-a",
+        first.owner_generation,
+        "scrape",
+        "digest",
+        output={"success": True},
+        complete=True,
+    )
+    ledger.save_ask_handoff(first, "{}")
+    with pytest.raises(DurableConflictError):
+        ledger.save_ask_handoff(second, "{}")
+    ledger.cancel(first.run_id)
+    ledger.save_ask_handoff(second, "{}")

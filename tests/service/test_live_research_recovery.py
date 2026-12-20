@@ -604,3 +604,72 @@ async def test_known_output_limit_receipt_survives_recovery_without_dispatch(
     assert caught.value.diagnostics["output_tokens"] == 8192
     assert len(calls) == 1
     assert not ledger.has_pending_dispatch(record.run_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["process_exit", "postgres_unavailable"])
+async def test_ask_handoff_recovery_finalizes_without_provider_calls(
+    ledger, monkeypatch, interruption
+):
+    from agent.experimental.portal_publication import (
+        ask_publication,
+        encode_ask_handoff,
+    )
+
+    base = ledger.admit(
+        "portal-owner",
+        str(uuid4()),
+        "request",
+        payload={
+            "objective": "Ask question",
+            "research_id": str(uuid4()),
+            "execution_mode": "live",
+            "profile": "ask",
+        },
+    )
+    first = ledger.claim(base.run_id, "first")
+    accepted = ask_publication(
+        first,
+        {
+            "answer": "No relevant web pages found.",
+            "sources": [],
+            "citations": [],
+            "source_contents": {},
+            "evidence_coverage": {},
+            "evidence_outcome": "insufficient",
+        },
+    )
+    ledger.save_ask_handoff(first, encode_ask_handoff(accepted))
+    ledger.redis.delete(ledger._lease_key(base.run_id))
+
+    async def forbidden(*_args, **_kwargs):
+        raise AssertionError("a saved handoff must not invoke providers")
+
+    monkeypatch.setattr(routes, "execute_ask", forbidden)
+    calls = []
+
+    async def publish(record, result, *, presentation, from_ask_handoff):
+        assert from_ask_handoff
+        assert result == accepted
+        assert presentation == accepted.draft
+        assert record.state == "running"
+        calls.append(result)
+        if len(calls) == 1 and interruption == "postgres_unavailable":
+            raise OSError("temporary PostgreSQL outage")
+        ledger.commit_result(
+            record.run_id, record.durable_owner_id, record.durable_generation, "saved"
+        )
+
+    monkeypatch.setattr(routes, "_publish_run", publish)
+    for _ in range(2 if interruption == "postgres_unavailable" else 1):
+        record = routes._restore_durable_record(ledger.get(base.run_id))
+        record.app = SimpleNamespace(state=SimpleNamespace())
+        record.artifact_authority = EmptyAuthority()
+        record.durable_ledger = ledger
+        await routes._execute_bound_run(record)
+        if interruption == "postgres_unavailable" and len(calls) == 1:
+            assert ledger.get(base.run_id).ask_handoff
+            ledger.redis.delete(ledger._lease_key(base.run_id))
+
+    assert ledger.get(base.run_id).state == "completed"
+    assert ledger.get(base.run_id).ask_handoff is None
