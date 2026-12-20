@@ -3,7 +3,6 @@
 import logging
 import math
 import os
-import ssl
 import time
 from dataclasses import dataclass
 
@@ -87,17 +86,10 @@ def _parse_retry_after(value: str | None) -> float | None:
 class SearXNGClient:
     """Client for the SearXNG search engine JSON API."""
 
-    def __init__(
-        self,
-        base_url: str = "http://searxng:8080",
-        max_searches: int = 0,
-        *,
-        tls_context: ssl.SSLContext | None = None,
-    ):
+    def __init__(self, base_url: str = "http://searxng:8080", max_searches: int = 0):
         self.base_url = base_url.rstrip("/")
         self._client = httpx.AsyncClient(
             timeout=15,
-            verify=tls_context or True,
             headers={
                 "User-Agent": "GroktoCrawl/0.1",
                 "Accept": "text/html,application/json",

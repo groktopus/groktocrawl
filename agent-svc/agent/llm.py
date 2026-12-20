@@ -9,7 +9,6 @@ import contextlib
 import json
 import logging
 import math
-import ssl
 import time
 from collections.abc import AsyncGenerator, Iterator
 from contextlib import contextmanager
@@ -259,8 +258,6 @@ class LLMClient:
         model: str = "",
         admission=None,
         recorded: RecordedLLMOptions | None = None,
-        *,
-        recorded_tls_context: ssl.SSLContext | None = None,
     ):
         if not model:
             raise ValueError(
@@ -274,11 +271,7 @@ class LLMClient:
         self._admission = admission if admission is not None else get_admission()
         self._recorded = recorded
         self._client = (
-            httpx.AsyncClient(
-                timeout=recorded.timeout,
-                trust_env=False,
-                verify=recorded_tls_context or True,
-            )
+            httpx.AsyncClient(timeout=recorded.timeout, trust_env=False)
             if recorded
             else httpx.AsyncClient(timeout=load_settings().llm_call_timeout)
         )

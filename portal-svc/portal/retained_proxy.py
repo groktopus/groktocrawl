@@ -12,7 +12,6 @@ from starlette.background import BackgroundTask
 
 from common.features import is_enabled
 from common.portal_owner import REPLAY_MAX_WAIT_MS
-from common.portal_transport import portal_trust
 
 FEATURE = "portal_retained_research"
 PRIVATE_HEADERS = {
@@ -159,9 +158,7 @@ async def _forward(
     params: dict[str, str],
     body: dict | None,
 ) -> Response:
-    client = httpx.AsyncClient(
-        timeout=30.0, trust_env=False, verify=portal_trust(trust_env=False)
-    )
+    client = httpx.AsyncClient(timeout=30.0, trust_env=False)
     try:
         upstream = await client.send(
             client.build_request(
