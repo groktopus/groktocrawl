@@ -35,7 +35,7 @@ def test_retained_proxy_contracts(monkeypatch):
 
     def upstream(request):
         requests.append(request)
-        if request.url.path.endswith("/events"):
+        if request.url.path.endswith(("/events", "/ask-stream")):
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/event-stream"},
@@ -89,6 +89,13 @@ def test_retained_proxy_contracts(monkeypatch):
     assert response.content == b"event: progress\n\n"
     assert requests[-1].headers["Last-Event-ID"] == "test-1:2"
     assert dict(requests[-1].url.params) == {"wait_ms": "800"}
+    response = client.get("/research/api/runs/test-1/ask-stream")
+    assert response.content == b"event: progress\n\n"
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.headers["X-Accel-Buffering"] == "no"
+    assert requests[-1].url.path == "/experimental/research/v1/runs/test-1/ask-stream"
+    assert requests[-1].headers["X-GroktoCrawl-Portal-Subject"] == "fixture-owner"
+
     response = client.get("/research/api/exports/test-3/download")
     assert response.content == b"PK"
     assert response.headers["X-GroktoCrawl-Archive-Completeness"] == "partial"
