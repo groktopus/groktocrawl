@@ -138,7 +138,9 @@ async function admit(intent) {
     portalTiming('admitted', run.run_id);
     node.admissionStatus.textContent = '';
     if (previous === selection) selectRun(run.run_id, {fresh: true, focus: true, objective: intent.body.objective, profile: intent.body.profile});
-    loadHistory();
+    // Direct Ask refreshes history on publication. Avoid a competing
+    // workspace query between admission and the first visible answer.
+    if (selection?.id !== run.run_id || !selection.direct) loadHistory();
   } catch (error) {
     if (error.status === 503 && error.message === 'Retained research profile unavailable') {
       await loadCapabilities();
@@ -187,11 +189,15 @@ function selectRun(id, {fresh = false, remember = true, focus = false, objective
   const view = {id, profile, controller: new AbortController(), sequence: 0, poll: 0};
   selection = view;
   if (fresh && profile === 'ask' && operations?.runs?.profiles?.ask?.direct_stream === true) {
+    view.direct = true;
     node.progress.textContent = 'Finding sources…';
     node.cancelRun.hidden = false;
     node.cancelRun.disabled = false;
     followAsk(view).catch(() => false).then(finished => {
-      if (!finished && selection === view) follow(view);
+      if (!finished && selection === view) {
+        loadHistory();
+        follow(view);
+      }
     });
   } else {
     follow(view);

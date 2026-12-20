@@ -3,7 +3,9 @@
 import asyncio
 import json
 import re
+import ssl
 from collections.abc import AsyncIterator
+from functools import cache
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -150,6 +152,13 @@ def build_retained_router(agent_base: str) -> APIRouter:
     return router
 
 
+@cache
+def _portal_trust() -> ssl.SSLContext:
+    # Reuse only verified trust roots. Request headers, cookies and connection
+    # state stay with each independent client.
+    return httpx.create_ssl_context(trust_env=False)
+
+
 async def _forward(
     method: str,
     url: str,
@@ -158,7 +167,7 @@ async def _forward(
     params: dict[str, str],
     body: dict | None,
 ) -> Response:
-    client = httpx.AsyncClient(timeout=30.0, trust_env=False)
+    client = httpx.AsyncClient(timeout=30.0, trust_env=False, verify=_portal_trust())
     try:
         upstream = await client.send(
             client.build_request(
