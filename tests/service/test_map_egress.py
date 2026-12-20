@@ -91,7 +91,7 @@ async def test_no_dns_answer(network):
     send.assert_not_called()
 
 
-async def test_fixture_scoped(network, monkeypatch):
+async def test_fixture_scoped(network, monkeypatch, tmp_path):
     dns, send = network
     dns.return_value = answers("172.18.0.2")
     with pytest.raises(InvalidRequestError):
@@ -99,6 +99,14 @@ async def test_fixture_scoped(network, monkeypatch):
     monkeypatch.setenv("MAP_ALLOW_TEST_SITE", "1")
     with pytest.raises(InvalidRequestError):
         await run("http://test-site:8001")
+    pin = tmp_path / "fixture.ip"
+    monkeypatch.setattr("agent.routes.map._FIXTURE_PIN", pin)
+    with pytest.raises(InvalidRequestError):
+        await run("http://test-site:8000")
+    pin.write_text("172.18.0.3")
+    with pytest.raises(InvalidRequestError):
+        await run("http://test-site:8000")
+    pin.write_text("172.18.0.2")
     await run("http://test-site:8000")
     send.assert_awaited_once()
 

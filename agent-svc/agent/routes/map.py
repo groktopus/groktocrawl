@@ -4,6 +4,7 @@ import asyncio
 import os
 import socket
 from ipaddress import ip_address
+from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
@@ -16,6 +17,7 @@ from ..link_extractor import extract_links, filter_links
 from ..models import MapRequest, MapResponse
 
 _MAX_REDIRECTS = 5
+_FIXTURE_PIN = Path("/run/map-test-site.ip")
 
 router = APIRouter()
 
@@ -46,7 +48,12 @@ async def _checked_request(url: httpx.URL) -> httpx.Request:
         and host == "test-site"
         and url.port == 8000
     )
-    if not fixture and any(
+    if fixture:
+        if not _FIXTURE_PIN.is_file() or {str(addr) for addr in addresses} != {
+            _FIXTURE_PIN.read_text().strip()
+        }:
+            raise InvalidRequestError("Unsupported map destination")
+    elif any(
         not addr.is_global or is_private_host_literal(str(addr)) for addr in addresses
     ):
         raise InvalidRequestError("Unsupported map destination")
