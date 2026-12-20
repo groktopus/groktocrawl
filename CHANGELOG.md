@@ -2,6 +2,90 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.1](https://github.com/groktopus/groktocrawl/compare/v1.2.0...v1.2.1) (2026-12-20)
+
+
+### Urgent security update
+
+**Please upgrade every GroktoCrawl installation to v1.2.1 as soon as possible.** If you run containers, pull the updated images and recreate your services.
+
+GroktoCrawl’s site mapping endpoint could be used to make requests to private services reachable from the server. This server-side request forgery (SSRF) fix restricts mapping to public destinations and checks redirects before following them.
+
+Thank you to Ugur Celik (@ucsurf) for reporting this privately and helping protect everyone who runs GroktoCrawl. We verified the fix in an isolated container about seven hours after receiving the report and merged it after full CI passed, eight hours and 17 minutes after disclosure. See #880.
+
+### Features
+
+* **ask:** add bounded fast research with recorded provider calls ([4c9e5f4](https://github.com/groktopus/groktocrawl/commit/4c9e5f470d79f58e9372760148ffbdd52ce3463b))
+* **ask:** persist validated answers before background publication ([a38f602](https://github.com/groktopus/groktocrawl/commit/a38f6029bb12a6c4c41d9ed4e4bb0c6e1aa25ae8))
+* **exports:** download an owner-scoped whole-run research ZIP ([2dd2b02](https://github.com/groktopus/groktocrawl/commit/2dd2b02007ff8a0bddf3cff46115d7bff2220ed6))
+* **portal:** copy completed Markdown answers with numbered sources ([d5285d8](https://github.com/groktopus/groktocrawl/commit/d5285d883e127ea663dae7d0e6f244662ff70558))
+* **portal:** copy direct Ask answers while preservation runs ([ef1f540](https://github.com/groktopus/groktocrawl/commit/ef1f5406de0088c184454ddf4c480506cd056d06))
+* **portal:** make Copy available while Ask saves in the background ([fad01cd](https://github.com/groktopus/groktocrawl/commit/fad01cd69d07a17b6e898f88fb8cbace56ac813f))
+* **portal:** reopen research with Copy, ZIP and Run again actions ([f6619da](https://github.com/groktopus/groktocrawl/commit/f6619dad9316815810f57f90ce3a7f455dd89422))
+* **portal:** reopen research with Copy, ZIP and Run again actions ([79564e0](https://github.com/groktopus/groktocrawl/commit/79564e052a51fe9b039baf99c0b35b7a9ad2ffc3))
+* **portal:** stream owned Ask results directly from the active worker ([6f26222](https://github.com/groktopus/groktocrawl/commit/6f262224dc24da74106e9503a040d6a163da8b7f))
+* **research:** admit and publish retained Ask and Deep Research ([51c2fb1](https://github.com/groktopus/groktocrawl/commit/51c2fb1164e01de9645bcd8cce61474c80d7ff76))
+* **research:** reopen saved portal results after ledger expiry ([03d11d1](https://github.com/groktopus/groktocrawl/commit/03d11d161a5ba5448de5e6140564f7afec28eb8f))
+* **storage:** register and verify optional portal migration during agent startup ([2ea342e](https://github.com/groktopus/groktocrawl/commit/2ea342ead19871e024c7fca45a563ea208df3aa8))
+
+
+### Bug Fixes
+
+* **ask:** preserve the unsaved answer when recovered publication fails ([bb24343](https://github.com/groktopus/groktocrawl/commit/bb243430cf674751d090d578f229daa1cb0c8276))
+* **map:** restrict mapping to validated public destinations ([#880](https://github.com/groktopus/groktocrawl/issues/880)) ([231efaa](https://github.com/groktopus/groktocrawl/commit/231efaa16d532ea92043a0ef99cd989ed5c82bda))
+* **portal:** declare Starlette for streaming response cleanup ([58da574](https://github.com/groktopus/groktocrawl/commit/58da574d3fe61448ebdafc5313bb8601aeb72f65))
+* **portal:** distinguish pending answer drafts from saved presentations ([a48e342](https://github.com/groktopus/groktocrawl/commit/a48e3429ffb1319a23413efb1696b64e0f40aba2))
+* **portal:** keep nested code intact when copying adjacent citations ([ae287c0](https://github.com/groktopus/groktocrawl/commit/ae287c0d093b178651eac55bed21920661485c3e))
+* **portal:** keep route helpers importable by isolated browser transport tests ([2237f09](https://github.com/groktopus/groktocrawl/commit/2237f0946d3d1370ae2599f9cefd9d509418159f))
+* **portal:** link copied citations and source titles with Markdown references ([d8da0c2](https://github.com/groktopus/groktocrawl/commit/d8da0c27d048f78dba917872ec09956d28ef54b2))
+* **portal:** measure early sources and acknowledge only committed saves ([18e4db6](https://github.com/groktopus/groktocrawl/commit/18e4db641171d9d55c67884e9a6d2669c1c16fc0))
+* **portal:** preserve copy references and source titles ([ee03952](https://github.com/groktopus/groktocrawl/commit/ee03952490f66e98dd0a472aa99d10278f75af55))
+* **portal:** restore angle-delimited references and test copied Markdown links ([18bf720](https://github.com/groktopus/groktocrawl/commit/18bf720ea18aedf6d57879992d683ab25ac9206f))
+* **portal:** use bare URLs in copied Markdown reference definitions ([b383e0f](https://github.com/groktopus/groktocrawl/commit/b383e0f3f3109f431c0cae21a91c8ddfba47753c))
+* **research:** align publication probes and preserve legacy validation errors ([3ba61f0](https://github.com/groktopus/groktocrawl/commit/3ba61f04979ad51c6fd0a4aacf900fef5990c052))
+* **storage:** pass optional capture metadata explicitly ([c1b1d0e](https://github.com/groktopus/groktocrawl/commit/c1b1d0e59cc58697ddb3fe012dfbd54a114d5291))
+
+
+### Performance Improvements
+
+* **ask:** reuse one budgeted PostgreSQL connection across isolated transactions ([a8b5050](https://github.com/groktopus/groktocrawl/commit/a8b5050083e5156ee8b88784ce09566523dbfdcd))
+* **portal:** bound result waits and qualify retained research rollback ([e151e9c](https://github.com/groktopus/groktocrawl/commit/e151e9cfb25a61c16152cedd375bc1d1dceee2a5))
+* **portal:** bound result waits and qualify retained research rollback ([0a3482f](https://github.com/groktopus/groktocrawl/commit/0a3482fc5593d41ac5914346e3e2950c25696b9b))
+* **portal:** defer history refresh until publication and avoid proxy setup on each event read ([64d9dd3](https://github.com/groktopus/groktocrawl/commit/64d9dd3a7e3c471f4eeca6ce59978c4f17365bb0))
+* **portal:** qualify direct Ask delivery and reduce storage setup time ([1740cc9](https://github.com/groktopus/groktocrawl/commit/1740cc9b74261f9d5306d6636bc43f21a0a790fb))
+* **portal:** reuse verified default trust roots across isolated Ask clients ([328501a](https://github.com/groktopus/groktocrawl/commit/328501a50c1e7e1d887ea5324ce2873ffe767f66))
+
+
+### Documentation
+
+* define retained portal research contracts and baseline ([9eb3666](https://github.com/groktopus/groktocrawl/commit/9eb3666e325a2ee38556854587242de3d5f738cc))
+* mark context, decision and consequences in ADR-0092 ([89aa6a2](https://github.com/groktopus/groktocrawl/commit/89aa6a2a12dba28cf052be05a5d5d350a428bc90))
+* register background save flag in configuration inventory ([980a974](https://github.com/groktopus/groktocrawl/commit/980a9740c2263c35239f7092ac551d7b02f103ef))
+* register the owner-only Ask stream and feature flag ([bc6fb13](https://github.com/groktopus/groktocrawl/commit/bc6fb130e27c406aa339f3b5f5cc922b66530017))
+* require justified workload limits and correct the session import decision ([#851](https://github.com/groktopus/groktocrawl/issues/851)) ([5ef7b28](https://github.com/groktopus/groktocrawl/commit/5ef7b28f3b263d2173c473756af04a8af61571ab))
+
+
+### CI/CD
+
+* reclaim superseded service images after each integration run ([6d54ae4](https://github.com/groktopus/groktocrawl/commit/6d54ae424730995722719c216f3aa58ced37ee46))
+* remove the disposable research seed container’s anonymous data volume on exit ([cdf58d7](https://github.com/groktopus/groktocrawl/commit/cdf58d76b253364583f22af9cab0ea8541eefa43))
+* retire unused GroktoCrawl service images after integration teardown ([362f860](https://github.com/groktopus/groktocrawl/commit/362f86091b5b5252dd97d72cf29ccae39d8752ef))
+
+
+### Tests
+
+* **ask:** supply pinned corpus and explicit search twin path in both CI containers ([828686d](https://github.com/groktopus/groktocrawl/commit/828686ded8f4202953173f82ba5852132390a8b2))
+* **exports:** exercise the native Ask manifest in the storage probe ([7dbe9f4](https://github.com/groktopus/groktocrawl/commit/7dbe9f4fb7d3ab1803cbf2ea7cfa06ff79984e4b))
+* **portal:** exercise native browser journeys across restart ([e2f289d](https://github.com/groktopus/groktocrawl/commit/e2f289d63e0a16f4170482ca0b0da5cbddb913e2))
+* **portal:** exercise native browser journeys across restart ([6a54b89](https://github.com/groktopus/groktocrawl/commit/6a54b8905c89ef09c31bf70bf2322f97a153089a))
+* **portal:** grade the v2 clipboard and rendered citation links ([af56c0b](https://github.com/groktopus/groktocrawl/commit/af56c0b74c2b4d75c1ebb8f1f70ed61da7928744))
+* **portal:** isolate stage capture from application log configuration ([c26e312](https://github.com/groktopus/groktocrawl/commit/c26e31253925706a37db9f3c5e984d3b52f770a5))
+* **portal:** require expected model scenarios and size held-out quality checks ([da34409](https://github.com/groktopus/groktocrawl/commit/da34409be046c40eadc27e51fbb6712dc92b9582))
+* **portal:** retain null source timing for empty search results ([762bd4a](https://github.com/groktopus/groktocrawl/commit/762bd4a06a3665f35136104a18a8391516ce94eb))
+* **portal:** run owner contracts under strict container asyncio mode ([5358879](https://github.com/groktopus/groktocrawl/commit/53588790d55f6d042af70fe7644c4b829b9777b3))
+* **portal:** separate Ask render time from saved and export readiness ([0b18615](https://github.com/groktopus/groktocrawl/commit/0b18615f3675fede14b86bc982091e202f90e6d9))
+* **storage:** exercise portal startup under strict asyncio mode ([7cc509e](https://github.com/groktopus/groktocrawl/commit/7cc509e06ace45eb12a5cce2483e9c4ae2644130))
+
 ## [1.2.0](https://github.com/groktopus/groktocrawl/compare/v1.1.0...v1.2.0) (2026-12-18)
 
 
