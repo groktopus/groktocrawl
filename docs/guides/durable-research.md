@@ -166,3 +166,23 @@ the owner-scoped workspace and event replay using the same run ID. This
 also covers dispatch on a different agent instance and interruption
 before the terminal projection. The direct stream never starts work.
 Disable the flag to return connected Ask clients to workspace and replay.
+
+### Background retention for direct portal Ask
+
+Enable `FEATURE_PORTAL_ASK_BACKGROUND_SAVE` together with
+`FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM` on the agent service. Both flags
+default off. A direct stream can show the accepted answer and Copy Markdown in
+the Saving state once the owner-fenced Valkey handoff commits. The handoff is
+limited to 128,000 UTF-8 bytes. It contains the immutable presentation and
+evidence references. Acquisition bytes stay in their original operation
+receipts until the worker verifies them against those references and publishes
+the result. Ask history and ZIP eligibility begin after PostgreSQL commits.
+
+Concurrent finalization is limited to two per agent process. The portal ledger
+admits at most 32 pending saves across replicas. Cancellation and deletion
+remove a pending save and fence publication. A recovering worker checks for a
+committed PostgreSQL result before reading the handoff and finishing retention
+from recorded material. Save attempts end at the run's existing retry deadline.
+After disabling background saving, keep this version running with the
+presentation store enabled until admitted saves finish before rolling back to
+a version that predates the handoff.
