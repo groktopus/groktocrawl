@@ -369,6 +369,7 @@ jobs:
       - name: Set up .env
         run: |
           cp .env.sample .env
+          echo "MAP_ALLOW_TEST_SITE=1" >> .env
           echo "TWIN_RUN_ID=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> .env
           echo "DURABLE_RESEARCH_REDIS_URL=redis://valkey:6379/15" >> .env
           umask 077
