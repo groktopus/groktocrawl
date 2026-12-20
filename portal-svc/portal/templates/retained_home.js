@@ -112,7 +112,7 @@ async function admit(intent) {
     const run = await request('/runs', {method: 'POST', ...intent});
     if (!validId(run.run_id)) throw new Error('The response did not identify the new run.');
     node.admissionStatus.textContent = '';
-    if (previous === selection) selectRun(run.run_id, {focus: true, objective: intent.body.objective, profile: intent.body.profile});
+    if (previous === selection) selectRun(run.run_id, {fresh: true, focus: true, objective: intent.body.objective, profile: intent.body.profile});
     loadHistory();
   } catch (error) {
     if (error.status === 503 && error.message === 'Retained research profile unavailable') {
@@ -137,7 +137,7 @@ function changeUrl(id) {
   if (location.href !== window.location.href) window.history.pushState(null, '', location);
 }
 
-function selectRun(id, {remember = true, focus = false, objective = '', profile} = {}) {
+function selectRun(id, {fresh = false, remember = true, focus = false, objective = '', profile} = {}) {
   selection?.controller.abort();
   selection = undefined;
   for (const button of node.history.querySelectorAll('button')) {
@@ -150,6 +150,7 @@ function selectRun(id, {remember = true, focus = false, objective = '', profile}
   node.sources.replaceChildren();
   node.manualCopy.value = '';
   node.download.disabled = false;
+  node.download.title = 'Download research archive (.zip)';
   node.actionStatus.textContent = '';
   node.progress.textContent = id ? 'Opening research…' : '';
   for (const element of [node.resultActions, node.download, node.again, node.sourceSection, node.manualCopy, node.cancelRun, node.deleteRun]) {
@@ -160,7 +161,16 @@ function selectRun(id, {remember = true, focus = false, objective = '', profile}
   if (focus) node.resultTitle.focus();
   const view = {id, profile, controller: new AbortController(), sequence: 0, poll: 0};
   selection = view;
-  follow(view);
+  if (fresh && profile === 'ask' && operations?.runs?.profiles?.ask?.direct_stream === true) {
+    node.progress.textContent = 'Finding sources…';
+    node.cancelRun.hidden = false;
+    node.cancelRun.disabled = false;
+    followAsk(view).catch(() => false).then(finished => {
+      if (!finished && selection === view) follow(view);
+    });
+  } else {
+    follow(view);
+  }
 }
 
 function stamp(value) {
@@ -179,7 +189,15 @@ function showRun(view, item) {
   node.deleteRun.hidden = !terminal.has(item.state) || !validId(item.research_id);
   if (item.presentation?.schema_version === 'portal-research-result/1'
       && item.presentation.run_id === view.id && item.state === 'completed') {
+    view.saving = false;
     showPresentation(view, item.presentation);
+    return;
+  }
+  if (view.saving) {
+    node.cancelRun.hidden = true;
+    node.progress.textContent = terminal.has(item.state)
+      ? 'Answer not saved. Copy it now to keep it.' : 'Saving…';
+    if (terminal.has(item.state)) node.download.hidden = true;
     return;
   }
   const phase = phases[item.state] || (item.state === 'completed'
@@ -249,7 +267,9 @@ function showPresentation(view, presentation) {
     labels[presentation.profile], stamp(presentation.completed_at), verification[presentation.verification],
     stamp(presentation.expires_at) && 'Expires ' + stamp(presentation.expires_at)
   ].filter(Boolean).join(' · ');
-  node.progress.textContent = '';
+  node.progress.textContent = view.saving ? 'Saving…' : 'Saved';
+  node.download.disabled = Boolean(view.saving);
+  node.download.title = view.saving ? 'Available after saving' : 'Download research archive (.zip)';
   node.answer.replaceChildren(renderAnswer(presentation.answer_markdown, presentation.citations));
   node.resultActions.hidden = false;
   node.download.hidden = operations?.offline_exports?.available !== true
@@ -265,6 +285,7 @@ function sourceRow(view, source, ordinal) {
   const row = document.createElement('li');
   const label = source.title || source.url || 'Source ' + (ordinal + 1);
   row.append(sourceLink(source.url, label));
+  if (view.saving) return row;
   if (source.availability !== 'retained' || !validId(source.snapshot_id)) {
     row.append(' · Evidence unavailable');
     return row;

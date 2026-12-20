@@ -20,7 +20,7 @@ node.copy.addEventListener('click', async () => {
 
 node.download.addEventListener('click', async () => {
   const view = selection;
-  if (!view?.presentation || view.downloading) return;
+  if (!view?.presentation || view.saving || view.downloading) return;
   const signal = view.controller.signal;
   let attempt = archiveAttempts.get(view.id);
   if (!attempt) {
