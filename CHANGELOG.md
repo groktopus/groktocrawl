@@ -5,6 +5,14 @@ All notable changes to GroktoCrawl are documented in this file.
 ## [1.2.1](https://github.com/groktopus/groktocrawl/compare/v1.2.0...v1.2.1) (2026-12-20)
 
 
+### Urgent security update
+
+**Please upgrade every GroktoCrawl installation to v1.2.1 as soon as possible.** If you run containers, pull the updated images and recreate your services.
+
+GroktoCrawl’s site mapping endpoint could be used to make requests to private services reachable from the server. This server-side request forgery (SSRF) fix restricts mapping to public destinations and checks redirects before following them.
+
+Thank you to Ugur Celik (@ucsurf) for reporting this privately and helping protect everyone who runs GroktoCrawl. We verified the fix in an isolated container about seven hours after receiving the report and merged it after full CI passed, eight hours and 17 minutes after disclosure. See #880.
+
 ### Features
 
 * **ask:** add bounded fast research with recorded provider calls ([4c9e5f4](https://github.com/groktopus/groktocrawl/commit/4c9e5f470d79f58e9372760148ffbdd52ce3463b))
