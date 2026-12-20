@@ -228,7 +228,11 @@ record.ask_handoff = ARGV[3]
 -- Reserve before the write, with expiry even if Valkey exhausts memory.
 redis.call('ZADD', KEYS[3], record.retry_deadline_ms, record.run_id)
 redis.call('PEXPIRE', KEYS[3], ARGV[5])
-redis.call('SET', KEYS[1], cjson.encode(record), 'KEEPTTL')
+local result = redis.pcall('SET', KEYS[1], cjson.encode(record), 'KEEPTTL')
+if result.err then
+  redis.call('ZREM', KEYS[3], record.run_id)
+  return result
+end
 return 1
 """
 

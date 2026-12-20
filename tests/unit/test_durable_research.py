@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from agent.experimental.durable_research import (
     DurableConflictError,
+    DurableResearchError,
     DurableResearchLedger,
     LeaseLostError,
 )
@@ -242,3 +243,14 @@ def test_ask_handoff_respects_receipts_and_backlog(ledger, monkeypatch):
         ledger.save_ask_handoff(second, "{}")
     ledger.cancel(first.run_id)
     ledger.save_ask_handoff(second, "{}")
+
+
+def test_ask_handoff_byte_limit_leaves_no_pending_save(ledger, monkeypatch):
+    monkeypatch.setattr("agent.experimental.durable_research.MAX_ASK_HANDOFF_BYTES", 16)
+    run = ledger.admit("portal:a", "ask", "digest", payload={"profile": "ask"})
+    run = ledger.claim(run.run_id, "worker")
+    with pytest.raises(DurableResearchError, match="byte budget"):
+        ledger.save_ask_handoff(run, "a" * 17)
+    assert ledger.get(run.run_id).ask_handoff is None
+    ledger.save_ask_handoff(run, "{}")
+    assert ledger.get(run.run_id).ask_handoff == "{}"

@@ -1852,7 +1852,7 @@ async def stream_portal_ask(run_id: str, request: Request) -> StreamingResponse:
             cursor += len(events)
             for event in events:
                 yield event
-            if len(stream.events) > cursor:
+            if events:
                 continue
 
             if not showed_answer and durable is not None and durable.ask_handoff:
