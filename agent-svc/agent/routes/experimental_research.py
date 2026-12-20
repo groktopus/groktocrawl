@@ -928,7 +928,13 @@ async def _execute_bound_run(record: _RunRecord) -> None:
             record.state = "running"
             _event(record, "progress", "running", stage="acquisition")
         if claimed is not None and claimed.ask_handoff is not None:
-            await _complete_ask_save(record, claimed, claimed.ask_handoff)
+            # Preserve the validated Copy payload if finalization fails on a
+            # replacement worker before it can reconstruct the evidence.
+            handoff = claimed.ask_handoff
+            presentation = PortalPresentationDraft.model_validate(
+                json.loads(handoff)["presentation"]
+            )
+            await _complete_ask_save(record, claimed, handoff)
             return
         if record.execution_mode == "live":
             if claimed is None:
