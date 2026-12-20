@@ -337,3 +337,25 @@ uv run --no-sync pytest tests/browser/portal_browser_timing.py --no-cov -n 0
 The workflow uploads `portal-browser-aa-evidence` with per-attempt
 durations, p50/p95, paired differences, fixture digests, completion failures,
 provider call counts and tested revision for Chromium and Firefox.
+
+## Fast Ask browser comparison
+
+The Fast Ask comparison uses the same two frozen Ask cases and browser engines
+as the A/A measurement. Five pairs alternate between the real fresh v2
+fallback and enabled direct Ask with background save. Each attempt starts with
+a fresh owner context and the same loopback twin configuration. The candidate
+must use the owner-scoped direct response, preserve the fixture citation
+mapping and provider call counts, and deliver a saved archive with the exact
+Copy bytes. A separate candidate attempt per case occupies both actual save
+worker permits and releases them after Copy. A watchdog releases the permits
+after ten seconds so a slow-path regression can still produce diagnostics.
+
+The fixture uses an 18-second observation deadline per attempt. The workflow
+uploads `portal-fast-ask-comparison-evidence` with first content,
+first source rows, usable answer, save acknowledgement and export measurements.
+The report includes censored attempts, paired raw observations, p50/p95 ratios,
+absolute save lag and a fixture-target verdict. The browser's one-frame timing
+resolution and loopback latency can dominate relative percentages. Latency
+thresholds in this fixture report are diagnostic. Citation, provider,
+transport, archive and save-queue assertions gate the fixture run. Live
+qualification still uses the held-out contract above.
