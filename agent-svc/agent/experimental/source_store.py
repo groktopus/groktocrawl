@@ -83,47 +83,49 @@ class SourceStore:
         self._admission = DEFAULT_STORAGE_ADMISSION if admission is None else admission
 
     @asynccontextmanager
+    async def _connection(self) -> AsyncIterator[Connection]:
+        with self._admission.slot():
+            async with await psycopg.AsyncConnection.connect(
+                self._conninfo,
+                row_factory=dict_row,
+                connect_timeout=10,
+                options="-c statement_timeout=10000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=10000",
+            ) as conn:
+                yield conn
+
+    @asynccontextmanager
     async def _transaction(
         self, *, read: bool = False, bootstrap: bool = False
     ) -> AsyncIterator[Connection]:
-        with self._admission.slot():
-            async with (
-                asyncio.timeout(30),
-                await psycopg.AsyncConnection.connect(
-                    self._conninfo,
-                    row_factory=dict_row,
-                    connect_timeout=10,
-                    options="-c statement_timeout=10000 -c lock_timeout=3000 -c idle_in_transaction_session_timeout=10000",
-                ) as conn,
-            ):
-                mode = "REPEATABLE READ READ ONLY" if read else "READ COMMITTED"
-                await conn.execute(f"SET TRANSACTION ISOLATION LEVEL {mode}")
-                if not bootstrap:
-                    version = await (
-                        await conn.execute(
-                            "SELECT version FROM research_staging.schema_version"
-                        )
-                    ).fetchall()
-                    if version not in (
-                        [{"version": 1}],
-                        [{"version": 2}],
-                        [{"version": 3}],
-                        [{"version": 4}],
-                        [{"version": 5}],
-                        [{"version": 6}],
-                        [{"version": 7}],
-                        [{"version": 8}],
-                        [{"version": 9}],
-                        [{"version": 10}],
-                        [{"version": 11}],
-                        [{"version": 12}],
-                        [{"version": 13}],
-                        [{"version": 14}],
-                        [{"version": 15}],
-                        [{"version": 16}],
-                    ):
-                        raise StorageConflictError("unsupported storage schema")
-                yield conn
+        async with asyncio.timeout(30), self._connection() as conn:
+            mode = "REPEATABLE READ READ ONLY" if read else "READ COMMITTED"
+            await conn.execute(f"SET TRANSACTION ISOLATION LEVEL {mode}")
+            if not bootstrap:
+                version = await (
+                    await conn.execute(
+                        "SELECT version FROM research_staging.schema_version"
+                    )
+                ).fetchall()
+                if version not in (
+                    [{"version": 1}],
+                    [{"version": 2}],
+                    [{"version": 3}],
+                    [{"version": 4}],
+                    [{"version": 5}],
+                    [{"version": 6}],
+                    [{"version": 7}],
+                    [{"version": 8}],
+                    [{"version": 9}],
+                    [{"version": 10}],
+                    [{"version": 11}],
+                    [{"version": 12}],
+                    [{"version": 13}],
+                    [{"version": 14}],
+                    [{"version": 15}],
+                    [{"version": 16}],
+                ):
+                    raise StorageConflictError("unsupported storage schema")
+            yield conn
 
     async def install(self) -> None:
         """Explicit first migration; refuses any existing namespace, atomically."""

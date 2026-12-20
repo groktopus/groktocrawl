@@ -62,6 +62,7 @@ from ..experimental.portal_ask_runner import (
     execute_ask,
     verify_portal_endpoints,
 )
+from ..experimental.portal_ask_storage import AskAuthority
 from ..experimental.portal_ask_stream import AskStream, encode_ask_event
 from ..experimental.portal_presentation import (
     ASK_ARTIFACT_SCHEMA,
@@ -1226,6 +1227,10 @@ async def stop_research_runs(app: Any) -> None:
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
+    warm = getattr(app.state, "portal_ask_storage", None)
+    if warm is not None:
+        await warm.close()
+        app.state.portal_ask_storage = None
 
 
 async def _publish_run(
@@ -1598,6 +1603,19 @@ async def admit_research_run(
         _durable_ledger(request, portal=owned_portal) if _durable_enabled() else None
     )
     authority = _artifact_authority(request) if _artifact_authority_enabled() else None
+    if (
+        payload.profile == "ask"
+        and not profile_disabled
+        and is_enabled(ASK_STREAM_FEATURE)
+        and is_enabled("portal_ask_background_save")
+        and type(authority) is ArtifactAuthority
+    ):
+        warm = getattr(request.app.state, "portal_ask_storage", None)
+        if warm is None or warm._conninfo != authority._conninfo:
+            if warm is not None:
+                await warm.close()
+            warm = request.app.state.portal_ask_storage = AskAuthority(authority)
+        authority = warm
     if authority is not None:
         try:
             await authority.ensure_evidence_schema()

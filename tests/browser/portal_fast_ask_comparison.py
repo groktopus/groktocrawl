@@ -306,3 +306,40 @@ async def test_fast_ask_comparison(
             entry["save_contention"]["provider_calls"]
             == entry["trials"][0]["fast_ask"]["provider_calls"]
         ), entry
+
+
+@pytest.mark.asyncio
+async def test_ask_connection_isolation_and_slot_cleanup():
+    from agent.experimental.artifact_authority import ArtifactAuthority
+    from agent.experimental.portal_ask_storage import AskAuthority
+    from agent.experimental.storage_admission import StorageAdmission, StorageBusyError
+
+    dsn = os.environ["DURABLE_RESEARCH_POSTGRES_DSN"]
+    qualification.require_loopback_store(os.environ["DURABLE_RESEARCH_REDIS_URL"], dsn)
+    authority = ArtifactAuthority(dsn, admission=StorageAdmission(1))
+    warm = AskAuthority(authority)
+    try:
+        async with warm._transaction() as first:
+            pid = first.info.backend_pid
+            await first.execute("SET application_name = 'previous_owner'")
+            with pytest.raises(StorageBusyError):
+                async with warm._transaction():
+                    pytest.fail("nested checkout must obey the shared limit")
+        async with warm._transaction(read=True) as second:
+            assert second.info.backend_pid == pid
+            row = await (await second.execute("SHOW application_name")).fetchone()
+            assert row["application_name"] != "previous_owner"
+        with pytest.raises(asyncio.CancelledError):
+            async with warm._transaction():
+                raise asyncio.CancelledError
+        assert first.closed
+        warm._idle_seconds = 0.01
+        async with warm._transaction() as third:
+            assert not third.closed
+        async with asyncio.timeout(5):
+            while not third.closed:
+                await asyncio.sleep(0.01)
+        async with authority._transaction() as fourth:
+            assert not fourth.closed
+    finally:
+        await warm.close()
