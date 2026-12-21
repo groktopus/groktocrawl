@@ -61,7 +61,8 @@ def test_copy_closes_unterminated_fence_without_changing_literal_code():
     assert copied.endswith(f"[1]: <{url}>")
 
 
-def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
+@pytest.mark.parametrize("policy", ["durable-ask/1", "durable-ask/2"])
+def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts(policy):
     run = str(uuid4())
     admitted = DurableRun.from_record(
         {
@@ -72,7 +73,7 @@ def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
             "owner_generation": 1,
             "created_at_ms": 1_800_000_000_000,
             "retry_deadline_ms": 1_800_000_001_000,
-            "payload": {"objective": "Original question"},
+            "payload": {"objective": "Original question", "policy_version": policy},
         }
     )
     url = "https://example.test/source"
@@ -87,11 +88,16 @@ def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
         "source_acquired_at": dict.fromkeys(
             (url, unselected), "2026-12-18T22:00:00+00:00"
         ),
-        "evidence_coverage": {},
+        "evidence_coverage": {
+            "acquisition": {"candidates": 4, "captured": 2}
+            if policy == "durable-ask/1"
+            else {"candidates": 4, "captured": 2, "unconfirmed": 1, "skipped": 1}
+        },
         "evidence_outcome": "citation_validated",
     }
     ready = ask_publication(admitted, result)
     assert ready == ask_publication(admitted, result)
+    assert ready.manifest.policy_version == policy
     assert ready.draft.answer_markdown == result["answer"]
     assert ready.draft.copy_markdown.endswith(f"[1]: <{url}>")
     snapshot = ready.draft.citations[0].snapshot_id
@@ -117,6 +123,17 @@ def test_ask_publication_is_deterministic_and_has_no_reviewed_artifacts():
         for source_url, markdown in result["source_contents"].items()
     }
     assert decode_ask_handoff(handoff, receipts) == ready
+    if policy == "durable-ask/1":
+        assert "evidence_coverage" not in handoff
+    else:
+        reconstructed = json.loads(handoff)
+        assert (
+            reconstructed["presentation"]["evidence_coverage"]
+            == result["evidence_coverage"]
+        )
+        reconstructed["presentation"]["evidence_coverage"]["acquisition"]["skipped"] = 0
+        with pytest.raises(DurableResearchError, match="acquisition coverage changed"):
+            decode_ask_handoff(json.dumps(reconstructed), receipts)
     with pytest.raises(DurableResearchError, match="receipt unavailable"):
         decode_ask_handoff(handoff, {})
     manifest = ready.manifest.model_dump_json().encode()

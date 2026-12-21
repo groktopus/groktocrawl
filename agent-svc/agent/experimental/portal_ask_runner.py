@@ -16,6 +16,9 @@ from .durable_research import DurableRun, OutcomeUnknownError
 from .quick_ask import QuickAskAdapters, QuickAskRecorder, run_quick_ask
 from .source_scope import SourceScope
 
+LIGHTWEIGHT_CAPTURE_TIMEOUT = 20
+BROWSER_CAPTURE_TIMEOUT = 45
+
 
 def endpoint_identity(app: Any) -> str:
     """Pin server-owned provider locations without retaining transport URLs."""
@@ -87,7 +90,9 @@ async def execute_ask(
         # acknowledgement as a known failed result.
         import asyncio
 
-        async with asyncio.timeout(45 if force_browser else 20):
+        async with asyncio.timeout(
+            BROWSER_CAPTURE_TIMEOUT if force_browser else LIGHTWEIGHT_CAPTURE_TIMEOUT
+        ):
             return await scraper.scrape(
                 url,
                 force_browser=force_browser,

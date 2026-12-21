@@ -2,9 +2,11 @@
 
 import json
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 from time import perf_counter
 from urllib.parse import parse_qs, urlsplit
+from zipfile import ZipFile
 
 import pytest
 from jinja2 import Environment, FileSystemLoader
@@ -52,6 +54,8 @@ class ResearchFixture:
         self.verification = "citation_validated"
         self.reject_session = False
         self.historical = False
+        self.acquisition = None
+        self.error = None
         page.add_init_script(
             """localStorage.setItem('groktocrawl_recent', JSON.stringify(['Legacy question']));
             Object.defineProperty(navigator, 'clipboard', {
@@ -67,11 +71,13 @@ class ResearchFixture:
         page.route("**/*", self.respond)
 
     def row(self, identity):
-        return {
+        row = {
             "run_id": identity,
             "research_id": "root-" + identity,
             "objective": QUESTION,
-            "profile": "deep" if identity.startswith("new-") else "ask",
+            "profile": self.advanced[-1]["profile"]
+            if identity.startswith("new-")
+            else "ask",
             "state": self.states[identity],
             "actions": {"cancel": {"method": "POST"}},
             "completed_at": {
@@ -79,6 +85,9 @@ class ResearchFixture:
                 "saved-2": "2026-12-18T13:24:00Z",
             }.get(identity),
         }
+        if row["state"] == "failed" and self.error is not None:
+            row["error"] = self.error
+        return row
 
     def presentation(self, identity):
         row = self.row(identity)
@@ -115,6 +124,17 @@ class ResearchFixture:
             )
         if self.verification == "insufficient_evidence":
             result.update(sources=[], citations=[], copy_markdown=self.answer_markdown)
+        if identity == "new-1" and self.acquisition is not None:
+            result["evidence_coverage"] = {"acquisition": self.acquisition}
+            result["sources"].extend(
+                {
+                    "url": f"https://example.org/confirmed-{index}",
+                    "title": f"Confirmed source {index}",
+                    "snapshot_id": f"snap-{index}",
+                    "availability": "retained",
+                }
+                for index in range(2, self.acquisition["captured"] + 1)
+            )
         return result
 
     def respond(self, route):
@@ -226,7 +246,9 @@ class ResearchFixture:
             route.fulfill(status=202, json={"export_id": "export-1"})
         elif path == "exports/export-1":
             self.archive_status_reads += 1
-            complete = self.archived_run == "saved-1"
+            complete = self.archived_run == "saved-1" or (
+                self.archived_run == "new-1" and self.acquisition is not None
+            )
             body = (
                 {"delivery": "pending"}
                 if self.archive_status_reads == 1
@@ -242,7 +264,10 @@ class ResearchFixture:
             )
             route.fulfill(json=body)
         elif path == "exports/export-1/download":
-            route.fulfill(content_type="application/zip", body=b"PK fixture")
+            payload = BytesIO()
+            with ZipFile(payload, mode="w") as archive:
+                archive.writestr("research.md", COPY.encode())
+            route.fulfill(content_type="application/zip", body=payload.getvalue())
         elif path.endswith("/evidence/snap-1"):
             route.fulfill(json={"body": "Captured <figure> evidence"})
         elif request.method == "DELETE" and path.startswith("research/root-"):
@@ -545,6 +570,143 @@ def test_completed_ask_can_report_insufficient_evidence(engine):
         browser.close()
 
 
+def begin_direct_ask(page, fixture):
+    fixture.capabilities["operations"]["runs"]["profiles"]["ask"]["direct_stream"] = (
+        True
+    )
+    page.add_init_script(
+        """
+        const previousFetch = window.fetch;
+        window.fetch = (url, options) => {
+          if (!url.endsWith('/new-1/ask-stream')) return previousFetch(url, options);
+          const body = new ReadableStream({
+            start(controller) {
+              window.sendFrame = (kind, data) => {
+                const encoded = new TextEncoder().encode(
+                  'event: ' + kind + '\\r\\ndata: ' + JSON.stringify(data) + '\\r\\n\\r\\n'
+                );
+                controller.enqueue(encoded.slice(0, -1));
+                controller.enqueue(encoded.slice(-1));
+              };
+              window.disconnect = () => controller.close();
+            }
+          });
+          return Promise.resolve(new Response(body, {headers: {'Content-Type':'text/event-stream'}}));
+        };
+        """
+    )
+    page.goto(BASE)
+    page.locator("#question").fill(QUESTION)
+    page.locator("#ask").click()
+    page.wait_for_function("typeof window.sendFrame === 'function'")
+
+
+@pytest.mark.parametrize("engine", ["firefox", "chromium"])
+def test_partial_ask_coverage_survives_stream_disconnect_and_reopen(engine):
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page(accept_downloads=True)
+        fixture = ResearchFixture(page)
+        fixture.acquisition = {
+            "candidates": 5,
+            "captured": 4,
+            "unconfirmed": 1,
+            "skipped": 0,
+        }
+        begin_direct_ask(page, fixture)
+        result = fixture.presentation("new-1")
+        page.evaluate(
+            """presentation => window.sendFrame('answer', {
+                run_id: 'new-1', research_id: 'root-new-1',
+                state: 'saving', presentation
+            })""",
+            result,
+        )
+        warning = page.get_by_role("status").filter(
+            has_text="One source could not be confirmed."
+        )
+        text = (
+            "One source could not be confirmed. The answer uses the remaining sources."
+        )
+        expect(warning).to_have_text(text)
+        expect(page.locator("#progress")).to_have_text("Saving…")
+        expect(page.locator("#sources li")).to_have_count(4)
+        page.locator("#copy").click()
+        assert page.evaluate("window.copiedMarkdown") == COPY
+        expect(page.locator("#download")).to_be_disabled()
+
+        fixture.states["new-1"] = "completed"
+        page.evaluate("window.disconnect()")
+        expect(page.locator("#progress")).to_have_text("Saved")
+        expect(warning).to_have_text(text)
+        page.reload()
+        expect(warning).to_have_text(text)
+        expect(page.locator("#sources li")).to_have_count(4)
+        page.locator("#copy").click()
+        assert page.evaluate("window.copiedMarkdown") == COPY
+        with page.expect_download() as download:
+            page.locator("#download").click()
+        with ZipFile(download.value.path()) as archive:
+            assert archive.read("research.md") == COPY.encode()
+        expect(page.locator("#actionStatus")).to_have_text(
+            "Research archive downloaded."
+        )
+        expect(warning).to_have_text(text)
+        page.goto(BASE + "/?run=saved-1")
+        expect(page.locator("#progress")).to_have_text("Saved")
+        expect(page.locator("#coverageNotice")).to_be_empty()
+        assert len(fixture.admissions) == 1
+        assert fixture.legacy_submissions == []
+        browser.close()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "chromium"])
+def test_ask_code_only_failure_keeps_safe_run_reference(engine):
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page()
+        fixture = ResearchFixture(page)
+        begin_direct_ask(page, fixture)
+        fixture.states["new-1"] = "failed"
+        fixture.error = {"code": "outcome_unknown", "retryable": False}
+        page.evaluate(
+            """error => {
+                window.sendFrame('terminal', {run_id: 'new-1', state: 'failed', error});
+                window.disconnect();
+            }""",
+            fixture.error,
+        )
+        progress = page.locator("#progress")
+        expect(progress).to_contain_text(
+            "The request may have reached its provider and was not retried."
+        )
+        expect(progress).to_contain_text("Run reference new-1.")
+        expect(page.locator("#copy")).to_be_hidden()
+        assert len(fixture.admissions) == 1
+
+        sensitive = "https://private.invalid/?key=fixture-secret"
+        fixture.error = {
+            "code": "outcome_unknown",
+            "operation": "model",
+            "message": sensitive,
+        }
+        page.reload()
+        expect(progress).to_contain_text(
+            "The model request may have reached its provider"
+        )
+        assert sensitive not in page.locator("#result").inner_text()
+
+        fixture.error = {"code": sensitive, "detail": sensitive}
+        page.reload()
+        expect(progress).to_have_text(
+            "Research failed. The service could not finish this run. Run reference new-1."
+        )
+        assert sensitive not in page.locator("#result").inner_text()
+        assert len(fixture.admissions) == 1
+        assert fixture.legacy_submissions == []
+        browser.close()
+
+
 @pytest.mark.parametrize("engine", ["firefox", "chromium"])
 @pytest.mark.parametrize("outcome", ["saved", "failed", "disconnect", "unsaved"])
 def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
@@ -552,35 +714,8 @@ def test_direct_ask_copy_before_publication_and_reconnect(engine, outcome):
         browser = getattr(playwright, engine).launch()
         page = browser.new_page()
         fixture = ResearchFixture(page)
-        fixture.capabilities["operations"]["runs"]["profiles"]["ask"][
-            "direct_stream"
-        ] = True
         result = fixture.presentation("saved-1") | {"run_id": "new-1"}
-        page.add_init_script(
-            """
-            const previousFetch = window.fetch;
-            window.fetch = (url, options) => {
-              if (!url.endsWith('/new-1/ask-stream')) return previousFetch(url, options);
-              const body = new ReadableStream({
-                start(controller) {
-                  window.sendFrame = (kind, data) => {
-                    const encoded = new TextEncoder().encode(
-                      'event: ' + kind + '\\r\\ndata: ' + JSON.stringify(data) + '\\r\\n\\r\\n'
-                    );
-                    controller.enqueue(encoded.slice(0, -1));
-                    controller.enqueue(encoded.slice(-1));
-                  };
-                  window.disconnect = () => controller.close();
-                }
-              });
-              return Promise.resolve(new Response(body, {headers: {'Content-Type':'text/event-stream'}}));
-            };
-            """
-        )
-        page.goto(BASE)
-        page.locator("#question").fill(QUESTION)
-        page.locator("#ask").click()
-        page.wait_for_function("typeof window.sendFrame === 'function'")
+        begin_direct_ask(page, fixture)
         payload = {
             "run_id": "new-1",
             "research_id": "root-new-1",

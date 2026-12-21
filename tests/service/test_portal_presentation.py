@@ -52,7 +52,15 @@ def draft_inputs():
     }
 
 
-def test_frozen_bytes_and_scope_metadata_round_trip(draft_inputs):
+@pytest.mark.parametrize("acquisition_saved", [False, True])
+def test_frozen_bytes_and_scope_metadata_round_trip(draft_inputs, acquisition_saved):
+    coverage = {
+        "acquisition": {"candidates": 3, "captured": 1, "unconfirmed": 1, "skipped": 0}
+    }
+    if acquisition_saved:
+        draft_inputs.update(
+            profile="ask", verification="citation_validated", evidence_coverage=coverage
+        )
     draft = PortalPresentationDraft.model_validate(draft_inputs)
     research, run = uuid4(), uuid4()
     committed = draft.admitted_at + timedelta(seconds=1)
@@ -71,15 +79,38 @@ def test_frozen_bytes_and_scope_metadata_round_trip(draft_inputs):
     assert result.answer_markdown == draft.answer_markdown
     assert result.copy_markdown.encode() == draft.copy_markdown.encode()
     assert result.citations[1].url is None
+    if acquisition_saved:
+        assert result.model_dump()["evidence_coverage"] == coverage
+    else:
+        assert b'"evidence_coverage"' not in body
+        assert result.evidence_coverage is None
     assert body == encode_presentation(draft, research, run, row)
     for changed in (
         {**row, "run_id": uuid4()},
         {**row, "version": 2},
         {**row, "digest": "0" * 64},
-        {**row, "profile": "ask"},
+        {**row, "profile": "deep" if acquisition_saved else "ask"},
     ):
         with pytest.raises(StorageConflictError):
             decode_presentation(changed)
+
+
+@pytest.mark.parametrize("unconfirmed", [True, "1", -1, 3])
+def test_acquisition_counts_are_strict_and_bounded(draft_inputs, unconfirmed):
+    draft_inputs.update(
+        profile="ask",
+        verification="citation_validated",
+        evidence_coverage={
+            "acquisition": {
+                "candidates": 3,
+                "captured": 1,
+                "unconfirmed": unconfirmed,
+                "skipped": 1,
+            }
+        },
+    )
+    with pytest.raises(ValidationError):
+        PortalPresentationDraft.model_validate(draft_inputs)
 
 
 @pytest.mark.parametrize(

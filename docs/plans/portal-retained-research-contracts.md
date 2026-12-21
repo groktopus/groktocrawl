@@ -167,6 +167,7 @@ presentation with these fields.
 | `answer_markdown`, `copy_markdown` | Exact accepted answer and versioned Copy representation stored as UTF-8 without later reformatting |
 | `sources` | Ordered rows `{url, title, snapshot_id, availability}`; URL is the recorded source URL, URL, title and snapshot ID are nullable, availability is `retained\|unavailable` |
 | `citations` | Ordered rows `{index, source_index, url, snapshot_id}`; index is the unique positive marker ID, source_index is a positive one-based ordinal into frozen sources, URL and snapshot ID agree with the source row |
+| `evidence_coverage.acquisition` | Ask policy `durable-ask/2` includes `{candidates, captured, unconfirmed, skipped}`. The same counts appear while saving and when the result is reopened. Older Ask and Deep results omit this field. Archive completeness describes the contents of the ZIP independently. |
 
 `retained` requires a verified scoped snapshot reference; a missing original URL has no hyperlink. `unavailable`
 leaves `snapshot_id` null and makes the limitation visible. A citation marker

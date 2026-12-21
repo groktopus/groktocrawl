@@ -58,7 +58,7 @@ CLI `research create` accepts `--seed-url`, `--allowed-host`, and
 `source_mode`. When the mode is omitted, seeds imply `seeds_only` and allowed
 hosts imply `allowlist`. Use HTTP to set `as_of` at creation.
 
-External call intents and exact completed responses are retained before dependent work starts. Restart reuses completed responses. An interrupted dispatch with no saved response fails as `outcome_unknown`; automatic replay could spend again and is prohibited. Cancellation fences later operations and publication, while an already sent external request cannot be recalled. A PostgreSQL result committed before interruption is reconciled without another research call.
+External call intents and exact completed responses are retained before dependent work starts. Restart reuses completed responses. Except for the optional Ask captures described below, an interrupted dispatch with no saved response fails as `outcome_unknown`; automatic replay could spend again and is prohibited. Cancellation fences later operations and publication, while an already sent external request cannot be recalled. A PostgreSQL result committed before interruption is reconciled without another research call.
 
 The optional webhook receives `research.completed`, `research.failed` or `research.cancelled` with `id` and `webhookId` equal to the run UUID, plus `data.run_id`, `data.research_id`, `data.state` and the result receipt or error. The outbox revalidates destination safety for every attempt, signs the exact body using the configured webhook secret, and never follows redirects. Deduplicate by `webhookId`: an acknowledgement lost after your receiver accepted a request can cause a repeat. Three bounded attempts lead to `delivered`, `rejected` or `unconfirmed`. The status response exposes only notification state and attempt count, not the destination or payload. Outbox recovery lasts within the execution ledger retention advertised by capabilities; it does not promise delivery after that retention expires.
 
@@ -118,6 +118,13 @@ or `deep` profile. Both profiles are available by default on verified bundled st
 Discover availability and source restrictions through the authenticated
 capability response. Ask accepts open discovery only. Deep uses its existing
 reviewed execution and source-scope controls.
+
+From 1.2.3, an unconfirmed Ask capture is excluded without another request.
+The saved presentation reports `evidence_coverage.acquisition` counts for
+candidates, captured pages, unconfirmed requests and skipped fallbacks.
+Untouched candidates and known failures need not appear in the latter three
+counts. A ZIP can contain every saved source even when acquisition was partial.
+Search and model dispatches with unknown outcomes still fail closed.
 
 Each mode persists the admitted profile, pinned execution policy, model and
 endpoint identities. A portal retry with the original Idempotency-Key

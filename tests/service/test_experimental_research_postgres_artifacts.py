@@ -813,7 +813,14 @@ async def test_portal_reopen_reconciles_committed_ask_without_running_it_again(
             "citations": [{"index": 1, "url": source}],
             "source_contents": {source: "Original source.\n"},
             "source_acquired_at": {source: "2026-12-18T00:00:00+00:00"},
-            "evidence_coverage": {},
+            "evidence_coverage": {
+                "acquisition": {
+                    "candidates": 2,
+                    "captured": 1,
+                    "unconfirmed": 1,
+                    "skipped": 0,
+                }
+            },
             "evidence_outcome": "citation_validated",
         }
 
@@ -863,6 +870,7 @@ async def test_portal_reopen_reconciles_committed_ask_without_running_it_again(
             assert reopened.status_code == 200, reopened.text
             result = reopened.json()["presentation"]
             assert result["answer_markdown"] == "Accepted result [1]."
+            assert result["evidence_coverage"]["acquisition"]["unconfirmed"] == 1
             assert result["copy_markdown"].endswith(f"[1]: <{source}>")
             assert fixture_ledger.get(run["run_id"]).state == "completed"
             assert executions == authority.commits == 1

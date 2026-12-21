@@ -77,6 +77,17 @@ restarting. Never delete the volume to fix an authentication error.
    work. Verify history is private in a separate browser. Browser-only prompts
    from older versions remain suggestions and cannot recover old answers.
 
+Starting in 1.2.3, Ask can finish with limited coverage when a page fails
+to respond. The portal reports omitted sources. The answer and ZIP use
+only confirmed captures. An unknown model outcome still stops the run.
+Check the provider before starting another paid request.
+
+For a downgrade to 1.2.2, pause new Ask admissions with
+`GROKTOCRAWL_STOP_RESEARCH_ASK=true`, drain running work and verify saved
+reads on a private restored copy. Keep a 1.2.3 reader for new Ask records
+if the older reader cannot open them. Preserve the databases and archive
+volumes and repair forward without reissuing interrupted requests.
+
 The default owner is a private browser session. Its HTTP-only cookie expires
 after 90 days. Ending the session, losing the cookie or switching browsers
 loses access to that history. Delete unwanted results before ending the

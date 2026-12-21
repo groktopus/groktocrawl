@@ -2,7 +2,7 @@
 
 import os
 from datetime import UTC, datetime
-from typing import Final, Literal
+from typing import Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -10,7 +10,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -46,8 +48,29 @@ class AskArtifactManifest(BaseModel):
     answer_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     knowledge_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     copy_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
-    policy_version: Literal["durable-ask/1"]
+    policy_version: Literal["durable-ask/1", "durable-ask/2"]
     coverage: Literal["citation_validated", "insufficient"]
+
+
+class AskAcquisitionCoverage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    candidates: int = Field(ge=0, strict=True)
+    captured: int = Field(ge=0, strict=True)
+    unconfirmed: int = Field(ge=0, strict=True)
+    skipped: int = Field(ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def validate_counted_candidates(self):
+        if self.captured + self.unconfirmed + self.skipped > self.candidates:
+            raise ValueError("acquisition outcomes exceed distinct candidates")
+        return self
+
+
+class AskEvidenceCoverage(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    acquisition: AskAcquisitionCoverage
 
 
 class PortalSource(BaseModel):
@@ -97,6 +120,16 @@ class PortalPresentationDraft(BaseModel):
     copy_markdown: str = Field(min_length=1, max_length=MAX_PRESENTATION_BYTES)
     sources: tuple[PortalSource, ...] = Field(max_length=64)
     citations: tuple[PortalCitation, ...] = Field(max_length=64)
+    evidence_coverage: AskEvidenceCoverage | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_presentation(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        result = handler(self)
+        if self.evidence_coverage is None:
+            result.pop("evidence_coverage", None)
+        return result
 
     @field_validator("admitted_at")
     @classmethod
@@ -105,6 +138,8 @@ class PortalPresentationDraft(BaseModel):
 
     @model_validator(mode="after")
     def validate_links(self):
+        if self.evidence_coverage is not None and self.profile != "ask":
+            raise ValueError("acquisition coverage is only supported on Ask")
         if (self.profile, self.verification) not in {
             ("ask", "citation_validated"),
             ("ask", "insufficient_evidence"),

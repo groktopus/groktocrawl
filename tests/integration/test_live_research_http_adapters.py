@@ -16,10 +16,13 @@ import re
 import socket
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from pathlib import Path
+from time import perf_counter
 from uuid import uuid4
+from zipfile import ZipFile
 
 import httpx
 import pytest
@@ -45,6 +48,15 @@ OBJECTIVES = {
     ),
 }
 
+CAPTURE_INCIDENT_QUERY = "What did the Alder greenhouse measurements show?"
+CAPTURE_INCIDENT_SOURCES = tuple(
+    (
+        f"https://research.test/alder/observation-{index}",
+        f"Alder greenhouse observation {index} measured an interior temperature of {17 + index} degrees Celsius.",
+    )
+    for index in range(1, 6)
+)
+
 
 class LocalProviderTwin:
     """Three local HTTP endpoints with request logs and deterministic responses."""
@@ -53,6 +65,10 @@ class LocalProviderTwin:
         self.current_claim = False
         self.portal_ask = False
         self.incomplete_ask = False
+        self.capture_incident: str | None = None
+        self.browser_started = threading.Event()
+        self.capture_release = threading.Event()
+        self.capture_finished = threading.Event()
         self.limit_on_model_call: int | None = None
         self.search_requests: list[dict] = []
         self.capture_requests: list[dict] = []
@@ -117,6 +133,23 @@ class LocalProviderTwin:
                 query = parse_qs(urlparse(self.path).query).get("q", [""])[0]
                 with owner._lock:
                     owner.search_requests.append({"query": query, "path": self.path})
+                if query == CAPTURE_INCIDENT_QUERY and owner.capture_incident:
+                    if owner.capture_incident == "search_lost":
+                        self.close_connection = True
+                        return
+                    rows = [
+                        {"url": url, "title": f"Alder observation {i}", "content": ""}
+                        for i, (url, _) in enumerate(CAPTURE_INCIDENT_SOURCES, 1)
+                    ]
+                    self._reply(
+                        200,
+                        {
+                            "query": query,
+                            "number_of_results": len(rows),
+                            "results": rows,
+                        },
+                    )
+                    return
                 selected = next(
                     (
                         item
@@ -175,6 +208,13 @@ class LocalProviderTwin:
                     url = payload.get("url", "")
                     with owner._lock:
                         owner.capture_requests.append(payload)
+                    if owner.capture_incident and any(
+                        url == source for source, _ in CAPTURE_INCIDENT_SOURCES
+                    ):
+                        self._scrape_capture_incident(
+                            url, payload.get("force_browser", False)
+                        )
+                        return
                     body = next(
                         (
                             text
@@ -235,6 +275,13 @@ class LocalProviderTwin:
                         "You are GroktoCrawl, a helpful Q&A agent."
                     )
                     if payload.get("stream") or (owner.portal_ask and ask):
+                        if owner.capture_incident and CAPTURE_INCIDENT_QUERY in user:
+                            index = 5 if owner.capture_incident == "all_good" else 1
+                            evidence = CAPTURE_INCIDENT_SOURCES[index - 1][1]
+                            self._send_portal_answer(
+                                f"{evidence} [{index}]", payload.get("stream") is True
+                            )
+                            return
                         evidence = next(
                             text
                             for _url, text in OBJECTIVES.values()
@@ -343,12 +390,66 @@ class LocalProviderTwin:
                     return
                 self._reply(404, {"error": "unknown path"})
 
+            def _scrape_capture_incident(self, url: str, browser: bool) -> None:
+                mode = owner.capture_incident
+                rank = next(
+                    i
+                    for i, (source, _) in enumerate(CAPTURE_INCIDENT_SOURCES, 1)
+                    if source == url
+                )
+                if mode == "all_blocked":
+                    self._reply(
+                        503, {"success": False, "error_code": "BARRIER_DETECTED"}
+                    )
+                    return
+                if mode in {"slow", "transport", "model_lost"}:
+                    if rank == 5 and not browser:
+                        self._reply(
+                            502, {"success": False, "error_code": "UPSTREAM_ERROR"}
+                        )
+                        return
+                    if rank == 5:
+                        owner.browser_started.set()
+                        if mode != "slow":
+                            self.close_connection = True
+                            return
+                        # Keep the prospective success behind a test-owned barrier.
+                        owner.capture_release.wait(8)
+                    else:
+                        # Ensure the browser was already dispatched by the time four
+                        # usable lightweight responses become available.
+                        owner.browser_started.wait(6)
+                if mode == "timeout" and rank == 5:
+                    owner.capture_release.wait(8)
+                try:
+                    self._reply(
+                        200,
+                        {
+                            "success": True,
+                            "data": {
+                                "url": url,
+                                "markdown": CAPTURE_INCIDENT_SOURCES[rank - 1][1],
+                                "source": "local-digital-twin",
+                                "metadata": {"title": f"Alder observation {rank}"},
+                            },
+                        },
+                    )
+                except (BrokenPipeError, ConnectionResetError):
+                    # The harness can deliberately settle the local request
+                    # before this synthetic upstream sends its late reply.
+                    if rank != 5 or mode not in {"slow", "timeout"}:
+                        raise
+                finally:
+                    if rank == 5:
+                        owner.capture_finished.set()
+
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base_url = f"http://127.0.0.1:{self.server.server_port}"
 
     def close(self) -> None:
+        self.capture_release.set()
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
@@ -1922,3 +2023,359 @@ async def test_portal_ask_empty_evidence_is_saved_with_explicit_verification(
             assert provider_twin.capture_requests == provider_twin.model_requests == []
         finally:
             await client.delete(f"{root}/research/{run['research_id']}")
+
+
+@asynccontextmanager
+async def _ask_incident_archive(app, monkeypatch, tmp_path):
+    from agent.experimental.offline_startup import start_offline
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.outputs.service import OutputService
+    from agent.routes import offline_exports
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "auto")
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS", "true")
+    app.include_router(offline_exports.router)
+    tracker = app.state.task_tracker = TaskTracker()
+    jobs = app.state.job_store = JobStore(app.state.valkey_url)
+    app.state.job_executor = JobExecutionCoordinator(jobs, tracker, app)
+    app.state.output_service = output = OutputService(
+        app.state.valkey_url,
+        json.dumps(
+            {
+                "artifact_destination": {
+                    "name": "fixture-ask-incident",
+                    "type": "private_download",
+                    "directory": str(tmp_path / "ask-incident-archives"),
+                }
+            }
+        ),
+    )
+    try:
+        await start_offline(app, output.artifact_destination)
+        assert app.state.offline_ready
+        yield
+    finally:
+        await tracker.shutdown()
+        jobs.redis.close()
+        await output.redis.aclose()
+
+
+async def _ask_incident_frames(client, path, started):
+    frames = []
+    first_answer = None
+    async with client.stream("GET", path) as response:
+        assert response.status_code == 200
+        frame = ""
+        async for line in response.aiter_lines():
+            if line.startswith("event: "):
+                frame = line.removeprefix("event: ")
+            elif line.startswith("data: "):
+                frames.append((frame, json.loads(line.removeprefix("data: "))))
+                if frame == "answer" and first_answer is None:
+                    first_answer = perf_counter() - started
+    return frames, first_answer
+
+
+async def _assert_ask_incident_archive(client, run, saved, foreign):
+    path = "/experimental/research/v1/exports"
+    reply = await client.post(
+        path,
+        headers={"Idempotency-Key": "capture-incident-export"},
+        json={"run_id": run["run_id"], "scope": "whole_run", "formats": ["markdown"]},
+    )
+    assert reply.status_code == 202, reply.text
+    async with asyncio.timeout(6):
+        while True:
+            status = (await client.get(reply.json()["status_url"])).json()
+            if status.get("delivery") == "available":
+                break
+            assert status.get("delivery") != "failed", status
+            await asyncio.sleep(0.05)
+    assert status["completeness"] == "complete"
+    download = await client.get(status["download_url"])
+    assert download.status_code == 200
+    assert hashlib.sha256(download.content).hexdigest() == status["digest"]
+    assert (
+        await client.get(status["download_url"], headers=foreign)
+    ).status_code == 404
+    with ZipFile(BytesIO(download.content)) as archive:
+        assert archive.read("research.md") == saved["copy_markdown"].encode()
+        document = json.loads(archive.read("manifest.json"))
+        assert document["completeness"] == "complete"
+        assert {item["snapshot_id"] for item in document["sources"]} == {
+            item["snapshot_id"] for item in saved["sources"]
+        }
+        files = b"\n".join(archive.read(name) for name in archive.namelist())
+        assert CAPTURE_INCIDENT_SOURCES[-1][0].encode() not in files
+        assert CAPTURE_INCIDENT_SOURCES[-1][1].encode() not in files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "slow",
+        "restart",
+        "transport",
+        "timeout",
+        "all_good",
+        "all_blocked",
+        "model_lost",
+        "search_lost",
+    ],
+)
+async def test_portal_ask_capture_acknowledgement_contract(
+    durable_apps, provider_twin, monkeypatch, tmp_path, record_property, mode
+):
+    from agent.experimental import portal_ask_runner, quick_ask
+
+    apps, namespace, _, ledgers, make_app, _, _ = durable_apps
+    app = apps[0]
+    token = await _enable_portal_profiles(app, monkeypatch, tmp_path)
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
+    monkeypatch.setenv("FEATURE_PORTAL_ASK_BACKGROUND_SAVE", "true")
+    if mode == "timeout":
+        monkeypatch.setattr(portal_ask_runner, "LIGHTWEIGHT_CAPTURE_TIMEOUT", 1.5)
+    provider_twin.capture_incident = "slow" if mode == "restart" else mode
+    provider_twin.incomplete_ask = mode == "model_lost"
+    owner = _portal_headers("issuer:capture-incident", token)
+    foreign = _portal_headers("issuer:other", token)
+    payload = {"objective": CAPTURE_INCIDENT_QUERY, "profile": "ask"}
+    header = {"Idempotency-Key": "capture-incident-admission"}
+    root = "/experimental/research/v1"
+    reached_evidence_builder = asyncio.Event()
+    if mode == "restart":
+        build = quick_ask.run_evidence_builder_async
+
+        async def pause_before_first_build(*args, **kwargs):
+            if not reached_evidence_builder.is_set():
+                reached_evidence_builder.set()
+                await asyncio.Event().wait()
+            return await build(*args, **kwargs)
+
+        monkeypatch.setattr(
+            quick_ask, "run_evidence_builder_async", pause_before_first_build
+        )
+
+    async with (
+        _ask_incident_archive(app, monkeypatch, tmp_path)
+        if mode in {"slow", "transport", "timeout"}
+        else nullcontext(),
+        local_http_api(app) as base_url,
+        httpx.AsyncClient(base_url=base_url, headers=owner, timeout=7) as client,
+        AsyncExitStack() as restart_scope,
+    ):
+        started = perf_counter()
+        response = await client.post(root + "/runs", json=payload, headers=header)
+        assert response.status_code == 202, response.text
+        run = response.json()
+        stream_url = f"{root}/runs/{run['run_id']}/ask-stream"
+        workspace_url = f"{root}/workspace/{run['run_id']}"
+        research_url = f"{root}/research/{run['research_id']}"
+        ledger = next(
+            item for item in ledgers if item.namespace == f"{namespace}:portal"
+        )
+        try:
+            if mode == "restart":
+                await asyncio.wait_for(reached_evidence_builder.wait(), 6)
+                prior = ledger.get(run["run_id"])
+                assert prior is not None and prior.owner_generation == 1
+                assert (
+                    len(provider_twin.capture_requests) == 6
+                    and provider_twin.model_requests == []
+                )
+                assert ledger.has_pending_dispatch(run["run_id"])
+                assert not ledger.has_pending_dispatch(
+                    run["run_id"], exclude_ask_captures=True
+                )
+                await experimental.stop_research_runs(app)
+                ledger.redis.delete(ledger._lease_key(run["run_id"]))
+                experimental._RUNS.clear()
+                recovered_app = make_app()
+                recovered_app.state.portal_presentation_ready = True
+                apps.append(recovered_app)
+                shutdown = asyncio.Event()
+                recovery = asyncio.create_task(
+                    experimental.recover_research_runs(recovered_app, shutdown)
+                )
+
+                async def finish_recovery():
+                    shutdown.set()
+                    await recovery
+                    await experimental.stop_research_runs(recovered_app)
+
+                restart_scope.push_async_callback(finish_recovery)
+                recovered_url = await restart_scope.enter_async_context(
+                    local_http_api(recovered_app)
+                )
+                client = await restart_scope.enter_async_context(
+                    httpx.AsyncClient(base_url=recovered_url, headers=owner, timeout=7)
+                )
+                async with asyncio.timeout(6):
+                    while ledger.get(run["run_id"]).owner_generation != 2:
+                        await asyncio.sleep(0.05)
+            if mode == "slow":
+                async with client.stream("GET", stream_url) as initial_stream:
+                    assert initial_stream.status_code == 200
+                    async for line in initial_stream.aiter_lines():
+                        if line.startswith("event: "):
+                            break
+            frames, first_answer = await _ask_incident_frames(
+                client, stream_url, started
+            )
+            status = await _terminal(client, run["status_url"])
+            assert len(provider_twin.search_requests) == 1
+            if mode in {"slow", "timeout", "restart"}:
+                # Both the answer and its saved terminal state arrive while the
+                # fixture still holds the late HTTP body.
+                assert not provider_twin.capture_finished.is_set()
+                provider_twin.capture_release.set()
+                assert await asyncio.to_thread(provider_twin.capture_finished.wait, 2)
+
+            captured = {"all_good": 5, "all_blocked": 0, "search_lost": 0}.get(mode, 4)
+            unconfirmed = int(
+                mode in {"slow", "restart", "transport", "timeout", "model_lost"}
+            )
+            expected_urls = [url for url, _ in CAPTURE_INCIDENT_SOURCES[:captured]]
+            browser = mode in {"slow", "restart", "transport", "model_lost"}
+            capture_count = 0 if mode == "search_lost" else 5 + int(browser)
+            model_count = int(mode not in {"all_blocked", "search_lost"})
+            dispatches = (
+                len(provider_twin.search_requests),
+                len(provider_twin.capture_requests),
+                len(provider_twin.model_requests),
+            )
+            assert dispatches == (1, capture_count, model_count)
+            fifth_url, fifth_text = CAPTURE_INCIDENT_SOURCES[-1]
+            assert [
+                row["url"]
+                for row in provider_twin.capture_requests
+                if row.get("force_browser")
+            ] == ([fifth_url] if browser else [])
+            if model_count:
+                model_input = "\n".join(
+                    message["content"]
+                    for message in provider_twin.model_requests[0]["messages"]
+                )
+                assert re.findall(
+                    r"^\[(\d+)\] Source: (\S+)$", model_input, re.MULTILINE
+                ) == [(str(i), url) for i, url in enumerate(expected_urls, 1)]
+                for _, evidence in CAPTURE_INCIDENT_SOURCES[:captured]:
+                    assert evidence in model_input
+                if unconfirmed:
+                    assert (
+                        fifth_url not in model_input and fifth_text not in model_input
+                    )
+
+            durable = json.loads(ledger.redis.get(ledger._run_key(run["run_id"])))
+            if unconfirmed:
+                operations = durable["operations"]
+                tier = "browser" if browser else "lightweight"
+                missing = f"ask:scrape:{hashlib.sha256(fifth_url.encode()).hexdigest()}:{tier}"
+                assert operations[missing]["state"] == "dispatch_intent"
+                assert durable["capture_exclusions"][missing] == {
+                    "input_digest": operations[missing]["input_digest"],
+                    "reason": "unconfirmed",
+                }
+                assert ledger.has_pending_dispatch(run["run_id"])
+            if mode in {"search_lost", "model_lost"}:
+                assert status["state"] == "failed" and status["result"] is None, status
+                assert status["error"] == {
+                    "code": "outcome_unknown",
+                    "retryable": False,
+                    "operation": mode.removesuffix("_lost"),
+                }
+                assert ledger.has_pending_dispatch(
+                    run["run_id"], exclude_ask_captures=True
+                )
+                assert first_answer is None
+            else:
+                assert status["state"] == "completed", status
+                assert first_answer is not None
+                record_property("first_usable_answer_ms", round(first_answer * 1000))
+                workspace = (await client.get(workspace_url)).json()
+                saved = workspace["presentation"]
+                acquisition = saved["evidence_coverage"]["acquisition"]
+                assert acquisition == {
+                    "candidates": 5,
+                    "captured": captured,
+                    "unconfirmed": unconfirmed,
+                    "skipped": 0,
+                }
+                answers = [
+                    frame["presentation"]
+                    for name, frame in frames
+                    if name in {"answer", "saved"}
+                ]
+                assert answers and all(
+                    item["evidence_coverage"]["acquisition"] == acquisition
+                    for item in answers
+                )
+                assert [item["url"] for item in saved["sources"]] == expected_urls
+                if captured:
+                    rank = 5 if mode == "all_good" else 1
+                    assert saved["answer_markdown"].endswith(f"[{rank}]")
+                    assert [item["url"] for item in saved["citations"]] == [
+                        expected_urls[rank - 1]
+                    ]
+                else:
+                    assert (
+                        saved["verification"] == "insufficient_evidence"
+                        and saved["citations"] == []
+                    )
+                if unconfirmed:
+                    assert not ledger.has_pending_dispatch(
+                        run["run_id"], exclude_ask_captures=True
+                    )
+                    assert (
+                        fifth_url not in saved["copy_markdown"]
+                        and fifth_text not in saved["copy_markdown"]
+                    )
+                    if mode != "restart":
+                        await _assert_ask_incident_archive(client, run, saved, foreign)
+                for source, (_, expected_body) in zip(
+                    saved["sources"], CAPTURE_INCIDENT_SOURCES[:captured], strict=True
+                ):
+                    retained = await client.get(
+                        research_url + "/evidence/" + source["snapshot_id"]
+                    )
+                    assert (
+                        retained.status_code == 200
+                        and retained.json()["body"] == expected_body
+                    )
+                assert (
+                    await client.get(workspace_url, headers=foreign)
+                ).status_code == 404
+
+            retry = await client.post(root + "/runs", json=payload, headers=header)
+            assert retry.json()["run_id"] == run["run_id"]
+            experimental._RUNS.clear()
+            fresh_app = make_app()
+            fresh_app.state.portal_presentation_ready = True
+            apps.append(fresh_app)
+            async with (
+                local_http_api(fresh_app) as fresh_url,
+                httpx.AsyncClient(base_url=fresh_url, headers=owner) as fresh,
+            ):
+                if mode in {"search_lost", "model_lost"}:
+                    assert (await fresh.get(run["status_url"])).json()["error"][
+                        "code"
+                    ] == "outcome_unknown"
+                else:
+                    ledger.redis.delete(ledger._run_key(run["run_id"]))
+                    replay = await fresh.get(workspace_url)
+                    assert (
+                        replay.status_code == 200
+                        and replay.json()["presentation"] == saved
+                    )
+            assert dispatches == (
+                len(provider_twin.search_requests),
+                len(provider_twin.capture_requests),
+                len(provider_twin.model_requests),
+            )
+        finally:
+            provider_twin.capture_release.set()
+            await client.delete(research_url)
+            await experimental.stop_research_runs(app)

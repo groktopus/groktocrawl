@@ -58,7 +58,7 @@ jobs:
           PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
           DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
           DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
-        run: uv run --no-sync pytest tests/browser/native_portal_journey.py --no-cov -n 0 --junitxml=portal-native.xml
+        run: uv run --no-sync pytest tests/browser/native_portal_journey.py tests/integration/test_live_research_http_adapters.py::test_portal_ask_capture_acknowledgement_contract --no-cov -n 0 --junitxml=portal-native.xml
       - name: Match requested journeys to passing browser evidence
         run: python scripts/check_portal_journeys.py portal-contracts.xml portal-native.xml
       - uses: actions/upload-artifact@v7
