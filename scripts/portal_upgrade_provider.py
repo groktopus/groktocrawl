@@ -123,7 +123,12 @@ class Provider(BaseHTTPRequestHandler):
             )
         elif self.path == "/v1/chat/completions":
             self.counts["model"] += 1
-            content = complete(data["messages"])
+            try:
+                content = complete(data["messages"])
+            except (KeyError, IndexError, TypeError, ValueError):
+                self.counts["invalid_model_request"] += 1
+                self.reply(422, {"error": "Unsupported rehearsal model request"})
+                return
             if not isinstance(content, str):
                 content = json.dumps(content)
             if data.get("stream"):

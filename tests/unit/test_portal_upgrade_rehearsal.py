@@ -37,6 +37,7 @@ def test_stock_harness_configures_only_local_providers():
     upgraded = rehearsal.provider_environment(True, False, "/fixture/password")
     assert old["DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE"] == "/fixture/password"
     assert old["FEATURE_EXPERIMENTAL_RESEARCH_DURABLE"] == "true"
+    assert old.pop("LLM_API_KEY") == "upgrade-rehearsal"
     assert upgraded == {
         **old,
         "PORTAL_AGENT_API_KEY_FILE": "/run/upgrade-fixtures/agent-api-key",
@@ -92,3 +93,49 @@ def test_provider_fixture_supports_both_model_protocols():
     assert constructed["schema_version"] == "research-construction/4"
     assert constructed["claims"][0]["supported_by"] == [1]
     assert "A synthetic source." in constructed["claims"][0]["text"]
+
+
+def test_research_failure_reports_code_without_returning_server_message():
+    browser = Mock()
+    browser.json.side_effect = [
+        {"run_id": "fixture"},
+        {
+            "state": "failed",
+            "error": {"code": "outcome_unknown", "message": "private provider details"},
+        },
+    ]
+    with pytest.raises(
+        RuntimeError, match=r"legacy research run reached failed \(outcome_unknown\)"
+    ) as error:
+        rehearsal.complete(browser, rehearsal.NATIVE, "fixture")
+    assert "private" not in str(error.value)
+
+
+def test_failure_diagnostics_select_only_safe_fields():
+    compose = Mock(
+        side_effect=[
+            '{"model": 2, "capture": 1, "unexpected": "private provider details"}',
+            json.dumps(
+                {
+                    "Service": "agent-svc",
+                    "State": "running",
+                    "Health": "unhealthy",
+                    "ExitCode": 0,
+                    "Command": "private command line",
+                }
+            ),
+        ]
+    )
+    report = {}
+    rehearsal.failure_diagnostics(compose, report)
+    assert report == {
+        "provider_requests_at_failure": {
+            "search": 0,
+            "capture": 1,
+            "model": 2,
+            "invalid_model_request": 0,
+        },
+        "services_at_failure": {
+            "agent-svc": {"state": "running", "health": "unhealthy", "exit_code": 0}
+        },
+    }

@@ -35,9 +35,20 @@ REGISTRY = {
 }
 MIGRATIONS = "agent-svc/agent/experimental/migrations"
 QUESTION = "When does the demonstration library open on weekdays?"
+FAILURE_CODES = {
+    "ask_save_failed",
+    "evidence_not_verified",
+    "fixture_run_failed",
+    "historical_validity_unestablished",
+    "model_output_limit",
+    "outcome_unknown",
+    "research_run_failed",
+    "source_scope_unavailable",
+}
+PROVIDER_COUNTS = ("search", "capture", "model", "invalid_model_request")
 
 
-def run(*args, capture=False, env=None):
+def run(*args, capture=False, env=None, timeout=600):
     return subprocess.run(
         args,
         cwd=ROOT,
@@ -45,7 +56,7 @@ def run(*args, capture=False, env=None):
         check=True,
         text=True,
         stdout=subprocess.PIPE if capture else None,
-        timeout=600,
+        timeout=timeout,
     ).stdout
 
 
@@ -96,7 +107,10 @@ def provider_environment(populated, prior, password):
         # Preserve an operator-enabled prior durable installation exactly.
         for suffix in ("", "_RUNS", "_DURABLE", "_POSTGRES_ARTIFACTS"):
             values["FEATURE_EXPERIMENTAL_RESEARCH" + suffix] = "true"
-        if not prior:
+        if prior:
+            # v1.2.1 emits an Authorization header even when this setting is empty.
+            values["LLM_API_KEY"] = "upgrade-rehearsal"
+        else:
             values["PORTAL_AGENT_API_KEY_FILE"] = "/run/upgrade-fixtures/agent-api-key"
     return values
 
@@ -288,7 +302,15 @@ def complete(browser, prefix, key, *, profile=None):
         "a terminal research result",
     )
     if status["state"] != "completed":
-        raise RuntimeError(f"The isolated research run reached {status['state']}")
+        error = status.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        reason = (
+            code if isinstance(code, str) and code in FAILURE_CODES else "unclassified"
+        )
+        raise RuntimeError(
+            f"The isolated {profile or 'legacy'} research run reached "
+            f"{status['state']} ({reason})"
+        )
     return run
 
 
@@ -301,11 +323,16 @@ def save_archive(browser, identity, copy):
         data={"run_id": identity, "scope": "whole_run", "packaging": "zip"},
     )
     path = PORTAL + "/exports/" + created["export_id"]
-    wait_for(
+    status = wait_for(
         lambda: browser.json(path),
-        lambda result: result["delivery"] == "available",
-        "a downloadable ZIP",
+        lambda result: (
+            result["delivery"] in {"available", "failed"}
+            or result["generation"] == "failed"
+        ),
+        "a terminal archive result",
     )
+    if status["delivery"] != "available":
+        raise RuntimeError("The isolated ZIP export failed")
     archive = browser.request(path + "/download")
     with ZipFile(io.BytesIO(archive)) as bundle:
         assert bundle.read("research.md") == copy
@@ -330,10 +357,56 @@ def provider_counts(compose):
             "upgrade-provider",
             "python",
             "-c",
-            "import urllib.request; print(urllib.request.urlopen('http://localhost:8090/counts').read().decode())",
+            "import urllib.request; print(urllib.request.urlopen('http://localhost:8090/counts', timeout=3).read().decode())",
             capture=True,
+            timeout=20,
         )
     )
+
+
+def failure_diagnostics(compose, report):
+    try:
+        counts = provider_counts(compose)
+        report["provider_requests_at_failure"] = {
+            name: counts.get(name, 0)
+            for name in PROVIDER_COUNTS
+            if type(counts.get(name, 0)) is int
+        }
+    except (subprocess.SubprocessError, ValueError, OSError):
+        report["provider_requests_at_failure"] = "unavailable"
+    try:
+        output = compose(
+            "ps", "--all", "--format", "json", capture=True, timeout=20
+        ).strip()
+        rows = (
+            json.loads(output)
+            if output.startswith("[")
+            else [json.loads(line) for line in output.splitlines()]
+        )
+        services = set(APPLICATIONS) | {
+            "portal-sessions",
+            "research-postgres",
+            "upgrade-provider",
+            "valkey",
+        }
+        report["services_at_failure"] = {
+            row["Service"]: {
+                "state": row["State"]
+                if row.get("State")
+                in {"created", "dead", "exited", "restarting", "running"}
+                else "unknown",
+                "health": row["Health"]
+                if row.get("Health") in {"healthy", "starting", "unhealthy"}
+                else "unknown",
+                "exit_code": row["ExitCode"]
+                if type(row.get("ExitCode")) is int
+                else None,
+            }
+            for row in rows
+            if row.get("Service") in services
+        }
+    except (subprocess.SubprocessError, ValueError, OSError):
+        report["services_at_failure"] = "unavailable"
 
 
 def seconds_since(start):
@@ -526,6 +599,9 @@ def main():
                 rehearse(
                     prior, candidate, key_file.read_text() if key_file else None, report
                 )
+            except Exception:
+                failure_diagnostics(candidate, report)
+                raise
             finally:
                 candidate("down", "--volumes", "--remove-orphans", "--timeout", "30")
             report["passed"] = True

@@ -332,3 +332,28 @@ def test_mainline_overlay_pins_every_default_service_and_requires_all_receipts(
     (tmp_path / "portal-svc").write_text("latest")
     with pytest.raises(ValueError, match="portal-svc"):
         overlay(tmp_path, promotion.IMAGES)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_receipts_are_bound_to_the_integration_run(monkeypatch, missing):
+    def download(args, **kwargs):
+        assert args[:4] == ["gh", "run", "download", "123"]
+        assert args[args.index("--repo") + 1] == promotion.REPOSITORY
+        assert args[args.index("--pattern") + 1] == "release-index-*"
+        assert kwargs["check"]
+        base = Path(args[args.index("--dir") + 1])
+        for service in promotion.IMAGES:
+            if missing and service == "portal-svc":
+                continue
+            artifact = base / f"release-index-{service}"
+            artifact.mkdir()
+            (artifact / service).write_text("sha256:" + "f" * 64 + "\n")
+
+    monkeypatch.setattr(promotion.subprocess, "run", download)
+    if missing:
+        with pytest.raises(promotion.PromotionError, match="missing or invalid"):
+            promotion.tested_indexes(123)
+    else:
+        assert promotion.tested_indexes(123) == dict.fromkeys(
+            promotion.IMAGES, "sha256:" + "f" * 64
+        )
