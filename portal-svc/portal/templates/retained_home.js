@@ -5,7 +5,8 @@ const node = Object.fromEntries([
   'resultTitle', 'resultMetadata', 'progress', 'cancelRun', 'answer', 'resultActions', 'copy',
   'download', 'again', 'actionStatus', 'manualCopy', 'sourceSection', 'sources', 'deleteRun',
   'historyTitle', 'historyStatus', 'history', 'moreHistory', 'clearHistory', 'suggestionsSection', 'suggestions',
-  'confirm', 'confirmText'
+  'confirm', 'confirmText', 'availability', 'availabilityReasons', 'refreshAvailability',
+  'sessionSettings', 'sessionStatus', 'endSession', 'reportActions'
 ].map(id => [id, byId(id)]));
 const labels = {ask: 'Ask', deep: 'Deep Research'};
 const phases = {accepted: 'Research queued.', running: 'Research in progress.',
@@ -20,9 +21,12 @@ const historyItems = new Map();
 let historyVersion = 0;
 let nextPage;
 let operations;
+let session;
 let selection;
 let admitting = false;
 let retryIntent;
+let changingSession = false;
+let revokeBeforeRestart = false;
 
 function portalTiming(stage, runId, time = performance.now()) {
   window.dispatchEvent(new CustomEvent('groktocrawl:portal-timing', {detail: {stage, runId, time}}));
@@ -68,9 +72,7 @@ function updateScope() {
 
 function setAdmissionControls() {
   for (const profile of Object.keys(labels)) {
-    const legacy = legacyAvailable(profile);
-    node[profile].disabled = admitting || (!enabled(profile) && !legacy);
-    node[profile].textContent = labels[profile] + (legacy ? ' without saving' : '');
+    node[profile].disabled = admitting || !enabled(profile);
   }
   node.retryAdmission.hidden = !retryIntent;
   node.retryAdmission.disabled = admitting;
@@ -80,6 +82,26 @@ function setAdmissionControls() {
   }
 }
 
+function availability(messages) {
+  node.availabilityReasons.replaceChildren(...messages.map(message => {
+    const item = document.createElement('li');
+    item.textContent = message;
+    return item;
+  }));
+  node.availability.hidden = !messages.length;
+}
+
+function profileReason(profile) {
+  const runs = operations?.runs;
+  const capability = runs?.profiles?.[profile];
+  return capability?.detail || runs?.detail || 'Check availability or contact the operator if it stays unavailable.';
+}
+
+function archiveAvailable() {
+  return operations?.offline_exports?.available === true
+    && operations.offline_exports.scopes?.includes('whole_run') === true;
+}
+
 async function loadCapabilities() {
   try {
     const data = await request('/capabilities');
@@ -87,12 +109,75 @@ async function loadCapabilities() {
     node.advanced.hidden = (!enabled('deep') || !scopeModes().some(mode => mode !== 'open'))
       && node.sourceScope.value === 'open';
     for (const option of node.sourceScope.options) option.disabled = !scopeModes().includes(option.value);
-    node.admissionStatus.textContent = Object.keys(labels).some(profile => enabled(profile) || legacyAvailable(profile))
-      ? '' : 'New retained research is unavailable.';
+    const messages = Object.keys(labels).filter(profile => !enabled(profile))
+      .map(profile => labels[profile] + ' is unavailable. ' + profileReason(profile));
+    if (!archiveAvailable()) messages.push('ZIP downloads are unavailable. ' +
+      (operations?.offline_exports?.detail || 'Check availability or contact the operator.'));
+    availability(messages);
   } catch (error) {
-    node.admissionStatus.textContent = error.message;
+    operations = undefined;
+    if (session) availability([error.message + ' Check availability to retry.']);
   }
+  if (selection?.presentation) node.download.hidden = !archiveAvailable() || selection.saveFailed;
   setAdmissionControls();
+}
+
+function closeSession(message, revoke = false) {
+  session = undefined;
+  revokeBeforeRestart = revoke;
+  operations = undefined;
+  retryIntent = undefined;
+  historyVersion++;
+  historyItems.clear();
+  archiveAttempts.clear();
+  nextPage = undefined;
+  node.history.replaceChildren();
+  node.historyStatus.textContent = '';
+  node.moreHistory.hidden = true;
+  node.clearHistory.hidden = true;
+  node.endSession.hidden = true;
+  node.admissionStatus.textContent = '';
+  node.sessionStatus.textContent = message;
+  node.sessionSettings.open = true;
+  node.refreshAvailability.textContent = 'Start new browser session';
+  node.availabilityReasons.replaceChildren();
+  node.availability.hidden = false;
+  selectRun(null, {remember: false});
+  setAdmissionControls();
+}
+
+async function initializePortal() {
+  if (changingSession) return;
+  changingSession = true;
+  node.refreshAvailability.disabled = true;
+  try {
+    if (!session) {
+      if (revokeBeforeRestart) {
+        await request('/session', {method: 'DELETE'});
+        revokeBeforeRestart = false;
+      }
+      session = await request('/session', {method: 'POST'});
+      node.endSession.hidden = session.mode !== 'browser';
+      const days = Math.ceil(session.expires_in_seconds / 86400);
+      node.sessionStatus.textContent = session.mode === 'browser'
+        ? `This browser session expires in about ${days} days.` : 'Signed in through your trusted proxy.';
+      node.refreshAvailability.textContent = 'Check availability';
+    }
+    await loadCapabilities();
+    if (session) {
+      if (!selection) fromLocation();
+      loadHistory();
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      closeSession(error.message);
+    } else {
+      availability([error.message + ' Check availability or contact the operator.']);
+    }
+  } finally {
+    changingSession = false;
+    node.refreshAvailability.disabled = false;
+  }
 }
 
 function entries(value) {
@@ -127,12 +212,14 @@ async function admit(intent) {
   if (admitting) return;
   const submittedAt = performance.now();
   const previous = selection;
+  const ownerSession = session;
   admitting = true;
   retryIntent = undefined;
   setAdmissionControls();
   node.admissionStatus.textContent = 'Submitting research…';
   try {
     const run = await request('/runs', {method: 'POST', ...intent});
+    if (session !== ownerSession) return;
     if (!validId(run.run_id)) throw new Error('The response did not identify the new run.');
     portalTiming('submit', run.run_id, submittedAt);
     portalTiming('admitted', run.run_id);
@@ -142,6 +229,7 @@ async function admit(intent) {
     // workspace query between admission and the first visible answer.
     if (selection?.id !== run.run_id || !selection.direct) loadHistory();
   } catch (error) {
+    if (session !== ownerSession) return;
     if (error.status === 503 && error.message === 'Retained research profile unavailable') {
       await loadCapabilities();
       node.admissionStatus.textContent = 'This retained research mode is unavailable.';
@@ -159,6 +247,8 @@ async function admit(intent) {
 
 function changeUrl(id) {
   const location = new URL(window.location.href);
+  location.pathname = '/';
+  location.hash = '';
   if (id) location.searchParams.set('run', id);
   else location.searchParams.delete('run');
   if (location.href !== window.location.href) window.history.pushState(null, '', location);
@@ -175,8 +265,11 @@ function selectRun(id, {fresh = false, remember = true, focus = false, objective
   node.resultMetadata.textContent = '';
   node.answer.replaceChildren();
   node.sources.replaceChildren();
+  node.reportActions.replaceChildren();
+  node.reportActions.hidden = true;
   node.manualCopy.value = '';
   node.download.disabled = false;
+  node.deleteRun.disabled = false;
   node.download.title = 'Download research archive (.zip)';
   node.actionStatus.textContent = '';
   node.progress.textContent = id ? 'Opening research…' : '';
@@ -228,9 +321,13 @@ function showRun(view, item) {
     node.cancelRun.hidden = true;
     node.progress.textContent = terminal.has(item.state)
       ? 'Answer not saved. Copy it now to keep it.' : 'Saving…';
-    if (terminal.has(item.state)) node.download.hidden = true;
+    if (terminal.has(item.state)) {
+      view.saveFailed = true;
+      node.download.hidden = true;
+    }
     return;
   }
+  if (item.state === 'completed' && showHistoricalReports(view, item)) return;
   const phase = phases[item.state] || (item.state === 'completed'
     ? 'A retained answer is unavailable for this run.' : 'Waiting for research status.');
   const failure = typeof item.error?.detail === 'string' ? item.error.detail : item.error?.message;
@@ -303,8 +400,7 @@ function showPresentation(view, presentation) {
   node.download.title = view.saving ? 'Available after saving' : 'Download research archive (.zip)';
   node.answer.replaceChildren(renderAnswer(presentation.answer_markdown, presentation.citations));
   node.resultActions.hidden = false;
-  node.download.hidden = operations?.offline_exports?.available !== true
-    || operations.offline_exports.scopes?.includes('whole_run') !== true;
+  node.download.hidden = !archiveAvailable();
   node.again.hidden = !enabled(presentation.profile);
   setAdmissionControls();
   const sources = presentation.sources.map((source, ordinal) => sourceRow(view, source, ordinal));
@@ -315,6 +411,56 @@ function showPresentation(view, presentation) {
     if (!node.download.hidden) portalTiming('zip_eligible', view.id);
   }
   markAnswerPaint(view);
+}
+
+function showHistoricalReports(view, item) {
+  const reports = ['summary', 'analysis', 'dossier'].flatMap(name => {
+    const operation = item.actions?.['render_' + name];
+    const path = operation?.url?.match(/^\/experimental\/research\/v1(\/artifacts\/[a-zA-Z0-9-]{1,200})$/)?.[1];
+    return operation?.method === 'GET' && path ? [{name, path}] : [];
+  });
+  if (!reports.length) return false;
+  const sources = new Map((item.evidence ?? []).filter(evidence => validId(evidence.snapshot_id))
+    .map(evidence => [evidence.snapshot_id, {...evidence.source, snapshot_id: evidence.snapshot_id,
+      url: evidence.source?.url || evidence.source?.canonical_url, availability: 'retained'}]));
+  node.sources.replaceChildren(...[...sources.values()].map((source, ordinal) => sourceRow(view, source, ordinal)));
+  node.sourceSection.hidden = !sources.size;
+  const controls = reports.map(({name, path}) => {
+    const button = document.createElement('button');
+    button.textContent = name[0].toUpperCase() + name.slice(1);
+    button.addEventListener('click', async () => {
+      view.activeReport = button;
+      node.progress.textContent = 'Opening saved report…';
+      node.answer.replaceChildren();
+      node.resultActions.hidden = true;
+      node.actionStatus.textContent = '';
+      node.manualCopy.hidden = true;
+      node.manualCopy.value = '';
+      view.copyMarkdown = undefined;
+      view.copyAttempt = undefined;
+      for (const control of controls) control.setAttribute('aria-pressed', String(control === button));
+      try {
+        const markdown = await request(path, {
+          root: '/workspace/api', signal: view.controller.signal, format: 'markdown'
+        });
+        if (selection !== view || view.activeReport !== button) return;
+        view.copyMarkdown = markdown;
+        node.answer.replaceChildren(renderAnswer(markdown, []));
+        node.resultActions.hidden = false;
+        node.progress.textContent = 'Saved report';
+        markAnswerPaint(view);
+      } catch (error) {
+        if (selection === view && view.activeReport === button) {
+          node.progress.textContent = error.message + ' Choose a report to retry.';
+        }
+      }
+    });
+    return button;
+  });
+  node.reportActions.replaceChildren(...controls);
+  node.reportActions.hidden = reports.length < 2;
+  controls[0].click();
+  return true;
 }
 
 function sourceRow(view, source, ordinal) {
@@ -370,7 +516,10 @@ async function loadHistory(more = false) {
     node.moreHistory.hidden = !nextPage;
     node.clearHistory.hidden = !items.some(item => validId(item.research_id));
   } catch (error) {
-    if (version === historyVersion) node.historyStatus.textContent = error.message;
+    if (version === historyVersion) {
+      node.historyStatus.textContent = error.message + ' Check availability to reload history.';
+      node.availability.hidden = false;
+    }
   } finally {
     if (version === historyVersion) node.moreHistory.disabled = false;
   }
@@ -444,6 +593,12 @@ function confirmDelete(ids) {
     if (node.confirm.returnValue !== 'delete') return;
     let failed = 0;
     for (const id of ids) {
+      const view = selection?.researchId === id ? selection : null;
+      if (view) {
+        view.deleting = true;
+        node.download.disabled = true;
+        node.deleteRun.disabled = true;
+      }
       try {
         await request('/research/' + id, {method: 'DELETE'});
         if (selection?.researchId === id) selectRun(null);
@@ -452,6 +607,11 @@ function confirmDelete(ids) {
           if (selection?.researchId === id) selectRun(null);
         } else {
           failed++;
+          if (view && selection === view) {
+            view.deleting = false;
+            node.download.disabled = view.saving || view.downloading;
+            node.deleteRun.disabled = false;
+          }
         }
       }
     }
@@ -468,12 +628,7 @@ node.researchForm.addEventListener('submit', event => {
   try {
     const objective = node.question.value.trim();
     const scope = sourceScope(profile);
-    if (legacyAvailable(profile)) {
-      if (scope) throw new Error('Choose Open discovery to use unsaved research.');
-      runLegacy(profile, objective);
-    } else {
-      submit(profile, objective, scope);
-    }
+    submit(profile, objective, scope);
   } catch (error) {
     node.admissionStatus.textContent = error.message;
   }
@@ -495,10 +650,30 @@ node.again.addEventListener('click', () => {
 });
 
 function fromLocation() {
-  const id = new URL(window.location.href).searchParams.get('run');
+  if (!session) return;
+  const location = new URL(window.location.href);
+  const id = location.searchParams.get('run') ?? location.pathname.match(/^\/run\/([a-zA-Z0-9-]+)$/)?.[1]
+    ?? (location.pathname === '/workspace' ? location.hash.slice(1) : null);
   selectRun(id && validId(id) ? id : null, {remember: false});
 }
 window.addEventListener('popstate', fromLocation);
+window.addEventListener('hashchange', fromLocation);
+node.refreshAvailability.addEventListener('click', initializePortal);
+node.endSession.addEventListener('click', async () => {
+  if (changingSession || !window.confirm('End this browser session? You will lose access to its saved research. Saved data remains until its expiry.')) return;
+  changingSession = true;
+  node.endSession.disabled = true;
+  try {
+    await request('/session', {method: 'DELETE'});
+    closeSession('Browser session ended. Start a new session to ask again.');
+  } catch (error) {
+    node.sessionStatus.textContent = error.message;
+  } finally {
+    changingSession = false;
+    node.endSession.disabled = false;
+  }
+});
+const queryParams = new URLSearchParams(window.location.search);
+node.question.value = queryParams.get('q') ?? queryParams.get('query') ?? queryParams.get('prompt') ?? '';
 loadSuggestions();
-loadCapabilities().then(fromLocation);
-loadHistory();
+initializePortal();

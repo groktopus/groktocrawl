@@ -32,6 +32,7 @@ async function followAsk(view) {
           if (data.state === 'saved' && (result.schema_version !== 'portal-research-result/1'
               || result.run_id !== view.id)) return false;
           view.saving = data.state !== 'saved';
+          view.saveFailed = data.state === 'unsaved';
           view.researchId = data.research_id;
           node.cancelRun.hidden = true;
           node.deleteRun.hidden = view.saving || !validId(view.researchId);

@@ -6,7 +6,9 @@ import os
 from contextlib import suppress
 from typing import Any
 
-from common.features import is_enabled
+import psycopg
+
+from common.research_config import bundled_research, research_enabled
 
 from .artifact_authority import ArtifactAuthority
 from .migration_runner import migrate
@@ -23,6 +25,37 @@ _REQUIRED_FLAGS = (
 )
 
 
+async def start_bundled_research(app: Any) -> None:
+    if not bundled_research():
+        return
+
+    state = app.state
+    state.research_core_ready = False
+    dsn = getattr(state, "research_postgres_dsn", None) or os.environ.get(
+        "DURABLE_RESEARCH_POSTGRES_DSN"
+    )
+    mode = os.environ.get("GROKTOCRAWL_MIGRATIONS", "verify")
+    if not dsn or mode not in {"auto", "verify"}:
+        state.research_core_detail = "Configure the research PostgreSQL connection and migration mode, then restart."
+        return
+    try:
+        await ArtifactAuthority(dsn).ensure_evidence_schema()
+    except psycopg.OperationalError as exc:
+        state.research_core_detail = (
+            "Check the research PostgreSQL connection and credentials, then restart."
+        )
+        logger.warning("Research PostgreSQL unavailable, error=%s", type(exc).__name__)
+        return
+    except Exception as exc:
+        state.research_core_detail = (
+            "Verify PostgreSQL research schema 16, then restart."
+        )
+        logger.warning("Research core schema unavailable, error=%s", type(exc).__name__)
+        return
+    state.research_core_ready = True
+    state.research_core_detail = "Research core schema 16 verified"
+
+
 async def _sweep(authority: ArtifactAuthority, shutdown: asyncio.Event) -> None:
     while not shutdown.is_set():
         try:
@@ -37,7 +70,7 @@ async def _sweep(authority: ArtifactAuthority, shutdown: asyncio.Event) -> None:
 
 
 async def start_portal_presentation(app: Any) -> None:
-    if not is_enabled(FEATURE):
+    if not research_enabled(FEATURE):
         return
 
     state = app.state
@@ -49,7 +82,8 @@ async def start_portal_presentation(app: Any) -> None:
     if (
         not dsn
         or mode not in {"auto", "verify"}
-        or not all(is_enabled(flag) for flag in _REQUIRED_FLAGS)
+        or getattr(state, "research_core_ready", None) is False
+        or not all(research_enabled(flag) for flag in _REQUIRED_FLAGS)
     ):
         state.portal_presentation_detail = (
             "Configure durable research and migration mode auto or verify, then restart"

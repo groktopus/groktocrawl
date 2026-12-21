@@ -12,8 +12,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from common.features import is_enabled
 from common.portal_owner import REPLAY_MAX_WAIT_MS
+from common.research_config import bundled_research, research_enabled
+
+from . import retained_owner
 
 FEATURE = "portal_retained_research"
 PRIVATE_HEADERS = {
@@ -36,13 +38,10 @@ def _reject(status: int, detail: str) -> HTTPException:
     return HTTPException(status, detail=detail, headers=PRIVATE_HEADERS)
 
 
-def owner_headers(request: Request) -> dict[str, str]:
-    if not is_enabled(FEATURE):
+async def owner_headers(request: Request) -> dict[str, str]:
+    if not bundled_research() and not research_enabled(FEATURE):
         raise _reject(404, "Retained research is disabled")
-    # The owned-portal contract owns ingress trust and same-origin enforcement.
-    from .retained_owner import require_retained_owner
-
-    return require_retained_owner(request)
+    return await retained_owner.require_retained_owner(request)
 
 
 async def _submission(request: Request, path: str) -> dict:
@@ -103,11 +102,17 @@ def build_retained_router(agent_base: str) -> APIRouter:
     router = APIRouter(prefix="/research/api")
     upstream_base = f"{agent_base}/experimental/research/v1"
 
+    @router.api_route("/session", methods=["GET", "POST", "DELETE"])
+    async def session(request: Request) -> Response:
+        if not bundled_research() and not research_enabled(FEATURE):
+            raise _reject(404, "Retained research is disabled")
+        return await retained_owner.research_session(request)
+
     @router.api_route("/{path:path}", methods=["GET", "POST", "DELETE"])
     async def proxy(path: str, request: Request) -> Response:
         if not _PATHS[request.method].fullmatch(path):
             raise _reject(404, "Unknown research operation")
-        headers = owner_headers(request)
+        headers = await owner_headers(request)
         body = None
         if request.method == "POST" and (
             path in {"runs", "exports"} or path.endswith("/retry")

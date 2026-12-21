@@ -69,6 +69,11 @@ class PrivateDownload:
             )
         return root
 
+    def verify_directory(self) -> None:
+        """Verify that the dedicated directory is private and accepts writes."""
+        with tempfile.TemporaryFile(dir=self._root()):
+            pass
+
     def store(self, identity: UUID, data: bytes) -> ArtifactReference:
         """Publish complete bytes via a non-overwriting hard link under quota."""
         import fcntl

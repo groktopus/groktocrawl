@@ -17,18 +17,14 @@ from fastapi.responses import (
 from fastapi.templating import Jinja2Templates
 
 from common.circuit_breaker import CircuitBreaker, CircuitOpenError
-from common.features import is_enabled
 from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
-from common.portal_owner import FEATURE, PRIVATE_CACHE
 
-from .retained_owner import require_retained_owner
-from .retained_proxy import FEATURE as RETAINED_FEATURE
+from .retained_owner import require_retained_owner, requires_retained_workspace_owner
 from .retained_proxy import (
     PRIVATE_HEADERS,
     build_retained_router,
-    owner_headers,
 )
 
 setup_logging()
@@ -77,20 +73,12 @@ async def metrics():
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/workspace", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/run/{run_id}", response_class=HTMLResponse, include_in_schema=False)
 async def index(request: Request):
-    if is_enabled(RETAINED_FEATURE):
-        owner_headers(request)
-        return templates.TemplateResponse(
-            request=request,
-            name="retained_home.html",
-            headers=PRIVATE_HEADERS,
-            context={
-                "legacy_fallback": is_enabled(
-                    "portal_retained_research_legacy_fallback"
-                )
-            },
-        )
-    return templates.TemplateResponse(request=request, name="index.html")
+    return templates.TemplateResponse(
+        request=request, name="index.html", headers=PRIVATE_HEADERS
+    )
 
 
 def _research_options(request: Request) -> dict[str, dict[str, str]]:
@@ -181,20 +169,16 @@ async def ask_deep(request: Request, query: str = Form(...)):
     )
 
 
-@app.get("/workspace", response_class=HTMLResponse)
-async def workspace_page(request: Request):
-    """Thin retained-root browser; no browser persistence of private content."""
-    if is_enabled(FEATURE):
-        require_retained_owner(request)
-        return templates.TemplateResponse(
-            request=request, name="workspace.html", headers=PRIVATE_CACHE
-        )
-    return templates.TemplateResponse(request=request, name="workspace.html")
-
-
-def _workspace_headers(request: Request) -> dict[str, str]:
-    if is_enabled(FEATURE):
-        return require_retained_owner(request)
+async def _workspace_headers(request: Request) -> dict[str, str]:
+    if requires_retained_workspace_owner(request):
+        return await require_retained_owner(request)
+    if request.method not in {"GET", "HEAD"}:
+        expected = os.getenv("PORTAL_PUBLIC_ORIGIN", "").rstrip("/") or str(
+            request.base_url
+        ).rstrip("/")
+        origin = request.headers.get("origin")
+        if origin is not None and origin != expected:
+            raise HTTPException(status_code=403, detail="Foreign workspace origin")
     return {
         key: request.headers[key]
         for key in ("authorization", "x-api-key", "x-groktocrawl-api-key")
@@ -210,10 +194,8 @@ async def workspace_proxy(path: str, request: Request):
         path,
     ):
         return PlainTextResponse("Unknown workspace operation", status_code=404)
-    headers = _workspace_headers(request)
-    async with httpx.AsyncClient(
-        timeout=30.0, trust_env=not is_enabled(FEATURE)
-    ) as client:
+    headers = await _workspace_headers(request)
+    async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
         response = await client.get(
             f"{BASE}/experimental/research/v1/{path}",
             headers=headers,
@@ -223,7 +205,7 @@ async def workspace_proxy(path: str, request: Request):
         response.content,
         status_code=response.status_code,
         media_type=response.headers.get("content-type", "application/json"),
-        headers=PRIVATE_CACHE if is_enabled(FEATURE) else {"Cache-Control": "no-store"},
+        headers=PRIVATE_HEADERS,
     )
 
 
@@ -236,11 +218,7 @@ async def workspace_action(path: str, request: Request):
     }
     if not re.fullmatch(allowed[request.method], path):
         raise HTTPException(status_code=404, detail="Unknown workspace action")
-    headers = _workspace_headers(request)
-    if not is_enabled(FEATURE):
-        origin = request.headers.get("origin")
-        if origin is not None and origin != str(request.base_url).rstrip("/"):
-            raise HTTPException(status_code=403, detail="Foreign workspace origin")
+    headers = await _workspace_headers(request)
     if int(request.headers.get("content-length", "0")) > 8192:
         raise HTTPException(status_code=413, detail="Workspace action too large")
     body = await request.body()
@@ -248,9 +226,7 @@ async def workspace_action(path: str, request: Request):
         raise HTTPException(status_code=413, detail="Workspace action too large")
     if "content-type" in request.headers:
         headers["content-type"] = request.headers["content-type"]
-    async with httpx.AsyncClient(
-        timeout=30.0, trust_env=not is_enabled(FEATURE)
-    ) as client:
+    async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
         response = await client.request(
             request.method,
             f"{BASE}/experimental/research/v1/{path}",
@@ -261,5 +237,5 @@ async def workspace_action(path: str, request: Request):
         response.content,
         status_code=response.status_code,
         media_type=response.headers.get("content-type", "application/json"),
-        headers=PRIVATE_CACHE if is_enabled(FEATURE) else {"Cache-Control": "no-store"},
+        headers=PRIVATE_HEADERS,
     )

@@ -25,9 +25,9 @@ class ReviewTransport:
         url = httpx.URL(base_url)
         if (
             url.scheme not in {"https", "http"}
+            or not url.host
             or url.username
             or url.password
-            or url.query
             or url.fragment
         ):
             raise ValueError("invalid configured model endpoint")
@@ -73,7 +73,7 @@ class ReviewTransport:
                 "POST",
                 self._url,
                 json=payload,
-                headers={"Authorization": "Bearer " + self._key},
+                headers={"Authorization": "Bearer " + self._key} if self._key else None,
                 follow_redirects=False,
                 timeout=self._timeout,
             ) as response:

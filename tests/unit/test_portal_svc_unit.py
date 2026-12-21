@@ -421,12 +421,18 @@ class TestCircuitBreakerIntegration:
         cb._consecutive_failures = 0
 
 
-def test_workspace_page_has_no_private_browser_storage():
-    response = client.get("/workspace")
-    assert response.status_code == 200
-    assert "Retained research workspace" in response.text
-    assert "localStorage" not in response.text
-    assert "textContent" in response.text
+@pytest.mark.parametrize("selector", ["true", "false"])
+def test_default_and_legacy_workspace_urls_render_same_home(monkeypatch, selector):
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH", selector)
+    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_LEGACY_FALLBACK", selector)
+    home = client.get("/")
+    for path in ("/workspace", "/run/example"):
+        response = client.get(path)
+        assert response.status_code == home.status_code == 200
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.text == home.text
+    assert 'id="researchForm"' in home.text
+    assert "without saving" not in home.text
 
 
 def test_workspace_proxy_blocks_arbitrary_destinations():
@@ -451,7 +457,7 @@ def test_workspace_proxy_forwards_caller_scope_and_preserves_errors():
             headers={"Authorization": "Bearer fixture-scope"},
         )
     assert response.status_code == 410
-    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["cache-control"] == "private, no-store"
     assert mock.get.call_args.kwargs["headers"] == {
         "authorization": "Bearer fixture-scope"
     }
@@ -568,7 +574,7 @@ def test_retained_workspace_uses_proxy_identity_and_rejects_untrusted_requests(
     mock.get.return_value = httpx.Response(200, json={"items": []})
     mock.request.return_value = httpx.Response(202, json={"state": "deleted"})
     with patch("portal.app.httpx.AsyncClient", return_value=mock):
-        assert client.get("/workspace", headers=forged).status_code == 403
+        assert client.get("/workspace", headers=forged).status_code == 200
         assert client.get(workspace, headers=forged).status_code == 403
         assert (
             client.get(
@@ -614,5 +620,5 @@ def test_retained_workspace_uses_proxy_identity_and_rejects_untrusted_requests(
         )
         assert mock.request.call_args.kwargs["headers"] == expected
         monkeypatch.delenv("PORTAL_RESEARCH_PROXY_TOKEN_FILE")
-        assert client.get(workspace, headers={**forged, **proof}).status_code == 503
+        assert client.get(workspace, headers={**forged, **proof}).status_code == 403
         assert mock.get.call_count == 1

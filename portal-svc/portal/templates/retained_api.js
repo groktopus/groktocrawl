@@ -15,24 +15,34 @@ class RequestError extends Error {
   }
 }
 
-async function request(path, {method = 'GET', body, key, cursor, signal, format = 'json'} = {}) {
+async function request(path, {method = 'GET', body, key, cursor, signal, format = 'json',
+  root = apiRoot} = {}) {
+  const sessionAtDispatch = session;
   const headers = new Headers();
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (key) headers.set('Idempotency-Key', key);
   if (cursor) headers.set('Last-Event-ID', cursor);
-  const response = await fetch(apiRoot + path, {
+  const response = await fetch(root + path, {
     method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store', redirect: 'error'
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null);
     const detail = typeof data?.detail === 'string' ? data.detail : null;
-    const message = {401: 'Sign in to use retained research.', 403: 'Access to this research is unavailable.',
+    if (response.status === 401 && sessionAtDispatch && sessionAtDispatch === session && path !== '/session') {
+      closeSession('Your private research session is unavailable. Start a new session to ask again.', true);
+    }
+    const forbidden = detail === 'Portal owner authentication required'
+      ? 'The agent rejected the portal credential. Ask the operator to check the owner token and any configured API key.'
+      : detail;
+    const message = {401: detail ?? 'Your private research session is unavailable.',
+      403: forbidden ?? 'Access to this research is unavailable.',
       404: 'This item is unavailable.', 410: 'This item has expired or was deleted.',
       422: 'The research request or source settings are unsupported.'}[response.status];
     throw new RequestError(response.status, message || detail || 'The research service is unavailable.');
   }
-  if (format === 'events') return response.text();
+  if (response.status === 204) return;
+  if (format === 'events' || format === 'markdown') return response.text();
   if (format === 'archive') {
     if (response.headers.get('Content-Type')?.split(';')[0] !== 'application/zip') {
       throw new Error('The archive is unavailable.');

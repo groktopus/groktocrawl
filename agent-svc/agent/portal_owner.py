@@ -8,8 +8,10 @@ from collections.abc import Awaitable, Callable
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 
-from common.features import is_enabled
 from common.portal_owner import (
+    BROWSER_SCOPE_PREFIX,
+    BROWSER_SUBJECT,
+    BROWSER_SUBJECT_HEADER,
     FEATURE,
     OWNER_TOKEN_FILE,
     OWNER_TOKEN_HEADER,
@@ -18,8 +20,10 @@ from common.portal_owner import (
     SCOPE_PREFIX,
     SUBJECT,
     SUBJECT_HEADER,
+    VERIFIED_OWNER_STATE,
     read_secret,
 )
+from common.research_config import bundled_research, research_enabled
 
 from . import auth
 
@@ -39,25 +43,30 @@ _RETAINED_PATHS = {
 
 
 def portal_scope(request: Request) -> str | None:
-    return getattr(getattr(request, "state", None), "retained_research_owner", None)
+    scope = getattr(getattr(request, "state", None), VERIFIED_OWNER_STATE, None)
+    return scope if isinstance(scope, str) else None
 
 
 def _delegated_scope(request: Request) -> str | None:
     subjects = request.headers.getlist(SUBJECT_HEADER)
+    browser_subjects = request.headers.getlist(BROWSER_SUBJECT_HEADER)
     tokens = request.headers.getlist(OWNER_TOKEN_HEADER)
+    authorizations = request.headers.getlist("Authorization")
     if (
-        len(subjects) != 1
-        or not SUBJECT.fullmatch(subjects[0])
-        or len(tokens) != 1
+        len(tokens) != 1
         or not tokens[0].isascii()
         or PROXY_TOKEN_HEADER in request.headers
-        or len(request.headers.getlist("Authorization")) != 1
+        or len(authorizations) > 1
         or "X-API-Key" in request.headers
-        or not auth.AUTH_ENABLED
-        or auth.request_credential(request) is None
     ):
         return None
 
+    bundled = bundled_research()
+    # The bridge selects an owner within the general API's authentication policy.
+    if not bundled and not auth.AUTH_ENABLED:
+        return None
+    if auth.AUTH_ENABLED and auth.request_credential(request) is None:
+        return None
     token = read_secret(OWNER_TOKEN_FILE, minimum_length=32)
     if (
         token is None
@@ -65,7 +74,16 @@ def _delegated_scope(request: Request) -> str | None:
         or not hmac.compare_digest(tokens[0], token)
     ):
         return None
-    return SCOPE_PREFIX + hashlib.sha256(subjects[0].encode("ascii")).hexdigest()
+    if not browser_subjects and len(subjects) == 1 and SUBJECT.fullmatch(subjects[0]):
+        return SCOPE_PREFIX + hashlib.sha256(subjects[0].encode("ascii")).hexdigest()
+    if (
+        bundled
+        and not subjects
+        and len(browser_subjects) == 1
+        and BROWSER_SUBJECT.fullmatch(browser_subjects[0])
+    ):
+        return BROWSER_SCOPE_PREFIX + browser_subjects[0]
+    return None
 
 
 async def retained_owner_middleware(
@@ -73,14 +91,19 @@ async def retained_owner_middleware(
 ) -> Response:
     if not any(
         header in request.headers
-        for header in (SUBJECT_HEADER, OWNER_TOKEN_HEADER, PROXY_TOKEN_HEADER)
+        for header in (
+            SUBJECT_HEADER,
+            BROWSER_SUBJECT_HEADER,
+            OWNER_TOKEN_HEADER,
+            PROXY_TOKEN_HEADER,
+        )
     ):
         return await call_next(request)
 
     path = request.url.path
     allowed = _RETAINED_PATHS.get(request.method)
     if (
-        not is_enabled(FEATURE)
+        not research_enabled(FEATURE)
         or not path.startswith(_PREFIX)
         or allowed is None
         or not allowed.fullmatch(path.removeprefix(_PREFIX))
@@ -95,7 +118,7 @@ async def retained_owner_middleware(
             403,
             headers=PRIVATE_CACHE,
         )
-    request.state.retained_research_owner = scope
+    setattr(request.state, VERIFIED_OWNER_STATE, scope)
     response = await call_next(request)
     response.headers.update(PRIVATE_CACHE)
     return response
