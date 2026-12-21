@@ -386,7 +386,8 @@ jobs:
           research_password_file="${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"
           python3 -c 'from secrets import token_urlsafe; print(token_urlsafe(32))' > "$research_password_file"
           echo "DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE=$research_password_file" >> .env
-          echo "DURABLE_RESEARCH_POSTGRES_DSN=postgresql://groktocrawl@research-postgres:5432/groktocrawl" >> .env
+          # Leave the bundled DSN implicit so the agent installs its additive
+          # extensions. Explicit DSNs default to read-only schema verification.
           # The full suite uses the real agent API, whose upstream must be the
           # deterministic fixture rather than the live SlopSearX service.
           echo "SEARXNG_URL=http://slopsearx-fixture:8080" >> .env

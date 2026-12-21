@@ -168,7 +168,8 @@ jobs:
           python3 -c 'from secrets import token_urlsafe; print(token_urlsafe(32))' > "$research_password_file"
           chmod 600 "$research_password_file"
           echo "DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE=$research_password_file" >> .env
-          echo "DURABLE_RESEARCH_POSTGRES_DSN=postgresql://groktocrawl@research-postgres:5432/groktocrawl" >> .env
+          # Leave the bundled DSN implicit so the agent installs its additive
+          # extensions. Explicit DSNs default to read-only schema verification.
           echo "LLM_BASE_URL=http://llm-svc:8011/v1?run_id=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> .env
           echo "LLM_MODEL=fixture-model" >> .env
           echo "CAPTCHA_VISION_BASE_URL=http://llm-svc:8011/v1" >> .env

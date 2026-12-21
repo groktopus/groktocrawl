@@ -1166,3 +1166,14 @@ def test_targeted_session_contracts_use_reachable_compose_fixture():
     assert "TEST_SITE_BASE_URL=http://test-site:8000" in step["run"]
     assert "test_session_search_zero_results_val_ses_085" in step["run"]
     assert "test_cross_concurrent_session_isolation_val_cross_018" in step["run"]
+
+
+@pytest.mark.parametrize("workflow", ["docker.yml", "runtime.yml"])
+def test_fresh_ci_database_uses_bundled_migration_defaults(workflow):
+    jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]
+    commands = [step.get("run", "") for step in jobs["integration-tests"]["steps"]]
+    (setup,) = [
+        cmd for cmd in commands if "DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE=" in cmd
+    ]
+    assert "DURABLE_RESEARCH_POSTGRES_DSN=" not in setup
+    assert "GROKTOCRAWL_MIGRATIONS=" not in setup
