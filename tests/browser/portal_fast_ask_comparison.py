@@ -16,6 +16,7 @@ from agent.routes.agent import router as v2_router
 from playwright.async_api import async_playwright
 from portal import retained_proxy
 
+from common.portal_owner import PROXY_TOKEN_HEADER, SUBJECT_HEADER
 from evals.answer_evals import grading, harness, portal_baseline
 from evals.answer_evals.provenance import get_commit_sha
 from tests.browser import native_portal_journey as journey
@@ -39,7 +40,13 @@ async def measure_v2(origin, case, twin):
         async with (
             asyncio.timeout(FIXTURE_DEADLINE_SECONDS),
             httpx.AsyncClient(
-                base_url=origin, headers={"Origin": origin}, trust_env=False
+                base_url=origin,
+                headers={
+                    "Origin": origin,
+                    PROXY_TOKEN_HEADER: journey.PROOF,
+                    SUBJECT_HEADER: "fast-ask-comparison",
+                },
+                trust_env=False,
             ) as client,
         ):
             result, first = await qualification._stream_incumbent(

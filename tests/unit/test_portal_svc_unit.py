@@ -566,6 +566,18 @@ def test_retained_workspace_uses_proxy_identity_and_rejects_untrusted_requests(
     monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS", "true")
     monkeypatch.setenv("PORTAL_PUBLIC_ORIGIN", "https://portal.test")
     proof = {SUBJECT_HEADER: "alice", PROXY_TOKEN_HEADER: proxy_token}
+    for route in ("/ask", "/ask/deep"):
+        authorized = _mock_async_client(chunks=[b'data: {"type":"done"}\n\n'])
+        with patch.object(httpx, "AsyncClient", return_value=authorized):
+            response = client.post(
+                route,
+                data={"query": "private"},
+                headers={**proof, "Origin": "https://portal.test"},
+            )
+        assert response.status_code == 200
+        assert authorized.stream.call_args.kwargs["headers"] == {
+            "Authorization": "Bearer fixture-agent-key"
+        }
     forged = {SUBJECT_HEADER: "alice", "Authorization": "Bearer caller-key"}
     workspace = "/workspace/api/workspace"
     action = "/workspace/action/research/known-root"
