@@ -297,10 +297,9 @@ jobs:
           printf '%s\n' "$INDEX" > "receipts/$SERVICE"
       - uses: actions/upload-artifact@v7
         with:
-          name: release-index-${{ matrix.service }}
+          name: release-index-${{ github.run_attempt }}-${{ matrix.service }}
           path: receipts/${{ matrix.service }}
           if-no-files-found: error
-          overwrite: true
 
       # Keep untagged manifests: multi-architecture indexes reference untagged
       # platform and attestation manifests, so deleting them breaks published images.
@@ -423,7 +422,7 @@ jobs:
       - uses: actions/download-artifact@v7
         if: github.event_name == 'push'
         with:
-          pattern: release-index-*
+          pattern: release-index-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/release-index
           merge-multiple: true
       - name: Pin mainline images by digest
@@ -626,7 +625,12 @@ jobs:
         timeout-minutes: 5
 
       - name: Start the Docker stack
-        run: docker compose --profile indexing --profile durable-research up -d
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            docker compose --profile indexing --profile durable-research up -d --no-build
+          else
+            docker compose --profile indexing --profile durable-research up -d
+          fi
         timeout-minutes: 10
 
       - name: Verify running agent image identity
@@ -1319,6 +1323,8 @@ jobs:
         run: bash scripts/cleanup-ci-images.sh
 
   research-runtime:
+    needs: build-and-push
+    if: always() && !cancelled() && (github.event_name == 'pull_request' || needs.build-and-push.result == 'success')
     uses: ./.github/workflows/runtime.yml
     permissions:
       contents: read

@@ -1,6 +1,6 @@
 # Release Please — automated changelog generation and version management
 # On merge to main, creates/updates a release PR with changelog entries.
-# When the release PR is merged, creates a GitHub release and version tag.
+# A maintainer publishes a merged release PR after its exact commit passes CI.
 #
 # See: https://github.com/googleapis/release-please-action
 
@@ -9,17 +9,58 @@ name: Release Please
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_pr:
+        description: Merged and qualified Release Please pull request number
+        required: true
+        type: number
 
-permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+permissions: {}
 
 jobs:
   release-please:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     steps:
       - uses: googleapis/release-please-action@v5
         with:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+          skip-github-release: true
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: qualified-release-publication
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Publish the qualified Release Please revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PR: ${{ inputs.release_pr }}
+        run: |
+          python -m scripts.publish_qualified_release --release-pr "$RELEASE_PR" --report qualified-release.json
+          gh pr edit "$RELEASE_PR" --repo "$GITHUB_REPOSITORY" --add-label 'autorelease: tagged' --remove-label 'autorelease: pending'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: qualified-release
+          path: qualified-release.json
+          if-no-files-found: error

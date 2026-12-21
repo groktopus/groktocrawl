@@ -64,11 +64,21 @@ def digest(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
-def gh_api(path: str, *, paginate: bool = False):
-    command = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else []) + [path]
+def gh_api(path: str, *, paginate: bool = False, body: dict | None = None):
+    command = ["gh", "api"]
+    if paginate:
+        command += ["--paginate", "--slurp"]
+    if body is not None:
+        command += ["--method", "POST", "--input", "-"]
+    command.append(path)
     try:
         result = subprocess.run(
-            command, capture_output=True, text=True, timeout=60, check=False
+            command,
+            input=json.dumps(body) if body is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PromotionError("GitHub metadata query could not complete") from exc
@@ -120,8 +130,11 @@ def published_run(revision: str) -> dict:
             continue
         if run.get("repository", {}).get("full_name") != REPOSITORY:
             continue
+        attempt = run.get("run_attempt")
+        if type(attempt) is not int or attempt < 1:
+            continue
         pages = gh_api(
-            f"repos/{REPOSITORY}/actions/runs/{run['id']}/jobs?per_page=100",
+            f"repos/{REPOSITORY}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
             paginate=True,
         )
         successful = {
@@ -138,7 +151,7 @@ def published_run(revision: str) -> dict:
             "id": run["id"],
             "url": run["html_url"],
             "revision": revision,
-            "attempt": run.get("run_attempt"),
+            "attempt": attempt,
             "image_build_jobs": sorted(IMAGES),
         }
     raise PromotionError(
@@ -343,8 +356,8 @@ def verify_image(
     return VerifiedImage(service, registry, index, evidence)
 
 
-def tested_indexes(run_id: int) -> dict[str, str]:
-    """Read the digest receipts from the successful mainline integration run."""
+def tested_indexes(run_id: int, attempt: int) -> dict[str, str]:
+    """Read immutable receipts from the exact verified integration attempt."""
     with tempfile.TemporaryDirectory() as directory:
         try:
             subprocess.run(
@@ -356,7 +369,7 @@ def tested_indexes(run_id: int) -> dict[str, str]:
                     "--repo",
                     REPOSITORY,
                     "--pattern",
-                    "release-index-*",
+                    f"release-index-{attempt}-*",
                     "--dir",
                     directory,
                 ],
@@ -366,7 +379,8 @@ def tested_indexes(run_id: int) -> dict[str, str]:
             )
             return {
                 service: indexes(
-                    Path(directory) / f"release-index-{service}", {service: suffix}
+                    Path(directory) / f"release-index-{attempt}-{service}",
+                    {service: suffix},
                 )[service]
                 for service, suffix in IMAGES.items()
             }
@@ -374,18 +388,25 @@ def tested_indexes(run_id: int) -> dict[str, str]:
             raise PromotionError("missing or invalid candidate image receipts") from exc
 
 
-def promote(tag: str, *, publish: bool = False, registry_factory=Registry) -> dict:
-    revision = resolve_release(tag)
+def qualify(
+    revision: str, registry_factory=Registry
+) -> tuple[dict, list[VerifiedImage]]:
     workflow = published_run(revision)
     # Finish every validation before requesting write credentials or writing any tag.
     images = [
         verify_image(service, suffix, revision, registry_factory)
         for service, suffix in IMAGES.items()
     ]
-    tested = tested_indexes(workflow["id"])
+    tested = tested_indexes(workflow["id"], workflow["attempt"])
     for image in images:
         if tested.get(image.service) != image.index.digest:
             raise PromotionError(f"{image.service} index changed after integration")
+    return workflow, images
+
+
+def promote(tag: str, *, publish: bool = False, registry_factory=Registry) -> dict:
+    revision = resolve_release(tag)
+    workflow, images = qualify(revision, registry_factory)
     match = RELEASE_TAG.fullmatch(tag)
     major, minor, patch = match.groups()
     tags = ["stable", major, f"{major}.{minor}", f"{major}.{minor}.{patch}", tag]

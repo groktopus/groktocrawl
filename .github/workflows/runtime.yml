@@ -957,7 +957,7 @@ jobs:
     needs: changes
     if: >-
       always() && needs.changes.result == 'success' &&
-      needs.changes.outputs.requires_full_runtime == 'true'
+      (github.event_name == 'push' || needs.changes.outputs.requires_full_runtime == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
@@ -978,12 +978,39 @@ jobs:
           umask 077
           printf 'ci-only-password\n' > "$CANDIDATE_POSTGRES_PASSWORD_FILE"
           docker compose config --quiet
+      - name: Download this attempt's protected image receipts
+        if: github.event_name == 'push'
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-index-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/protected-indexes
+          merge-multiple: true
+      - name: Pin protected services to the release indexes
+        if: github.event_name == 'push'
+        run: |
+          python3 -m scripts.release_candidates "$RUNNER_TEMP/protected-indexes" --protected > .ci-protected-images.json
+          echo "COMPOSE_FILE=${COMPOSE_FILE}:${GITHUB_WORKSPACE}/.ci-protected-images.json" >> "$GITHUB_ENV"
+      - name: Build only protected composition fixtures
+        if: github.event_name == 'push'
+        run: docker compose build candidate-llm candidate-flare-test-origin
       - name: Build and start the isolated service composition
-        run: >-
-          docker compose up --build --detach --wait
-          candidate-scraper candidate-private-sentinel candidate-capture-peer-sentinel
-          candidate-host-bridge-sentinel candidate-llm
-          candidate-scraper-ingress candidate-flare-test-origin candidate-flare-control
+        run: |
+          build=--build
+          if [ "$GITHUB_EVENT_NAME" = push ]; then build=--no-build; fi
+          docker compose up "$build" --detach --wait \
+            candidate-scraper candidate-private-sentinel candidate-capture-peer-sentinel \
+            candidate-host-bridge-sentinel candidate-llm \
+            candidate-scraper-ingress candidate-flare-test-origin candidate-flare-control
+      - name: Verify running protected image identities
+        if: github.event_name == 'push'
+        run: |
+          for service in candidate-capture-egress candidate-flare-control candidate-flare-renderer; do
+            reference=$(python3 -c 'import json, sys; print(json.load(open(".ci-protected-images.json"))["services"][sys.argv[1]]["image"])' "$service")
+            expected=$(docker image inspect --format '{{.Id}}' "$reference")
+            container=$(docker compose ps -q "$service")
+            actual=$(docker inspect --format '{{.Image}}' "$container")
+            test "$actual" = "$expected"
+          done
       - name: Snapshot append-only sentinel evidence before controls
         run: |
           baseline="$(docker compose exec -T candidate-private-sentinel python /probe/sentinel_ledger.py snapshot)"
@@ -1424,6 +1451,7 @@ jobs:
           PROTECTED_CAPTURE_RESULT: ${{ needs.protected-capture-composition.result }}
           TWIN_RESULT: ${{ needs.twin-contracts.result }}
           STORAGE_RESULT: ${{ needs.research-storage.result }}
+          PUBLISHED_CANDIDATE: ${{ github.event_name == 'push' }}
         run: |
           set -eu
           test "$CLASSIFICATION" = success
@@ -1441,4 +1469,7 @@ jobs:
           fi
           if [ "$TWIN_REQUIRED" = true ]; then
             test "$TWIN_RESULT" = success
+          fi
+          if [ "$PUBLISHED_CANDIDATE" = true ]; then
+            test "$PROTECTED_CAPTURE_RESULT" = success
           fi

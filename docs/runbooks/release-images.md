@@ -1,16 +1,23 @@
 # Publish stable and versioned release images
 
-After release-please creates a published stable release and **Docker Build &
-Publish** succeeds on `main` at that release commit, a maintainer can dispatch
-**Promote Release Images** from `main`. Enter the existing tag, such as
-`v1.2.2`. The workflow uses its package-scoped GitHub token, so no personal
-access token or replacement Git tag is needed.
+Release Please opens the version and changelog pull request. Once the reviewed
+PR is merged and **Docker Build & Publish** succeeds at its exact merge
+commit, a maintainer can dispatch **Release Please** from `main` with that
+PR number. The workflow verifies the candidate indexes before creating the
+tag and GitHub release at that commit. It uses the notes from the merged
+changelog.
+
+After verifying the GitHub release, a maintainer can dispatch **Promote
+Release Images** from `main` with the release tag, such as `v1.2.2`.
 
 Tag pushes do not build images. The successful mainline run must include
-Integration Tests and Runtime Gate. Keep the ten release-index artifacts
-from that run until promotion. The mainline stack pulls the standard images
-by digest. The upgrade rehearsal uses the same agent and portal indexes.
-A missing receipt or changed index blocks publication before any tag write.
+Integration Tests and Runtime Gate. Keep the ten immutable release-index
+artifacts from the successful attempt until promotion. The mainline stack
+pulls the standard images by digest. The protected capture composition pins
+the three protected images from the same attempt, and the upgrade rehearsal
+uses its agent and portal indexes. Rerun all jobs if a retry lacks this
+attempt's receipts. A missing receipt or changed index blocks publication
+before any tag write.
 For a dry run use an authenticated GitHub CLI with read access to Actions
 artifacts. Record the run URL and image digests with the release.
 

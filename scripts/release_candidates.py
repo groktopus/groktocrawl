@@ -8,6 +8,20 @@ import sys
 from pathlib import Path
 
 INDEX = re.compile(r"sha256:[0-9a-f]{64}")
+PROTECTED_ALIASES = {
+    "candidate-capture-egress": "capture-egress-svc",
+    "candidate-model-egress": "capture-egress-svc",
+    "candidate-flare-renderer": "flare-protected",
+    "candidate-flare-control": "flare-control",
+    "candidate-flare-control-socket-init": "flare-control",
+    "candidate-browser-renderer": "browser-svc",
+    "candidate-browser-controller": "browser-svc",
+    "candidate-scraper": "scraper-svc",
+    "candidate-scraper-ingress": "scraper-svc",
+    "candidate-scraper-state-control": "scraper-svc",
+    "candidate-scraper-model-control": "scraper-svc",
+    "candidate-scraper-socket-init": "scraper-svc",
+}
 
 
 def indexes(directory: Path, services: dict[str, str]) -> dict[str, str]:
@@ -20,15 +34,25 @@ def indexes(directory: Path, services: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def overlay(directory: Path, services: dict[str, str]) -> dict:
+def overlay(
+    directory: Path, services: dict[str, str], *, protected: bool = False
+) -> dict:
     receipts = indexes(directory, services)
+    aliases = (
+        PROTECTED_ALIASES
+        if protected
+        else {
+            service: service
+            for service in services
+            if service not in {"capture-egress-svc", "flare-control", "flare-protected"}
+        }
+    )
     return {
         "services": {
             service: {
-                "image": f"ghcr.io/groktopus/groktocrawl-{suffix}@{receipts[service]}"
+                "image": f"ghcr.io/groktopus/groktocrawl-{services[build]}@{receipts[build]}"
             }
-            for service, suffix in services.items()
-            if service not in {"capture-egress-svc", "flare-control", "flare-protected"}
+            for service, build in aliases.items()
         }
     }
 
@@ -36,4 +60,8 @@ def overlay(directory: Path, services: dict[str, str]) -> dict:
 if __name__ == "__main__":
     from scripts.promote_release_images import IMAGES
 
-    print(json.dumps(overlay(Path(sys.argv[1]), IMAGES)))
+    print(
+        json.dumps(
+            overlay(Path(sys.argv[1]), IMAGES, protected="--protected" in sys.argv[2:])
+        )
+    )
