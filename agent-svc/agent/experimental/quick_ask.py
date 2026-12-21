@@ -71,6 +71,10 @@ class QuickAskAdapters:
     model: Dispatch
 
 
+class _SiblingDispatchError(OutcomeUnknownError):
+    """Dispatch stopped because a peer already failed."""
+
+
 @dataclass
 class QuickAskRecorder:
     ledger: DurableResearchLedger
@@ -108,7 +112,7 @@ class QuickAskRecorder:
         self, identity: str, request: Payload, dispatch: Dispatch
     ) -> Payload:
         if self._failed:
-            raise OutcomeUnknownError("a prior Ask dispatch has an unknown outcome")
+            raise _SiblingDispatchError("a prior Ask dispatch has an unknown outcome")
         digest = hashlib.sha256(
             json.dumps(
                 [self.policy, request],
@@ -133,7 +137,7 @@ class QuickAskRecorder:
                 replay, response = await asyncio.to_thread(self.ledger.step, *step)
             if not replay:
                 if self._failed:
-                    raise OutcomeUnknownError(
+                    raise _SiblingDispatchError(
                         "a prior Ask dispatch has an unknown outcome"
                     )
                 reason = None
@@ -376,6 +380,13 @@ async def _acquire_ordered(
         # slot must never make us cancel and later redispatch successful peers.
         previous = recorder.browser_exclusions
         outcomes = await asyncio.gather(*batch, return_exceptions=True)
+        # Gather orders by rank. Surface the cause before a higher-ranked
+        # sibling's dispatch guard, including when the cause was cancellation.
+        for error in outcomes:
+            if isinstance(error, BaseException) and not isinstance(
+                error, _SiblingDispatchError
+            ):
+                raise error
         for item in outcomes:
             if isinstance(item, BaseException):
                 raise item

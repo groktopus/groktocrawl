@@ -548,6 +548,18 @@ async def test_one_optional_browser_preserves_order_and_replay(ledger, failure):
 async def test_exclusion_never_masks_fatal_failures(ledger, failure, monkeypatch):
     calls = Counter()
 
+    cancelled = asyncio.Event()
+    if failure == "cancel":
+        # Make the earlier ranked page observe the sibling failure first.
+        perform = QuickAskRecorder.perform
+
+        async def ordered(self, identity, request, dispatch):
+            if request.get("url") == SOURCES[0]:
+                await asyncio.wait_for(cancelled.wait(), timeout=2)
+            return await perform(self, identity, request, dispatch)
+
+        monkeypatch.setattr(QuickAskRecorder, "perform", ordered)
+
     async def search(**kwargs):
         return {"rows": [{"url": url} for url in SOURCES[:2]]}
 
@@ -557,6 +569,7 @@ async def test_exclusion_never_masks_fatal_failures(ledger, failure, monkeypatch
         if failure == "malformed":
             raise ValueError("Invalid scraper response")
         if failure == "cancel":
+            cancelled.set()
             raise asyncio.CancelledError()
         raise TimeoutError("Unconfirmed capture")
 
