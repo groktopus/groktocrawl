@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from agent.experimental.durable_research import (
     DurableResearchError,
     DurableResearchLedger,
     LeaseLostError,
+    OutcomeUnknownError,
 )
 from redis import Redis
 
@@ -254,3 +256,174 @@ def test_ask_handoff_byte_limit_leaves_no_pending_save(ledger, monkeypatch):
     assert ledger.get(run.run_id).ask_handoff is None
     ledger.save_ask_handoff(run, "{}")
     assert ledger.get(run.run_id).ask_handoff == "{}"
+
+
+_ASK_CAPTURE = "ask:scrape:" + "1" * 64 + ":browser"
+_SECOND_CAPTURE = "ask:scrape:" + "2" * 64 + ":lightweight"
+_INPUT_DIGEST = "a" * 64
+
+
+def _admit_ask(ledger, *, policy="durable-ask/2"):
+    ledger.lease_ms = 2000
+    run = ledger.admit(
+        "portal:a",
+        "ask",
+        "digest",
+        payload={"profile": "ask", "policy_version": policy},
+    )
+    return ledger.claim(run.run_id, "worker-a")
+
+
+def _raw_run(ledger, run_id):
+    return json.loads(ledger.redis.get(ledger._run_key(run_id)))
+
+
+def test_capture_exclusion_preserves_intent_and_keeps_any_winning_receipt(ledger):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    assert ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST) == (False, None)
+    assert ledger.step(*ownership, _SECOND_CAPTURE, _INPUT_DIGEST) == (False, None)
+    receipt = {"response": {"success": True}}
+    ledger.step(
+        *ownership, _SECOND_CAPTURE, _INPUT_DIGEST, complete=True, output=receipt
+    )
+
+    with pytest.raises(OutcomeUnknownError):
+        ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST)
+    with pytest.raises(DurableConflictError):
+        ledger.save_ask_handoff(run, "{}")
+    original = _raw_run(ledger, run.run_id)["operations"][_ASK_CAPTURE]
+    key = ledger._run_key(run.run_id)
+    ledger.redis.pexpire(key, 4000)
+    assert (
+        ledger.exclude_capture(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, "skipped")
+        is None
+    )
+    assert 0 < ledger.redis.pttl(key) <= 4000
+    assert (
+        ledger.exclude_capture(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, "unconfirmed")
+        is None
+    )
+    assert (
+        ledger.exclude_capture(
+            *ownership, _SECOND_CAPTURE, _INPUT_DIGEST, "unconfirmed"
+        )
+        == receipt
+    )
+    retained = _raw_run(ledger, run.run_id)
+    assert retained["operations"][_ASK_CAPTURE] == original
+    assert original["state"] == "dispatch_intent"
+    assert retained["capture_exclusions"] == {
+        _ASK_CAPTURE: {"input_digest": _INPUT_DIGEST, "reason": "skipped"}
+    }
+    assert ledger.ask_acquisition_receipts(run) == {_SECOND_CAPTURE: receipt}
+    assert ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST) == (
+        True,
+        {"ask_excluded": "skipped"},
+    )
+    with pytest.raises(DurableConflictError):
+        ledger.step(
+            *ownership, _ASK_CAPTURE, _INPUT_DIGEST, complete=True, output=receipt
+        )
+    assert ledger.has_pending_dispatch(run.run_id)
+    assert not ledger.has_pending_dispatch(run.run_id, exclude_ask_captures=True)
+    ledger.save_ask_handoff(run, "{}")
+
+
+@pytest.mark.parametrize("operation", ["ask:model:answer", "ask:search"])
+def test_excluded_capture_does_not_hide_an_unknown_model_or_search(ledger, operation):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST)
+    ledger.step(*ownership, operation, _INPUT_DIGEST)
+    for identity, digest in (
+        (_SECOND_CAPTURE, _INPUT_DIGEST),
+        (_ASK_CAPTURE, "wrong"),
+        (operation, _INPUT_DIGEST),
+    ):
+        with pytest.raises(DurableConflictError):
+            ledger.exclude_capture(*ownership, identity, digest, "unconfirmed")
+    ledger.exclude_capture(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, "unconfirmed")
+    assert ledger.has_pending_dispatch(run.run_id, exclude_ask_captures=True)
+    with pytest.raises(OutcomeUnknownError):
+        ledger.step(*ownership, operation, _INPUT_DIGEST)
+    with pytest.raises(DurableConflictError):
+        ledger.save_ask_handoff(run, "{}")
+
+
+@pytest.mark.parametrize("policy", ["durable-ask/1", "durable-ask/2"])
+def test_capture_recovery_after_generation_change_keeps_old_policy_behavior(
+    ledger, policy
+):
+    run = _admit_ask(ledger, policy=policy)
+    original_owner = (run.run_id, run.owner_id, run.owner_generation)
+    ledger.step(*original_owner, _ASK_CAPTURE, _INPUT_DIGEST)
+    before = _raw_run(ledger, run.run_id)["operations"][_ASK_CAPTURE]
+    ledger.redis.delete(ledger._lease_key(run.run_id))
+    next_owner = ledger.claim(run.run_id, "worker-b")
+    recovered = (next_owner.run_id, next_owner.owner_id, next_owner.owner_generation)
+
+    with pytest.raises(LeaseLostError):
+        ledger.exclude_capture(
+            *original_owner, _ASK_CAPTURE, _INPUT_DIGEST, "unconfirmed"
+        )
+    with pytest.raises(LeaseLostError):
+        ledger.step(
+            *original_owner, _ASK_CAPTURE, _INPUT_DIGEST, complete=True, output={}
+        )
+    if policy == "durable-ask/1":
+        with pytest.raises(OutcomeUnknownError):
+            ledger.step(*recovered, _ASK_CAPTURE, _INPUT_DIGEST)
+        with pytest.raises(DurableConflictError):
+            ledger.exclude_capture(
+                *recovered, _ASK_CAPTURE, _INPUT_DIGEST, "unconfirmed"
+            )
+    else:
+        with pytest.raises(DurableConflictError):
+            ledger.step(
+                *recovered, _ASK_CAPTURE, _INPUT_DIGEST, complete=True, output={}
+            )
+        assert ledger.step(*recovered, _ASK_CAPTURE, _INPUT_DIGEST) == (
+            True,
+            {"ask_excluded": "unconfirmed"},
+        )
+    assert _raw_run(ledger, run.run_id)["operations"][_ASK_CAPTURE] == before
+    assert ledger.has_pending_dispatch(run.run_id, exclude_ask_captures=True) is (
+        policy == "durable-ask/1"
+    )
+
+
+@pytest.mark.parametrize("terminal", ["cancel", "delete"])
+def test_terminal_state_blocks_late_capture_exclusion(ledger, terminal):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST)
+    getattr(ledger, terminal)(run.run_id)
+    with pytest.raises(LeaseLostError):
+        ledger.exclude_capture(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, "unconfirmed")
+    assert "capture_exclusions" not in _raw_run(ledger, run.run_id)
+
+
+def test_capture_decision_and_original_intent_survive_backup_restore(ledger):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST)
+    ledger.exclude_capture(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, "skipped")
+    original = _raw_run(ledger, run.run_id)["operations"][_ASK_CAPTURE]
+    snapshot = ledger.export_snapshot()
+    _delete_namespace(ledger.redis, ledger.namespace)
+    assert ledger.restore_snapshot(snapshot) == len(snapshot["keys"])
+
+    restored = ledger.claim(run.run_id, "restored")
+    assert restored.owner_generation == run.owner_generation + 1
+    assert ledger.step(
+        restored.run_id,
+        restored.owner_id,
+        restored.owner_generation,
+        _ASK_CAPTURE,
+        _INPUT_DIGEST,
+    ) == (True, {"ask_excluded": "skipped"})
+    assert _raw_run(ledger, run.run_id)["operations"][_ASK_CAPTURE] == original
+    assert ledger.has_pending_dispatch(run.run_id)
+    assert not ledger.has_pending_dispatch(run.run_id, exclude_ask_captures=True)
+    ledger.save_ask_handoff(restored, "{}")

@@ -21,6 +21,8 @@ from redis import Redis
 MAX_OPERATION_RECEIPT_BYTES = 512_000
 MAX_ASK_HANDOFF_BYTES = 128_000
 MAX_PENDING_ASK_SAVES = 32
+_ASK_EXCLUSION_POLICY = "durable-ask/2"
+_CAPTURE_EXCLUSION_REASONS = frozenset({"unconfirmed", "skipped"})
 
 
 class DurableResearchError(RuntimeError):
@@ -205,7 +207,27 @@ if had_ask_handoff then redis.call('ZREM', KEYS[3], record.run_id) end
 return {1, 'deleted'}
 """
 
-_ASK_HANDOFF_SCRIPT = """
+_CAPTURE_EXCLUSION_LUA = """
+local function ask_capture(record, identity, policy)
+  return record.payload.profile == 'ask' and record.payload.policy_version == policy
+    and string.sub(identity, 1, 11) == 'ask:scrape:'
+end
+local function capture_exclusion(record, identity, operation, policy)
+  local exclusion = (record.capture_exclusions or {})[identity]
+  if operation.state ~= 'dispatch_intent' or not ask_capture(record, identity, policy)
+    or type(operation.input_digest) ~= 'string'
+    or type(exclusion) ~= 'table' or exclusion.input_digest ~= operation.input_digest then
+    return nil
+  end
+  if exclusion.reason == 'unconfirmed' or exclusion.reason == 'skipped' then
+    return exclusion.reason
+  end
+end
+"""
+
+_ASK_HANDOFF_SCRIPT = (
+    _CAPTURE_EXCLUSION_LUA
+    + """
 local raw = redis.call('GET', KEYS[1])
 if not raw or redis.call('GET', KEYS[2]) ~= ARGV[1] then return -1 end
 local record = cjson.decode(raw)
@@ -216,8 +238,10 @@ if record.ask_handoff then
   if record.ask_handoff == ARGV[3] then return 1 end
   return -2
 end
-for _, operation in pairs(record.operations or {}) do
-  if operation.state ~= 'receipt' then return -2 end
+for identity, operation in pairs(record.operations or {}) do
+  if operation.state ~= 'receipt' and not capture_exclusion(record, identity, operation, ARGV[6]) then
+    return -2
+  end
 end
 local now = redis.call('TIME')
 local now_ms = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
@@ -235,36 +259,71 @@ if result.err then
 end
 return 1
 """
+)
 
-_STEP_SCRIPT = """
+_STEP_SCRIPT = (
+    _CAPTURE_EXCLUSION_LUA
+    + """
 local raw = redis.call('GET', KEYS[1])
 if not raw or redis.call('GET', KEYS[2]) ~= ARGV[1] then return {-1} end
 local record = cjson.decode(raw)
-if record.state ~= 'running' then return {-1} end
-record.operations = record.operations or {}
-local prior = record.operations[ARGV[2]]
-if prior then
-  if prior.input_digest ~= ARGV[3] then return {-2} end
-  if ARGV[4] == 'begin' then
-    if prior.state == 'receipt' then return {1, cjson.encode(prior.output)} end
-    return {2}
-  end
-  if prior.state == 'receipt' then return {-2} end
-elseif ARGV[4] ~= 'begin' then return {-2}
+if record.state ~= 'running' or record.owner_id .. ':' .. record.owner_generation ~= ARGV[1] then
+  return {-1}
 end
-if ARGV[4] == 'begin' then
+local identity, digest, action, policy = ARGV[2], ARGV[3], ARGV[4], ARGV[7]
+local capture = ask_capture(record, identity, policy)
+if action == 'exclude' and not capture then return {-2} end
+record.operations = record.operations or {}
+local prior = record.operations[identity]
+if prior then
+  if prior.input_digest ~= digest then return {-2} end
+  if prior.state == 'receipt' then
+    if action == 'complete' then return {-2} end
+    return {1, cjson.encode(prior.output)}
+  end
+  if prior.state ~= 'dispatch_intent' then return {-2} end
+  local exclusion = capture_exclusion(record, identity, prior, policy)
+  if (record.capture_exclusions or {})[identity] then
+    if not exclusion or action == 'complete' then return {-2} end
+    if action == 'exclude' then return {0} end
+    return {1, cjson.encode({ask_excluded=exclusion})}
+  end
+  local dispatched = tonumber(prior.owner_generation)
+  if action == 'complete' and capture and dispatched ~= record.owner_generation then
+    return {-2}
+  end
+  local recovering = action == 'begin' and capture
+    and dispatched and dispatched < record.owner_generation
+  if recovering or action == 'exclude' then
+    local reason = recovering and 'unconfirmed' or ARGV[5]
+    if reason ~= 'unconfirmed' and reason ~= 'skipped' then return {-2} end
+    record.capture_exclusions = record.capture_exclusions or {}
+    record.capture_exclusions[identity] = {input_digest=digest, reason=reason}
+    local encoded = cjson.encode(record)
+    if string.len(encoded) > 1048576 then return {-2} end
+    redis.call('SET', KEYS[1], encoded, 'KEEPTTL')
+    if recovering then return {1, cjson.encode({ask_excluded=reason})} end
+    return {0}
+  end
+  if action == 'begin' then return {2} end
+elseif action ~= 'begin' then return {-2}
+end
+if action == 'begin' then
   local count = 0
   for _ in pairs(record.operations) do count = count + 1 end
   if count >= 72 then return {-2} end
-  record.operations[ARGV[2]] = {input_digest=ARGV[3], state='dispatch_intent'}
+  local intent = {input_digest=digest, state='dispatch_intent'}
+  if capture then intent.owner_generation = record.owner_generation end
+  record.operations[identity] = intent
 else
-  record.operations[ARGV[2]] = {input_digest=ARGV[3], state='receipt', output=cjson.decode(ARGV[5])}
+  record.operations[identity] = {input_digest=digest, state='receipt', output=cjson.decode(ARGV[5])}
 end
 local encoded = cjson.encode(record)
 if string.len(encoded) > 1048576 then return {-2} end
 redis.call('SET', KEYS[1], encoded, 'PX', ARGV[6])
 return {0}
 """
+)
 
 _FAIL_SCRIPT = """
 local raw = redis.call('GET', KEYS[1])
@@ -509,6 +568,7 @@ class DurableResearchLedger:
                 handoff,
                 MAX_PENDING_ASK_SAVES,
                 self.retention_ms,
+                _ASK_EXCLUSION_POLICY,
             )
         )
         if code == -1:
@@ -550,17 +610,69 @@ class DurableResearchLedger:
         encoded = json.dumps(output, separators=(",", ":"), allow_nan=False)
         if len(encoded.encode()) > MAX_OPERATION_RECEIPT_BYTES:
             raise DurableResearchError("operation receipt exceeds byte budget")
+        return self._operation(
+            run_id,
+            owner_id,
+            generation,
+            operation_id,
+            input_digest,
+            "complete" if complete else "begin",
+            encoded,
+        )
+
+    def exclude_capture(
+        self,
+        run_id: str,
+        owner_id: str,
+        generation: int,
+        identity: str,
+        digest: str,
+        reason: str,
+    ) -> dict[str, Any] | None:
+        """Exclude an unresolved Ask capture or return the receipt that won."""
+        if (
+            not identity
+            or len(identity) > 200
+            or reason not in _CAPTURE_EXCLUSION_REASONS
+        ):
+            raise DurableResearchError("invalid capture exclusion")
+        completed, receipt = self._operation(
+            run_id,
+            owner_id,
+            generation,
+            identity,
+            digest,
+            "exclude",
+            reason,
+        )
+        if not completed:
+            return None
+        if not isinstance(receipt, dict):
+            raise DurableResearchError("invalid capture receipt")
+        return receipt
+
+    def _operation(
+        self,
+        run_id: str,
+        owner_id: str,
+        generation: int,
+        identity: str,
+        digest: str,
+        action: str,
+        value: str,
+    ) -> tuple[bool, Any]:
         result = self.redis.eval(
             _STEP_SCRIPT,
             2,
             self._run_key(run_id),
             self._lease_key(run_id),
             f"{owner_id}:{generation}",
-            operation_id,
-            input_digest,
-            "complete" if complete else "begin",
-            encoded,
+            identity,
+            digest,
+            action,
+            value,
             str(self.retention_ms),
+            _ASK_EXCLUSION_POLICY,
         )
         code = int(result[0])
         if code == -1:
@@ -592,14 +704,38 @@ class DurableResearchLedger:
         if int(result) != 1:
             raise LeaseLostError("failure rejected for stale owner")
 
-    def has_pending_dispatch(self, run_id: str) -> bool:
+    def has_pending_dispatch(
+        self, run_id: str, *, exclude_ask_captures: bool = False
+    ) -> bool:
+        """Report raw intents or only those still blocking an Ask handoff."""
         raw = self.redis.get(self._run_key(run_id))
         if raw is None:
             raise DurableResearchError("execution record unavailable")
-        return any(
-            operation.get("state") == "dispatch_intent"
-            for operation in json.loads(raw).get("operations", {}).values()
+        record = json.loads(raw)
+        payload = record.get("payload", {})
+        exclusions = (
+            record.get("capture_exclusions", {})
+            if exclude_ask_captures
+            and payload.get("profile") == "ask"
+            and payload.get("policy_version") == _ASK_EXCLUSION_POLICY
+            else {}
         )
+        for identity, operation in record.get("operations", {}).items():
+            if operation.get("state") != "dispatch_intent":
+                continue
+            decision = exclusions.get(identity)
+            reason = decision.get("reason") if isinstance(decision, dict) else None
+            digest = operation.get("input_digest")
+            if not (
+                identity.startswith("ask:scrape:")
+                and isinstance(decision, dict)
+                and isinstance(digest, str)
+                and decision.get("input_digest") == digest
+                and isinstance(reason, str)
+                and reason in _CAPTURE_EXCLUSION_REASONS
+            ):
+                return True
+        return False
 
     def notification_candidates(self, cursor: int = 0) -> tuple[int, list[str]]:
         next_cursor, members = self.redis.sscan(

@@ -1,5 +1,29 @@
 # Durable Ask execution policy
 
+## New admissions in 1.2.3
+
+[Issue #887](https://github.com/groktopus/groktocrawl/issues/887) changes
+portal Ask to `durable-ask/2`. Keep the bounds below. A timeout or lost
+transport acknowledgement during a scrape excludes that candidate from the
+answer. Never retry it or advance an unconfirmed lightweight request to the
+browser tier. With four confirmed sources, skip an optional browser fallback
+that has yet to start. Allow an already running fallback 250 ms to finish
+before excluding it and settling the local request. This is a grace period,
+not a new network timeout. Preserve ranked order and stop refilling when
+four sources survive with an exclusion. Empty context yields the saved
+insufficient-evidence result without model dispatch.
+
+Keep the original Valkey intent. Record a separate exclusion under the
+lease, generation, operation identity and input digest. A recovery worker
+must reuse that decision or fence an unresolved capture before proceeding.
+The first durable receipt or exclusion wins. Unknown model and search
+outcomes still stop the run. An interrupted ledger write, ownership loss
+or cancellation cannot authorize a new dispatch. Save acquisition counts
+with the answer so readers can distinguish a missed source from a missing
+archive file. See the [regression matrix](../plans/implementation-1.2.3.md).
+
+## Previous admissions
+
 [Issue #857](https://github.com/groktopus/groktocrawl/issues/857) provides
 isolated `durable-ask/1` execution. The policy shares the incumbent streaming
 Ask context builder, inline citation normalization, correction and provider

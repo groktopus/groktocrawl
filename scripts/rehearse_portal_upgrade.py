@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse the v1.2.1 Compose upgrade and image rollback on a disposable project."""
+"""Rehearse a prior Compose upgrade and image rollback on a disposable project."""
 
 import argparse
 import io
@@ -390,13 +390,23 @@ def seconds_since(start):
 def rehearse(prior, candidate, key, report):
     report["phase"] = "prior"
     prior.up("valkey", "upgrade-provider")
-    if key:
+    if PRIOR == "v1.2.2":
+        prior.up("research-postgres", "portal-sessions")
+    elif key:
         prior.up("research-postgres")
     prior.up(*APPLICATIONS)
     native = legacy_check(prior, key)
     prior_portal = Browser(prior.port("portal-svc", 8081))
     prior_portal.request("/")
-    prior_portal.request(PORTAL + "/session", expected=404, method="POST")
+    saved = None
+    if PRIOR == "v1.2.2":
+        prior_portal.request(PORTAL + "/session", method="POST")
+        saved = complete(prior_portal, PORTAL, "old-ask", profile="ask")
+        path = f"{PORTAL}/workspace/{saved['run_id']}"
+        original = prior_portal.json(path)["presentation"]
+        assert original["copy_markdown"]
+    else:
+        prior_portal.request(PORTAL + "/session", expected=404, method="POST")
 
     legacy = None
     if key:
@@ -406,7 +416,7 @@ def rehearse(prior, candidate, key, report):
             >= 1
         )
     report["prior_legacy_search"] = True
-    report["prior_database_populated"] = legacy is not None
+    report["prior_database_populated"] = legacy is not None or saved is not None
 
     report["phase"] = "upgrade"
     started = time.monotonic()
@@ -414,6 +424,10 @@ def rehearse(prior, candidate, key, report):
     candidate.up(*APPLICATIONS)
     report["upgrade_startup_seconds"] = seconds_since(started)
     new_native = legacy_check(candidate, key)
+    if saved:
+        prior_portal.origin = candidate.port("portal-svc", 8081)
+        assert prior_portal.json(path)["presentation"] == original
+        report["prior_ask_verified"] = True
     if legacy:
         result = new_native.json(f"{NATIVE}/workspace/{legacy['run_id']}")
         assert result["state"] == "completed"
@@ -422,6 +436,10 @@ def rehearse(prior, candidate, key, report):
         browsers = run_browser_journeys(resources, candidate, report)
         report["upgrade_verified_seconds"] = seconds_since(started)
         verify_recovery(prior, candidate, key, report, legacy, browsers)
+    if saved:
+        prior_portal.origin = candidate.port("portal-svc", 8081)
+        assert prior_portal.json(path)["presentation"] == original
+        report["prior_ask_recovered"] = True
     report["phase"] = "verified"
 
 
@@ -480,7 +498,9 @@ def run_browser_journeys(resources, candidate, report):
     report["portal_presentations"] = candidate.scalar(
         "SELECT count(*) FROM research_staging.portal_presentations"
     )
-    assert report["portal_presentations"] == 3 * len(ENGINES)
+    assert report["portal_presentations"] == 3 * len(ENGINES) + int(
+        report.get("prior_ask_verified", False)
+    )
     return browser_runs
 
 
@@ -533,10 +553,14 @@ def verify_recovery(prior, candidate, key, report, legacy, browsers):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("stock", "populated"), required=True)
+    parser.add_argument(
+        "--scenario", choices=("stock", "populated", "retained"), required=True
+    )
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--candidate-indexes", type=Path)
     args = parser.parse_args()
+    global PRIOR
+    PRIOR = "v1.2.2" if args.scenario == "retained" else "v1.2.1"
     project = f"portal-upgrade-{secrets.token_hex(6)}"
     # Do not inherit deployment .env, feature overrides, daemon context or providers.
     env = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}

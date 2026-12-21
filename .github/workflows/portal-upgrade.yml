@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [stock, populated]
+        scenario: [stock, populated, retained]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,7 +40,7 @@ jobs:
           pattern: release-index-${{ github.run_attempt }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/portal-candidate-indexes
-      - name: Rehearse from the stock v1.2.1 release
+      - name: Rehearse from the prior published release
         env:
           SCENARIO: ${{ matrix.scenario }}
           PUBLISHED_CANDIDATE: ${{ inputs.published_candidate }}

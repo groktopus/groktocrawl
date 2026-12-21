@@ -43,6 +43,15 @@ history and offline export to the owned retained publication. Reuse the same
 canonical Copy Markdown in the UI and ZIP; retain it at publication so updates
 to formatting cannot rewrite history. Keep legacy v2 clients compatible.
 
+For [#887](https://github.com/groktopus/groktocrawl/issues/887), new
+`durable-ask/2` admissions may continue after a missing source receipt.
+The owner records a fenced exclusion alongside the unresolved intent.
+Dependent work uses only confirmed receipts. A missing search or model
+receipt still fails the run. Never repeat an ambiguous operation. Preserve
+the original failure rules for earlier admissions. See the
+[execution policy](../experiments/portal-quick-ask-policy.md) for the
+fallback cutoff and coverage reporting.
+
 A portal service credential identifies the application at the retained API.
 The bundled portal establishes private browser owners through server-issued
 credentials with a 90-day lifetime and server-side revocation. A configured

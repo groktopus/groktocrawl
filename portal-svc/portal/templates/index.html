@@ -39,6 +39,7 @@
   #availability, #sessionSettings { margin-block: 12px; }
   #availability ul { margin-block: 4px 8px; padding-inline-start: 20px; }
   #resultMetadata:empty, #progress:empty { display: none; }
+  #coverageNotice:empty { margin-block: 0; }
   dialog { max-width: min(440px, calc(100% - 32px)); border: 1px solid #565656; border-radius: 8px; padding: 20px; color: white; background: #1a1a1a; }
   dialog::backdrop { background: #000b; }
   [hidden] { display: none !important; }
@@ -96,6 +97,7 @@
     <h2 id="resultTitle" tabindex="-1"></h2>
     <p class="metadata" id="resultMetadata"></p>
     <p role="status" id="progress"></p>
+    <p class="metadata" role="status" id="coverageNotice"></p>
     <div id="reportActions" class="actions" hidden></div>
     <button type="button" id="cancelRun" hidden>Cancel research</button>
     <div class="answer" id="answer"></div>

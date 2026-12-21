@@ -13,10 +13,11 @@ from .consolidated_journey import JourneyResult
 from .durable_research import DurableResearchError, DurableRun
 from .knowledge import text_digest
 from .knowledge_context import KnowledgeContext
-from .live_policy import QUICK_ASK_POLICY
+from .live_policy import LEGACY_QUICK_ASK_POLICY, QUICK_ASK_POLICY
 from .portal_copy import copy_markdown
 from .portal_presentation import (
     AskArtifactManifest,
+    AskEvidenceCoverage,
     PortalCitation,
     PortalPresentationDraft,
     PortalSource,
@@ -59,6 +60,7 @@ def _draft(
     verification: Literal[
         "citation_validated", "source_reviewed", "insufficient_evidence"
     ],
+    evidence_coverage: AskEvidenceCoverage | None = None,
 ) -> PortalPresentationDraft:
     citations = tuple(
         PortalCitation(
@@ -79,6 +81,7 @@ def _draft(
         copy_markdown=copy_markdown(answer, sources, citations),
         sources=sources,
         citations=citations,
+        evidence_coverage=evidence_coverage,
     )
 
 
@@ -89,6 +92,13 @@ def ask_publication(
     include_evidence: bool = True,
 ) -> AskPublication:
     run = UUID(admitted.run_id)
+    policy = admitted.payload.get("policy_version", LEGACY_QUICK_ASK_POLICY)
+    coverage = result["evidence_coverage"]
+    evidence_coverage = (
+        AskEvidenceCoverage.model_validate({"acquisition": coverage.get("acquisition")})
+        if policy == QUICK_ASK_POLICY
+        else None
+    )
     sources = []
     snapshots = []
     material = {}
@@ -146,12 +156,13 @@ def ask_publication(
         verification="insufficient_evidence"
         if result["evidence_outcome"] == "insufficient"
         else "citation_validated",
+        evidence_coverage=evidence_coverage,
     )
     knowledge = json.dumps(
         {
             "schema_version": "portal-ask-evidence/1",
             "context": {"objective": draft.objective, "snapshots": snapshots},
-            "coverage": result["evidence_coverage"],
+            "coverage": coverage,
         },
         ensure_ascii=False,
         separators=(",", ":"),
@@ -162,7 +173,7 @@ def ask_publication(
         answer_digest=text_digest(draft.answer_markdown),
         copy_digest=text_digest(draft.copy_markdown),
         knowledge_digest=text_digest(knowledge.decode("utf-8")),
-        policy_version=QUICK_ASK_POLICY,
+        policy_version=policy,
         coverage=result["evidence_outcome"],
     )
     return AskPublication(draft, manifest, knowledge, material)
@@ -192,8 +203,15 @@ def decode_ask_handoff(raw: str, receipts: dict[str, Any]) -> AskPublication:
     )
     manifest = AskArtifactManifest.model_validate_json(json.dumps(handoff["manifest"]))
     knowledge = handoff["knowledge"]
+    parsed = json.loads(knowledge)
+    if manifest.policy_version == QUICK_ASK_POLICY and (
+        draft.evidence_coverage is None
+        or draft.evidence_coverage.acquisition.model_dump()
+        != parsed["coverage"]["acquisition"]
+    ):
+        raise DurableResearchError("Ask handoff acquisition coverage changed")
     evidence = {}
-    for snapshot in json.loads(knowledge)["context"]["snapshots"]:
+    for snapshot in parsed["context"]["snapshots"]:
         url_key = hashlib.sha256(snapshot["canonical_url"].encode()).hexdigest()
         for tier in ("lightweight", "browser"):
             receipt = receipts.get(f"ask:scrape:{url_key}:{tier}", {})

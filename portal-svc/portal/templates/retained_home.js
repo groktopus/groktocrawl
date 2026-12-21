@@ -2,7 +2,7 @@ const byId = id => document.getElementById(id);
 const node = Object.fromEntries([
   'researchForm', 'question', 'ask', 'deep', 'advanced', 'sourceScope', 'seedField', 'seedUrls',
   'hostField', 'allowedHosts', 'scopeSummary', 'admissionStatus', 'retryAdmission', 'result',
-  'resultTitle', 'resultMetadata', 'progress', 'cancelRun', 'answer', 'resultActions', 'copy',
+  'resultTitle', 'resultMetadata', 'progress', 'coverageNotice', 'cancelRun', 'answer', 'resultActions', 'copy',
   'download', 'again', 'actionStatus', 'manualCopy', 'sourceSection', 'sources', 'deleteRun',
   'historyTitle', 'historyStatus', 'history', 'moreHistory', 'clearHistory', 'suggestionsSection', 'suggestions',
   'confirm', 'confirmText', 'availability', 'availabilityReasons', 'refreshAvailability',
@@ -11,6 +11,23 @@ const node = Object.fromEntries([
 const labels = {ask: 'Ask', deep: 'Deep Research'};
 const phases = {accepted: 'Research queued.', running: 'Research in progress.',
   cancel_requested: 'Cancellation requested.', failed: 'Research failed.', cancelled: 'Research cancelled.'};
+const failureMessages = new Map(Object.entries({
+  ask_save_failed: 'The answer could not be saved.',
+  citation_invalid: 'The answer did not pass citation checks.',
+  evidence_not_verified: 'The evidence could not be verified.',
+  historical_validity_unestablished: 'The sources did not establish the answer for the requested date.',
+  llm_output_filtered: 'The model provider filtered its response.',
+  llm_output_truncated: 'The model response ended before a full answer arrived.',
+  llm_provider_output_invalid: 'The model returned an invalid response.',
+  llm_refusal: 'The model provider declined the request.',
+  model_context_limit: 'The evidence exceeded the model’s input limit.',
+  model_output_limit: 'The model reached its output limit.',
+  quick_ask_budget: 'Ask reached its research limit before an answer was ready.',
+  rate_limited: 'The model provider limited requests.',
+  source_scope_unavailable: 'No permitted source could be acquired.',
+  research_run_failed: 'The service could not finish this run.',
+  fixture_run_failed: 'The service could not finish this run.'
+}));
 const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const pollIntervals = {
   ask: [120, 250, 500, 900, 1500],
@@ -273,6 +290,7 @@ function selectRun(id, {fresh = false, remember = true, focus = false, objective
   node.download.title = 'Download research archive (.zip)';
   node.actionStatus.textContent = '';
   node.progress.textContent = id ? 'Opening research…' : '';
+  node.coverageNotice.textContent = '';
   for (const element of [node.resultActions, node.download, node.again, node.sourceSection, node.manualCopy, node.cancelRun, node.deleteRun]) {
     element.hidden = true;
   }
@@ -303,6 +321,38 @@ function stamp(value) {
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
 }
 
+function researchFailure(error, runId) {
+  if (error?.code === 'outcome_unknown') {
+    const kind = {model: 'model request', search: 'search request', scrape: 'capture request'};
+    const operation = error.operation;
+    const requestKind = typeof operation === 'string' && Object.hasOwn(kind, operation)
+      ? kind[operation] : 'request';
+    return `Research failed. The ${requestKind} may have reached its provider and was not retried. Run reference ${runId}.`;
+  }
+  const detail = failureMessages.get(error?.code);
+  return detail ? 'Research failed. ' + detail
+    : `Research failed. The service could not finish this run. Run reference ${runId}.`;
+}
+
+function coverageNotice(presentation) {
+  const acquisition = presentation.evidence_coverage?.acquisition;
+  if (presentation.profile !== 'ask' || !acquisition) return '';
+  const {unconfirmed, skipped} = acquisition;
+  const messages = [];
+  if (Number.isSafeInteger(unconfirmed) && unconfirmed > 0) {
+    messages.push(unconfirmed === 1 ? 'One source could not be confirmed.'
+      : `${unconfirmed} sources could not be confirmed.`);
+  }
+  if (Number.isSafeInteger(skipped) && skipped > 0) {
+    messages.push(skipped === 1 ? 'One source was skipped.'
+      : `${skipped} sources were skipped.`);
+  }
+  if (!messages.length) return '';
+  messages.push(presentation.verification === 'insufficient_evidence'
+    ? 'There was not enough usable evidence to answer.' : 'The answer uses the remaining sources.');
+  return messages.join(' ');
+}
+
 function showRun(view, item) {
   if (selection !== view) return;
   view.researchId = item.research_id;
@@ -330,8 +380,7 @@ function showRun(view, item) {
   if (item.state === 'completed' && showHistoricalReports(view, item)) return;
   const phase = phases[item.state] || (item.state === 'completed'
     ? 'A retained answer is unavailable for this run.' : 'Waiting for research status.');
-  const failure = typeof item.error?.detail === 'string' ? item.error.detail : item.error?.message;
-  node.progress.textContent = item.state === 'failed' && typeof failure === 'string' ? phase + ' ' + failure
+  node.progress.textContent = item.state === 'failed' ? researchFailure(item.error, view.id)
     : view.stage && item.state === 'running' ? phase + ' ' + view.stage : phase;
 }
 
@@ -396,6 +445,8 @@ function showPresentation(view, presentation) {
     stamp(presentation.expires_at) && 'Expires ' + stamp(presentation.expires_at)
   ].filter(Boolean).join(' · ');
   node.progress.textContent = view.saving ? 'Saving…' : 'Saved';
+  const notice = coverageNotice(presentation);
+  if (node.coverageNotice.textContent !== notice) node.coverageNotice.textContent = notice;
   node.download.disabled = Boolean(view.saving);
   node.download.title = view.saving ? 'Available after saving' : 'Download research archive (.zip)';
   node.answer.replaceChildren(renderAnswer(presentation.answer_markdown, presentation.citations));

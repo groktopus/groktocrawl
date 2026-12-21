@@ -20,7 +20,12 @@ async function followAsk(view) {
         if (!payload) continue;
         const data = JSON.parse(payload);
         if (data.run_id !== view.id) return false;
-        if (kind === 'terminal') return false;
+        if (kind === 'terminal') {
+          if (data.state === 'failed' && !view.saving) {
+            node.progress.textContent = researchFailure(data.error, view.id);
+          }
+          return false;
+        }
         if (kind === 'answer' || kind === 'saved') {
           const result = data.presentation;
           // Pending drafts have no committed schema, expiry or root identity.

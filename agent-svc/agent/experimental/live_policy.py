@@ -4,7 +4,8 @@ from typing import Final
 
 CURRENT_LIVE_POLICY = "durable-live/5"
 SCOPED_LIVE_POLICY = "durable-live/6"
-QUICK_ASK_POLICY: Final = "durable-ask/1"
+LEGACY_QUICK_ASK_POLICY: Final = "durable-ask/1"
+QUICK_ASK_POLICY: Final = "durable-ask/2"
 
 
 def execution_timeout_seconds(policy_version: str | None) -> int:

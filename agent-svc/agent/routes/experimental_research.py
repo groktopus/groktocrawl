@@ -1020,6 +1020,7 @@ async def _complete_ask_save(
 
 async def _execute_bound_run(record: _RunRecord) -> None:
     renewal = None
+    recorder: QuickAskRecorder | None = None
     claimed: DurableRun | None = None
     presentation: PortalPresentationDraft | None = None
     handoff = None
@@ -1208,7 +1209,9 @@ async def _execute_bound_run(record: _RunRecord) -> None:
             if record.execution_mode == "live" and record.durable_ledger is not None:
                 try:
                     pending_dispatch = await asyncio.to_thread(
-                        record.durable_ledger.has_pending_dispatch, record.run_id
+                        record.durable_ledger.has_pending_dispatch,
+                        record.run_id,
+                        exclude_ask_captures=record.profile == "ask",
                     )
                 except Exception:
                     return
@@ -1222,6 +1225,12 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                 else "fixture_run_failed",
                 "retryable": False,
             }
+            if (
+                record.error["code"] == "outcome_unknown"
+                and recorder
+                and recorder.failed_operation
+            ):
+                record.error["operation"] = recorder.failed_operation
             if handoff is not None or (
                 claimed is not None and claimed.ask_handoff is not None
             ):

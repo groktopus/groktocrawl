@@ -6,9 +6,11 @@ import asyncio
 import hashlib
 import json
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, NoReturn
+
+import httpx
 
 from ..barrier_guard import is_barrier_flagged, is_block_flagged
 from ..exceptions import (
@@ -32,7 +34,7 @@ from .durable_research import (
     DurableResearchLedger,
     OutcomeUnknownError,
 )
-from .live_policy import QUICK_ASK_POLICY
+from .live_policy import LEGACY_QUICK_ASK_POLICY, QUICK_ASK_POLICY
 from .source_scope import SourceScope
 
 # The incumbent retains five sources and requests twice that many candidates
@@ -76,6 +78,29 @@ class QuickAskRecorder:
     owner_id: str
     generation: int
     _failed: bool = False
+    policy: str = QUICK_ASK_POLICY
+    failed_operation: str | None = None
+    unconfirmed: int = 0
+    skipped: int = 0
+    captured: int = 0
+    optional: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def _browser(self, dispatch: Dispatch, request: Payload) -> Payload:
+        # Give an already-running fifth source a short chance to finish.
+        # Cancellation of this worker must still reach the ledger as unknown.
+        task = asyncio.ensure_future(dispatch(**request))
+        ready = asyncio.create_task(self.optional.wait())
+        try:
+            await asyncio.wait((task, ready), return_when=asyncio.FIRST_COMPLETED)
+            if not task.done():
+                await asyncio.wait((task,), timeout=0.25)
+            if not task.done():
+                raise TimeoutError("Optional browser capture still outstanding")
+            return task.result()
+        finally:
+            task.cancel()
+            ready.cancel()
+            await asyncio.gather(task, ready, return_exceptions=True)
 
     async def perform(
         self, identity: str, request: Payload, dispatch: Dispatch
@@ -84,12 +109,13 @@ class QuickAskRecorder:
             raise OutcomeUnknownError("a prior Ask dispatch has an unknown outcome")
         digest = hashlib.sha256(
             json.dumps(
-                [QUICK_ASK_POLICY, request],
+                [self.policy, request],
                 sort_keys=True,
                 separators=(",", ":"),
                 allow_nan=False,
             ).encode("utf-8")
         ).hexdigest()
+        capture = self.policy == QUICK_ASK_POLICY and identity.startswith("ask:scrape:")
         step = (self.run_id, self.owner_id, self.generation, identity, digest)
         try:
             replay, response = await asyncio.to_thread(self.ledger.step, *step)
@@ -98,12 +124,30 @@ class QuickAskRecorder:
                     raise OutcomeUnknownError(
                         "a prior Ask dispatch has an unknown outcome"
                     )
+                reason = None
                 try:
-                    response = await dispatch(**request)
+                    if capture and request["force_browser"]:
+                        if self.optional.is_set():
+                            reason = "skipped"
+                        else:
+                            response = await self._browser(dispatch, request)
+                    else:
+                        response = await dispatch(**request)
+                except (TimeoutError, httpx.TransportError) as exc:
+                    if not capture:
+                        raise OutcomeUnknownError(
+                            "Ask dispatch outcome is unknown"
+                        ) from exc
+                    reason = "unconfirmed"
                 except Exception as exc:
                     raise OutcomeUnknownError(
                         "Ask dispatch outcome is unknown"
                     ) from exc
+                if reason:
+                    winner = await asyncio.to_thread(
+                        self.ledger.exclude_capture, *step, reason
+                    )
+                    return winner if winner is not None else {"ask_excluded": reason}
                 if not isinstance(response, dict):
                     raise OutcomeUnknownError("Ask adapter did not confirm an outcome")
                 # A positively received oversized outcome can fail
@@ -115,6 +159,8 @@ class QuickAskRecorder:
                     self.ledger.step, *step, output=response, complete=True
                 )
         except BaseException:
+            if not self._failed:
+                self.failed_operation = identity.split(":")[1]
             self._failed = True
             raise
         if response.get("ask_budget_exceeded"):
@@ -242,6 +288,14 @@ async def _capture(
             {"url": url, "force_browser": tier == "browser"},
             acquire,
         )
+        if "ask_excluded" in receipt:
+            if receipt["ask_excluded"] == "skipped":
+                recorder.skipped += 1
+            elif receipt["ask_excluded"] == "unconfirmed":
+                recorder.unconfirmed += 1
+            else:
+                raise OutcomeUnknownError("Unknown capture exclusion")
+            return None
         result = receipt["response"]
         if is_block_flagged(result) or result.get("error_code") in {
             "BARRIER_DETECTED",
@@ -259,6 +313,9 @@ async def _capture(
             and isinstance(markdown, str)
             and markdown.strip()
         ):
+            recorder.captured += 1
+            if recorder.captured == ASK_SOURCES - 1:
+                recorder.optional.set()
             return (
                 SourceArtifact(
                     url=url,
@@ -305,6 +362,8 @@ async def _acquire_ordered(
                 raise item
             if item is not None:
                 survivors.append(item)
+        if recorder.optional.is_set() and (recorder.unconfirmed or recorder.skipped):
+            break
     return survivors
 
 
@@ -320,8 +379,13 @@ async def run_quick_ask(
     sources_ready: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> Payload:
     """Execute an already admitted open Ask. Return only an accepted result."""
-    if policy_version != QUICK_ASK_POLICY or source_scope.constrained or not model:
+    if (
+        policy_version not in (QUICK_ASK_POLICY, LEGACY_QUICK_ASK_POLICY)
+        or source_scope.constrained
+        or not model
+    ):
         raise ValueError("Unsupported Ask policy, source scope, or model")
+    recorder.policy = policy_version
     search = await recorder.perform(
         "ask:search", {"query": objective, "limit": ASK_CANDIDATES}, adapters.search
     )
@@ -342,7 +406,9 @@ async def run_quick_ask(
     video = [url for url in urls if _is_video_platform_url(url)]
     captures = await _acquire_ordered(preferred, ASK_SOURCES, recorder, adapters.scrape)
     remaining = ASK_SOURCES - len(captures)
-    if remaining:
+    if remaining and not (
+        recorder.optional.is_set() and (recorder.unconfirmed or recorder.skipped)
+    ):
         captures.extend(
             await _acquire_ordered(
                 video[: 2 * remaining], remaining, recorder, adapters.scrape
@@ -361,12 +427,16 @@ async def run_quick_ask(
         sources_ready(built["source_map"])
     coverage = built["evidence_coverage"]
     coverage["acquisition"] = {"candidates": len(urls), "captured": len(captures)}
+    if policy_version == QUICK_ASK_POLICY:
+        coverage["acquisition"].update(
+            unconfirmed=recorder.unconfirmed, skipped=recorder.skipped
+        )
     result = {
         "sources": built["source_map"],
         "source_contents": built["source_contents"],
         "source_acquired_at": {artifact.url: instant for artifact, instant in captures},
         "evidence_coverage": coverage,
-        "policy_version": QUICK_ASK_POLICY,
+        "policy_version": policy_version,
     }
     if not built["context"]:
         return {

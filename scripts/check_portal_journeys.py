@@ -12,6 +12,8 @@ CONTRACTS = {
     "One home and session recovery": "test_session_recovery_is_explicit_and_legacy_links_share_the_home",
     "Source limits and cancellation": "test_advanced_cancel_and_confirm_delete",
     "Explicit failures": "test_unavailable_retained_admission_does_not_fall_back",
+    "Partial Ask coverage and archive parity": "test_partial_ask_coverage_survives_stream_disconnect_and_reopen",
+    "Safe Ask failure and run reference": "test_ask_code_only_failure_keeps_safe_run_reference",
 }
 NATIVE = "test_native_portal_reopen_export_repeat_and_delete"
 
