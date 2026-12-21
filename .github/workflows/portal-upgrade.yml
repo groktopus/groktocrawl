@@ -28,11 +28,16 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the locked browser test dependencies
+        run: |
+          uv sync --locked --no-dev --group fast-tests
+          uv run --no-sync playwright install --with-deps chromium firefox
       - name: Download published candidate indexes
         if: inputs.published_candidate
         uses: actions/download-artifact@v7
         with:
-          pattern: release-index-*
+          pattern: release-index-${{ github.run_attempt }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/portal-candidate-indexes
       - name: Rehearse from the stock v1.2.1 release
@@ -44,7 +49,7 @@ jobs:
           if [[ "$PUBLISHED_CANDIDATE" == "true" ]]; then
             args+=(--candidate-indexes "$RUNNER_TEMP/portal-candidate-indexes")
           fi
-          python scripts/rehearse_portal_upgrade.py \
+          uv run --no-sync python -m scripts.rehearse_portal_upgrade \
             --scenario "$SCENARIO" --evidence portal-upgrade-report.json "${args[@]}"
       - name: Upload upgrade and rollback evidence
         if: always()

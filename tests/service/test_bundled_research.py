@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
@@ -9,6 +10,7 @@ from uuid import uuid4
 import pytest
 from agent import auth
 from agent.experimental import offline_startup, portal_startup
+from agent.experimental.artifact_authority import _CORE_TABLES
 from agent.experimental.export_jobs import Exports, process_export
 from agent.outputs.service import OutputService
 from agent.portal_owner import retained_owner_middleware
@@ -206,8 +208,66 @@ async def test_bundled_core_verification_is_read_only(app, monkeypatch, verified
     monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "verify")
     await portal_startup.start_bundled_research(app)
     assert app.state.research_core_ready is verified
-    verify.assert_awaited_once_with()
+    verify.assert_awaited_once_with(verify_runtime=True)
     assert "redacted" not in app.state.research_core_detail
+
+
+@pytest.mark.parametrize(
+    ("damage", "expected"),
+    [
+        (None, "verified"),
+        ("missing_table", "schema 16"),
+        ("missing_publication_column", "schema 16"),
+        ("missing_write_grant", "runtime grants"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_bundled_core_checks_restored_tables_and_grants(
+    app, monkeypatch, damage, expected
+):
+    rows = {
+        name: {
+            "relname": name,
+            "relkind": "r",
+            "relpersistence": "p",
+            "can_use_schema": True,
+            "can_select": True,
+            "can_insert": True,
+            "can_update": True,
+            "can_delete": True,
+            "columns": list(columns),
+        }
+        for name, (columns, _) in _CORE_TABLES.items()
+    }
+    if damage == "missing_table":
+        del rows["research_artifact_evidence"]
+    elif damage == "missing_publication_column":
+        rows["research_artifact_sets"]["columns"].remove("knowledge")
+    elif damage == "missing_write_grant":
+        rows["research_artifact_evidence"]["can_insert"] = False
+    conn = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                SimpleNamespace(fetchall=AsyncMock(return_value=[{"version": 16}])),
+                SimpleNamespace(fetchall=AsyncMock(return_value=list(rows.values()))),
+            ]
+        )
+    )
+
+    @asynccontextmanager
+    async def transaction(self, *, read=False):
+        assert read
+        yield conn
+
+    monkeypatch.setattr(portal_startup.ArtifactAuthority, "_transaction", transaction)
+    await portal_startup.start_bundled_research(app)
+    assert app.state.research_core_ready is (damage is None)
+    assert expected in app.state.research_core_detail
+    assert conn.execute.await_count == 2
+    assert all(
+        call.args[0].lstrip().startswith("SELECT")
+        for call in conn.execute.await_args_list
+    )
 
 
 @pytest.mark.asyncio

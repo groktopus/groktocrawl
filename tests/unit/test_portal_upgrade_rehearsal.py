@@ -1,11 +1,15 @@
 """Test the upgrade harness inputs without a Docker daemon."""
 
 import json
+from hashlib import sha256
+from io import BytesIO
 from unittest.mock import Mock
+from zipfile import ZipFile
 
 import pytest
 
 from scripts import rehearse_portal_upgrade as rehearsal
+from scripts.portal_upgrade_browser import assert_archive
 from scripts.portal_upgrade_provider import complete
 
 
@@ -139,3 +143,34 @@ def test_failure_diagnostics_select_only_safe_fields():
             "agent-svc": {"state": "running", "health": "unhealthy", "exit_code": 0}
         },
     }
+
+
+def test_download_requires_exact_copy_and_resolvable_archived_citations():
+    copy = b"Nine [1].\n"
+    files = {
+        "research.md": copy,
+        "index.html": b"<a href='sources/0001/index.html'>Read source</a>",
+        "sources/0001/index.html": b"<p>Nine.</p>",
+        "manifest.json": json.dumps(
+            {
+                "scope": "whole_run",
+                "completeness": "complete",
+                "research": {
+                    "run_id": "fixture",
+                    "citations": [{"snapshot_id": "source-1"}],
+                },
+                "snapshot_paths": {"source-1": "sources/0001/index.html"},
+            }
+        ).encode(),
+    }
+    buffer = BytesIO()
+    checksums = "".join(
+        f"{sha256(data).hexdigest()}  {name}\n" for name, data in files.items()
+    )
+    with ZipFile(buffer, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+        archive.writestr("checksums.sha256", checksums)
+    assert_archive(buffer.getvalue(), copy, "fixture")
+    with pytest.raises(AssertionError):
+        assert_archive(buffer.getvalue(), b"altered", "fixture")

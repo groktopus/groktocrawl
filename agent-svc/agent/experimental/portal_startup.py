@@ -39,7 +39,13 @@ async def start_bundled_research(app: Any) -> None:
         state.research_core_detail = "Configure the research PostgreSQL connection and migration mode, then restart."
         return
     try:
-        await ArtifactAuthority(dsn).ensure_evidence_schema()
+        await ArtifactAuthority(dsn).ensure_evidence_schema(verify_runtime=True)
+    except (PermissionError, psycopg.errors.InsufficientPrivilege):
+        state.research_core_detail = (
+            "Check the research PostgreSQL runtime grants, then restart."
+        )
+        logger.warning("Research PostgreSQL runtime privileges unavailable")
+        return
     except psycopg.OperationalError as exc:
         state.research_core_detail = (
             "Check the research PostgreSQL connection and credentials, then restart."

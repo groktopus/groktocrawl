@@ -2,7 +2,6 @@
 """Rehearse the v1.2.1 Compose upgrade and image rollback on a disposable project."""
 
 import argparse
-import hashlib
 import io
 import json
 import os
@@ -12,9 +11,11 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from contextlib import ExitStack
 from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import (
     HTTPCookieProcessor,
     HTTPRedirectHandler,
@@ -22,7 +23,6 @@ from urllib.request import (
     Request,
     build_opener,
 )
-from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIOR = "v1.2.1"
@@ -314,32 +314,6 @@ def complete(browser, prefix, key, *, profile=None):
     return run
 
 
-def save_archive(browser, identity, copy):
-    created = browser.json(
-        PORTAL + "/exports",
-        expected=202,
-        method="POST",
-        idem="upgrade-archive",
-        data={"run_id": identity, "scope": "whole_run", "packaging": "zip"},
-    )
-    path = PORTAL + "/exports/" + created["export_id"]
-    status = wait_for(
-        lambda: browser.json(path),
-        lambda result: (
-            result["delivery"] in {"available", "failed"}
-            or result["generation"] == "failed"
-        ),
-        "a terminal archive result",
-    )
-    if status["delivery"] != "available":
-        raise RuntimeError("The isolated ZIP export failed")
-    archive = browser.request(path + "/download")
-    with ZipFile(io.BytesIO(archive)) as bundle:
-        assert bundle.read("research.md") == copy
-        assert "index.html" in bundle.namelist()
-    return path, archive
-
-
 def legacy_check(compose, key):
     browser = Browser(compose.port("agent-svc", 8080), key)
     results = browser.json(
@@ -444,45 +418,74 @@ def rehearse(prior, candidate, key, report):
         result = new_native.json(f"{NATIVE}/workspace/{legacy['run_id']}")
         assert result["state"] == "completed"
 
+    with ExitStack() as resources:
+        browsers = run_browser_journeys(resources, candidate, report)
+        report["upgrade_verified_seconds"] = seconds_since(started)
+        verify_recovery(prior, candidate, key, report, legacy, browsers)
+    report["phase"] = "verified"
+
+
+def run_browser_journeys(resources, candidate, report):
+    from playwright.sync_api import sync_playwright
+
+    from scripts.portal_upgrade_browser import ENGINES, exercise_portal, open_portal
+    from scripts.portal_upgrade_provider import SOURCE
+
+    report["phase"] = "browser_journeys"
     origin = candidate.port("portal-svc", 8081)
-    first = Browser(origin)
-    other = Browser(origin)
-    for browser in (first, other):
-        assert browser.json(PORTAL + "/session", method="POST")["mode"] == "browser"
-    caps = first.json(PORTAL + "/capabilities")["operations"]
-    assert all(caps["runs"]["profiles"][mode]["available"] for mode in ("ask", "deep"))
-    assert "whole_run" in caps["offline_exports"]["scopes"]
-    assert first.json(PORTAL + "/workspace")["items"] == []
-    run = complete(first, PORTAL, "upgrade-browser-result", profile="ask")
-    identity = run["run_id"]
-    workspace = f"{PORTAL}/workspace/{identity}"
-    root = f"{PORTAL}/research/{run['research_id']}"
-    result = first.json(workspace)
-    copy = result["presentation"]["copy_markdown"].encode()
-    assert b"nine" in copy and b"[1]" in copy
-    export, archive = save_archive(first, identity, copy)
-    other.request(workspace, expected=404)
-    other.request(root, method="DELETE", expected=404)
-    other.request(export + "/download", expected=404)
-    other.request(
-        PORTAL + "/exports",
-        method="POST",
-        expected=404,
-        idem="foreign-archive",
-        data={"run_id": identity, "scope": "whole_run", "packaging": "zip"},
-    )
-    direct = Browser(candidate.port("agent-svc", 8080))
-    direct.request(
-        f"{NATIVE}/exports/{export.rsplit('/', 1)[-1]}/download", expected=403
-    )
+    source_host = urlsplit(SOURCE).hostname
+    assert source_host
+    report["browsers"] = {}
+    browser_runs = {}
+    playwright = resources.enter_context(sync_playwright())
+    for engine in ENGINES:
+        browser = getattr(playwright, engine).launch()
+        resources.callback(browser.close)
+        page = open_portal(browser.new_context(accept_downloads=True))
+        evidence = report["browsers"][engine] = {}
+        owned = exercise_portal(page, origin, QUESTION, source_host, evidence)
+        evidence["phase"] = "saved"
+        browser_runs[engine] = (page, owned)
+
+    # The sessions come from independent real browser contexts.
+    (first, first_runs), (other, other_runs) = browser_runs.values()
+    for page, foreign in ((first, other_runs[0]), (other, first_runs[0])):
+        foreign_workspace = f"{PORTAL}/workspace/{foreign.identity}"
+        foreign_archive = f"{PORTAL}/exports/{foreign.export}/download"
+        for path in (foreign_workspace, foreign_archive):
+            assert (
+                page.context.request.get(origin + path, max_redirects=0).status == 404
+            )
+        denied = page.evaluate(
+            "path => fetch(path, {method: 'DELETE'}).then(response => response.status)",
+            f"{PORTAL}/research/{foreign.research}",
+        )
+        assert denied == 404
+        denied_export = page.evaluate(
+            """id => fetch('/research/api/exports', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'Idempotency-Key': 'foreign-archive'},
+                body: JSON.stringify({run_id: id, scope: 'whole_run', packaging: 'zip'})
+            }).then(response => response.status)""",
+            foreign.identity,
+        )
+        assert denied_export == 404
+
+    unauth = Browser(candidate.port("agent-svc", 8080))
+    unauth.request(f"{NATIVE}/exports/{first_runs[0].export}/download", expected=403)
+    report["browser_owner_isolation"] = True
     report["research_artifact_sets"] = candidate.scalar(
         "SELECT count(*) FROM research_staging.research_artifact_sets"
     )
     report["portal_presentations"] = candidate.scalar(
         "SELECT count(*) FROM research_staging.portal_presentations"
     )
-    assert report["portal_presentations"] == 1
-    report["upgrade_verified_seconds"] = seconds_since(started)
+    assert report["portal_presentations"] == 3 * len(ENGINES)
+    return browser_runs
+
+
+def verify_recovery(prior, candidate, key, report, legacy, browsers):
+    from scripts.portal_upgrade_browser import verify_reopened
 
     report["phase"] = "restart"
     before = provider_counts(candidate)
@@ -491,11 +494,11 @@ def rehearse(prior, candidate, key, report):
     candidate.up("portal-sessions", "research-postgres")
     candidate("restart", *APPLICATIONS)
     candidate.up(*APPLICATIONS)
-    first.origin = other.origin = candidate.port("portal-svc", 8081)
-    assert first.json(workspace)["presentation"]["copy_markdown"].encode() == copy
-    assert first.request(export + "/download") == archive
+    origin = candidate.port("portal-svc", 8081)
+    for engine, (page, owned) in browsers.items():
+        verify_reopened(page, origin, owned)
+        report["browsers"][engine]["restart_verified"] = True
     assert provider_counts(candidate) == before
-    report["service_restart_preserved_reads"] = True
 
     report["phase"] = "rollback"
     started = time.monotonic()
@@ -507,19 +510,17 @@ def rehearse(prior, candidate, key, report):
             == "completed"
         )
     report["prior_images_rollback_seconds"] = seconds_since(started)
-    # The older application cannot open browser-owned results. Keep the new
-    # authorities untouched and prove the compatible reader on recovery.
+    # Keep the new authorities untouched and verify the compatible reader on recovery.
     report["phase"] = "forward_recovery"
     started = time.monotonic()
     candidate.up(*APPLICATIONS)
-    first.origin = other.origin = candidate.port("portal-svc", 8081)
-    assert first.json(PORTAL + "/session")["mode"] == "browser"
-    assert first.json(workspace)["presentation"]["copy_markdown"].encode() == copy
-    assert first.request(export + "/download") == archive
-    other.request(workspace, expected=404)
+    origin = candidate.port("portal-svc", 8081)
+    for engine, (page, owned) in browsers.items():
+        verify_reopened(page, origin, owned)
+        report["browsers"][engine]["forward_recovery_verified"] = True
     assert (
         candidate.scalar("SELECT count(*) FROM research_staging.portal_presentations")
-        == 1
+        == report["portal_presentations"]
     )
     assert (
         candidate.scalar("SELECT count(*) FROM research_staging.research_artifact_sets")
@@ -527,11 +528,7 @@ def rehearse(prior, candidate, key, report):
     )
     after = provider_counts(candidate)
     assert after["model"] == before["model"] and after["capture"] == before["capture"]
-    report["copy_sha256"] = hashlib.sha256(copy).hexdigest()
-    report["zip_sha256"] = hashlib.sha256(archive).hexdigest()
-    report["recovered_owner_cookie_and_export"] = True
     report["forward_recovery_seconds"] = seconds_since(started)
-    report["phase"] = "verified"
 
 
 def main():

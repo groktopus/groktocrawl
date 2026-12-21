@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from psycopg import AsyncConnection
+
 from .offline_storage import OfflineStorage
 from .portal_presentation import (
     AskArtifactManifest,
@@ -30,6 +32,46 @@ MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_ARTIFACT_BYTES = 10 * 1024 * 1024
 MAX_SET_BYTES = 32 * 1024 * 1024
 RETAINED_LAYERS = ("summary", "analysis", "dossier")
+
+# Runtime columns and privileges used by core admission, publication and
+# tombstones. Optional archive and presentation extensions verify independently.
+_CORE_TABLES = {
+    "scopes": ({"scope_id", "quota"}, {"can_select", "can_insert"}),
+    "research_artifact_sets": (
+        {
+            "scope_id",
+            "research_id",
+            "run_id",
+            "artifact_set_id",
+            "manifest",
+            "manifest_digest",
+            "set_digest",
+            "total_bytes",
+            "deleted",
+            "committed_at",
+            "expires_at",
+            "objective",
+            "knowledge",
+            "knowledge_digest",
+        },
+        {"can_select", "can_insert", "can_update"},
+    ),
+    "research_artifacts": (
+        {"scope_id", "research_id", "artifact_id", "layer", "body", "content_digest"},
+        {"can_select", "can_insert", "can_delete"},
+    ),
+    "research_artifact_evidence": (
+        {
+            "scope_id",
+            "research_id",
+            "snapshot_id",
+            "body",
+            "content_digest",
+            "media_type",
+        },
+        {"can_select", "can_insert", "can_delete"},
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -599,7 +641,7 @@ class ArtifactAuthority(OfflineStorage):
                 "expires_at": row["expires_at"].isoformat(),
             }
 
-    async def ensure_evidence_schema(self) -> None:
+    async def ensure_evidence_schema(self, *, verify_runtime: bool = False) -> None:
         async with self._transaction(read=True) as conn:
             version = await (
                 await conn.execute(
@@ -608,6 +650,43 @@ class ArtifactAuthority(OfflineStorage):
             ).fetchall()
             if version != [{"version": 16}]:
                 raise StorageConflictError("evidence authority migration required")
+            if verify_runtime:
+                await self._verify_core_tables(conn)
+
+    @staticmethod
+    async def _verify_core_tables(conn: AsyncConnection) -> None:
+        rows = await (
+            await conn.execute(
+                """
+                SELECT c.relname, c.relkind, c.relpersistence,
+                       pg_catalog.has_schema_privilege(n.oid, 'USAGE') AS can_use_schema,
+                       pg_catalog.has_table_privilege(c.oid, 'SELECT') AS can_select,
+                       pg_catalog.has_table_privilege(c.oid, 'INSERT') AS can_insert,
+                       pg_catalog.has_table_privilege(c.oid, 'UPDATE') AS can_update,
+                       pg_catalog.has_table_privilege(c.oid, 'DELETE') AS can_delete,
+                       ARRAY(SELECT a.attname::text FROM pg_catalog.pg_attribute a
+                             WHERE a.attrelid=c.oid AND a.attnum>0
+                               AND NOT a.attisdropped) AS columns
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n
+                  ON n.oid=c.relnamespace
+                WHERE n.nspname='research_staging' AND c.relname = ANY(%s)
+                """,
+                (list(_CORE_TABLES),),
+            )
+        ).fetchall()
+        tables = {row["relname"]: row for row in rows}
+        if tables.keys() != _CORE_TABLES.keys():
+            raise StorageConflictError("research core tables missing")
+        for name, (columns, privileges) in _CORE_TABLES.items():
+            row = tables[name]
+            if (
+                row["relkind"] != "r"
+                or row["relpersistence"] != "p"
+                or not columns.issubset(row["columns"])
+            ):
+                raise StorageConflictError("research core table definition incomplete")
+            if not row["can_use_schema"] or not all(row[grant] for grant in privileges):
+                raise PermissionError("research core runtime privileges required")
 
     async def list_retained(
         self, scope: UUID, *, limit: int = 100, offset: int = 0
