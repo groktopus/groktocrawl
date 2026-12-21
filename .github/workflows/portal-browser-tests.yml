@@ -1,28 +1,8 @@
 name: Portal Browser Tests
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'portal-svc/portal/**'
-      - 'tests/browser/**'
-      - 'evals/answer_evals/**'
-      - 'tests/integration/test_live_research_http_adapters.py'
-      - 'agent-svc/agent/routes/experimental_research.py'
-      - 'agent-svc/agent/routes/offline_exports.py'
-      - 'agent-svc/agent/experimental/**'
-      - '.github/workflows/portal-browser-tests.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'portal-svc/portal/**'
-      - 'tests/browser/**'
-      - 'evals/answer_evals/**'
-      - 'tests/integration/test_live_research_http_adapters.py'
-      - 'agent-svc/agent/routes/experimental_research.py'
-      - 'agent-svc/agent/routes/offline_exports.py'
-      - 'agent-svc/agent/experimental/**'
-      - '.github/workflows/portal-browser-tests.yml'
+  workflow_call:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -61,7 +41,7 @@ jobs:
       - name: Verify Firefox and Chromium portal journeys
         env:
           PYTHONPATH: agent-svc:portal-svc:.
-        run: uv run --no-sync pytest tests/browser --no-cov -n 0
+        run: uv run --no-sync pytest tests/browser --no-cov -n 0 --junitxml=portal-contracts.xml
 
       - name: Initialize disposable research store
         id: portal-fixture-store
@@ -78,7 +58,17 @@ jobs:
           PYTHONPATH: agent-svc:portal-svc:slopsearx-fixture:scraper-svc:llm-svc:parse-svc:browser-svc:semantic-svc:.
           DURABLE_RESEARCH_REDIS_URL: redis://127.0.0.1:${{ job.services.valkey.ports[6379] }}/0
           DURABLE_RESEARCH_POSTGRES_DSN: postgresql://portal_fixture:local-portal-fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/portal_fixture
-        run: uv run --no-sync pytest tests/browser/native_portal_journey.py --no-cov -n 0
+        run: uv run --no-sync pytest tests/browser/native_portal_journey.py --no-cov -n 0 --junitxml=portal-native.xml
+      - name: Match requested journeys to passing browser evidence
+        run: python scripts/check_portal_journeys.py portal-contracts.xml portal-native.xml
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: portal-journeys
+          path: |
+            portal-contracts.xml
+            portal-native.xml
+          if-no-files-found: error
 
       - name: Measure matched legacy and retained portal HTTP paths
         if: ${{ !cancelled() && steps.portal-fixture-store.outcome == 'success' }}

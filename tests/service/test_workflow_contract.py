@@ -42,7 +42,7 @@ def test_runtime_gate_depends_on_hosted_twin_without_renaming_required_check():
     runtime = workflow.split("  runtime-gate:\n", 1)[1]
     assert "name: Runtime Gate" in runtime
     assert (
-        "needs: [changes, twin-contracts, integration-tests, research-runtime]"
+        "needs: [changes, twin-contracts, integration-tests, research-runtime, portal-acceptance, portal-upgrade]"
         in runtime
     )
     assert "Fail when required twin validation fails" in runtime
@@ -270,7 +270,7 @@ def test_docker_runtime_uses_isolated_agent_images_and_restarts_after_source_cop
         "Isolate agent CI image tags"
     )
     assert names.index("Isolate agent CI image tags") < names.index(
-        "Build service images (service-local PR build / tag-push full build)"
+        "Build service images for pull requests"
     )
     assert (
         names.index("Start the Docker stack")
@@ -341,7 +341,7 @@ def test_answer_evals_workflow_is_advisory_and_not_pr_gated():
     runtime_gate = docker.split("name: Runtime Gate", 1)[1]
     assert "answer-evals" not in runtime_gate
     assert (
-        "needs: [changes, twin-contracts, integration-tests, research-runtime]"
+        "needs: [changes, twin-contracts, integration-tests, research-runtime, portal-acceptance, portal-upgrade]"
         in runtime_gate
     )
 

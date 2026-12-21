@@ -601,8 +601,11 @@ jobs:
         run: |
           bash scripts/install-runtime-test-deps.sh
           docker compose exec -T agent-svc mkdir -p /app/coverage
+          # Isolate standalone app factories inside pytest from the running agent.
+          # The live stack and default portal journeys retain bundled settings.
           set +e
           docker compose exec -T agent-svc env \
+            GROKTOCRAWL_BUNDLED_RESEARCH=0 \
             QA_OUTCOME_PATH=/app/qa-outcomes-integration.json \
             DURABLE_RESEARCH_REDIS_URL=redis://valkey:6379/15 \
             DURABLE_RESEARCH_POSTGRES_DSN=postgresql://groktocrawl@research-postgres:5432/groktocrawl \

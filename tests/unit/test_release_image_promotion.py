@@ -24,7 +24,7 @@ class GitHub:
         self.revision = REVISION
         self.run_revision = REVISION
         self.run_status = "completed"
-        self.jobs = list(promotion.IMAGES)
+        self.jobs = [*promotion.IMAGES, "Integration Tests", "Runtime Gate"]
         self.annotated = False
         self.prerelease = False
 
@@ -158,6 +158,16 @@ class FixtureRegistry(promotion.Registry):
 def github(monkeypatch):
     client = GitHub()
     monkeypatch.setattr(promotion, "gh_api", client)
+    monkeypatch.setattr(
+        promotion,
+        "tested_indexes",
+        lambda run_id: {
+            service: promotion.digest(
+                FixtureRegistry("groktopus/groktocrawl-" + suffix).index
+            )
+            for service, suffix in promotion.IMAGES.items()
+        },
+    )
     monkeypatch.setenv("GITHUB_ACTOR", "release-maintainer")
     monkeypatch.setenv("GH_TOKEN", "fixture-token")
     return client
@@ -289,3 +299,36 @@ def test_workflow_is_manual_mainline_only_and_uses_job_scoped_package_token():
         service: "ghcr.io/groktopus/groktocrawl-" + suffix
         for service, suffix in promotion.IMAGES.items()
     }
+
+
+def test_rebuilt_index_cannot_be_promoted(github, monkeypatch):
+    clients = []
+    monkeypatch.setattr(
+        promotion,
+        "tested_indexes",
+        lambda run_id: dict.fromkeys(promotion.IMAGES, "sha256:" + "b" * 64),
+    )
+    with pytest.raises(promotion.PromotionError, match="changed after integration"):
+        promotion.promote(TAG, publish=True, registry_factory=factory(clients))
+    assert len(clients) == len(promotion.IMAGES)
+    assert all(not client.writes for client in clients)
+
+
+def test_mainline_overlay_pins_every_default_service_and_requires_all_receipts(
+    tmp_path,
+):
+    from scripts.release_candidates import overlay
+
+    for service in promotion.IMAGES:
+        (tmp_path / service).write_text("sha256:" + "a" * 64)
+    services = overlay(tmp_path, promotion.IMAGES)["services"]
+    assert len(services) == 7
+    for name, item in services.items():
+        assert (
+            item["image"]
+            == f"ghcr.io/groktopus/groktocrawl-{promotion.IMAGES[name]}@sha256:"
+            + "a" * 64
+        )
+    (tmp_path / "portal-svc").write_text("latest")
+    with pytest.raises(ValueError, match="portal-svc"):
+        overlay(tmp_path, promotion.IMAGES)

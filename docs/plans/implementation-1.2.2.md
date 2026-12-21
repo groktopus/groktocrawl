@@ -112,6 +112,15 @@ the previous Compose file, project name, secret paths, environment and digest
 override in the same project directory. After draining work and verifying
 compatibility, run on the isolated clone with those recorded inputs.
 
+The [portal upgrade CI workflow](../../.github/workflows/portal-upgrade.yml)
+rehearses stock and populated v1.2.1 projects with the published baseline
+images and local provider fixtures. It compares retained response and archive
+bytes after a restart and after rolling the applications back and forward.
+The populated case also reads a pre-upgrade durable result through the native
+API. The report records image identities, database counts, and timings without
+including credentials. The workflow exercises compatible readers on forward
+recovery because v1.2.1 cannot unlock the new browser session namespace.
+
 ```sh
 docker compose -p "$PROJECT" --env-file "$PRIOR_ENV" -f "$PRIOR_COMPOSE" -f "$PRIOR_DIGESTS" config --quiet
 docker compose -p "$PROJECT" --env-file "$PRIOR_ENV" -f "$PRIOR_COMPOSE" -f "$PRIOR_DIGESTS" up -d --no-build --wait
