@@ -2,6 +2,17 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.3](https://github.com/groktopus/groktocrawl/compare/v1.2.2...v1.2.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **ask:** preserve confirmed evidence when an optional capture is lost ([#888](https://github.com/groktopus/groktocrawl/issues/888)) ([b294c6f](https://github.com/groktopus/groktocrawl/commit/b294c6fddcdc3d6bb1025d01f1a400646edceb21)), refs [#887](https://github.com/groktopus/groktocrawl/issues/887)
+
+Ask can now finish with confirmed sources when an optional page stops responding. The portal shows incomplete coverage while saving and when you reopen the answer. Unconfirmed pages stay out of citations and downloads. Unknown search or model outcomes still stop the run. The upgrade does not retry failed requests.
+
+Upgrade the agent and portal together. Before downgrading, drain Ask runs and verify that the older services can read retained results. Keep compatible readers available for newer records.
+
 ## [1.2.2](https://github.com/groktopus/groktocrawl/compare/v1.2.1...v1.2.2) (2026-12-21)
 
 
