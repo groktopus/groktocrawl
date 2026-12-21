@@ -16,7 +16,7 @@ import re
 import socket
 import sys
 import threading
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 from pathlib import Path
@@ -2096,6 +2096,7 @@ async def _assert_ask_incident_archive(client, run, saved, foreign):
     assert status["completeness"] == "complete"
     download = await client.get(status["download_url"])
     assert download.status_code == 200
+    assert hashlib.sha256(download.content).hexdigest() == status["digest"]
     assert (
         await client.get(status["download_url"], headers=foreign)
     ).status_code == 404
@@ -2103,6 +2104,9 @@ async def _assert_ask_incident_archive(client, run, saved, foreign):
         assert archive.read("research.md") == saved["copy_markdown"].encode()
         document = json.loads(archive.read("manifest.json"))
         assert document["completeness"] == "complete"
+        assert {item["snapshot_id"] for item in document["sources"]} == {
+            item["snapshot_id"] for item in saved["sources"]
+        }
         files = b"\n".join(archive.read(name) for name in archive.namelist())
         assert CAPTURE_INCIDENT_SOURCES[-1][0].encode() not in files
         assert CAPTURE_INCIDENT_SOURCES[-1][1].encode() not in files
@@ -2113,6 +2117,7 @@ async def _assert_ask_incident_archive(client, run, saved, foreign):
     "mode",
     [
         "slow",
+        "restart",
         "transport",
         "timeout",
         "all_good",
@@ -2124,7 +2129,7 @@ async def _assert_ask_incident_archive(client, run, saved, foreign):
 async def test_portal_ask_capture_acknowledgement_contract(
     durable_apps, provider_twin, monkeypatch, tmp_path, record_property, mode
 ):
-    from agent.experimental import portal_ask_runner
+    from agent.experimental import portal_ask_runner, quick_ask
 
     apps, namespace, _, ledgers, make_app, _, _ = durable_apps
     app = apps[0]
@@ -2133,18 +2138,34 @@ async def test_portal_ask_capture_acknowledgement_contract(
     monkeypatch.setenv("FEATURE_PORTAL_ASK_BACKGROUND_SAVE", "true")
     if mode == "timeout":
         monkeypatch.setattr(portal_ask_runner, "LIGHTWEIGHT_CAPTURE_TIMEOUT", 1.5)
-    provider_twin.capture_incident = mode
+    provider_twin.capture_incident = "slow" if mode == "restart" else mode
     provider_twin.incomplete_ask = mode == "model_lost"
     owner = _portal_headers("issuer:capture-incident", token)
     foreign = _portal_headers("issuer:other", token)
     payload = {"objective": CAPTURE_INCIDENT_QUERY, "profile": "ask"}
     header = {"Idempotency-Key": "capture-incident-admission"}
     root = "/experimental/research/v1"
+    reached_evidence_builder = asyncio.Event()
+    if mode == "restart":
+        build = quick_ask.run_evidence_builder_async
+
+        async def pause_before_first_build(*args, **kwargs):
+            if not reached_evidence_builder.is_set():
+                reached_evidence_builder.set()
+                await asyncio.Event().wait()
+            return await build(*args, **kwargs)
+
+        monkeypatch.setattr(
+            quick_ask, "run_evidence_builder_async", pause_before_first_build
+        )
 
     async with (
-        _ask_incident_archive(app, monkeypatch, tmp_path),
+        _ask_incident_archive(app, monkeypatch, tmp_path)
+        if mode in {"slow", "transport", "timeout"}
+        else nullcontext(),
         local_http_api(app) as base_url,
         httpx.AsyncClient(base_url=base_url, headers=owner, timeout=7) as client,
+        AsyncExitStack() as restart_scope,
     ):
         started = perf_counter()
         response = await client.post(root + "/runs", json=payload, headers=header)
@@ -2157,6 +2178,44 @@ async def test_portal_ask_capture_acknowledgement_contract(
             item for item in ledgers if item.namespace == f"{namespace}:portal"
         )
         try:
+            if mode == "restart":
+                await asyncio.wait_for(reached_evidence_builder.wait(), 6)
+                prior = ledger.get(run["run_id"])
+                assert prior is not None and prior.owner_generation == 1
+                assert (
+                    len(provider_twin.capture_requests) == 6
+                    and provider_twin.model_requests == []
+                )
+                assert ledger.has_pending_dispatch(run["run_id"])
+                assert not ledger.has_pending_dispatch(
+                    run["run_id"], exclude_ask_captures=True
+                )
+                await experimental.stop_research_runs(app)
+                ledger.redis.delete(ledger._lease_key(run["run_id"]))
+                experimental._RUNS.clear()
+                recovered_app = make_app()
+                recovered_app.state.portal_presentation_ready = True
+                apps.append(recovered_app)
+                shutdown = asyncio.Event()
+                recovery = asyncio.create_task(
+                    experimental.recover_research_runs(recovered_app, shutdown)
+                )
+
+                async def finish_recovery():
+                    shutdown.set()
+                    await recovery
+                    await experimental.stop_research_runs(recovered_app)
+
+                restart_scope.push_async_callback(finish_recovery)
+                recovered_url = await restart_scope.enter_async_context(
+                    local_http_api(recovered_app)
+                )
+                client = await restart_scope.enter_async_context(
+                    httpx.AsyncClient(base_url=recovered_url, headers=owner, timeout=7)
+                )
+                async with asyncio.timeout(6):
+                    while ledger.get(run["run_id"]).owner_generation != 2:
+                        await asyncio.sleep(0.05)
             if mode == "slow":
                 async with client.stream("GET", stream_url) as initial_stream:
                     assert initial_stream.status_code == 200
@@ -2168,7 +2227,7 @@ async def test_portal_ask_capture_acknowledgement_contract(
             )
             status = await _terminal(client, run["status_url"])
             assert len(provider_twin.search_requests) == 1
-            if mode in {"slow", "timeout"}:
+            if mode in {"slow", "timeout", "restart"}:
                 # Both the answer and its saved terminal state arrive while the
                 # fixture still holds the late HTTP body.
                 assert not provider_twin.capture_finished.is_set()
@@ -2176,9 +2235,11 @@ async def test_portal_ask_capture_acknowledgement_contract(
                 assert await asyncio.to_thread(provider_twin.capture_finished.wait, 2)
 
             captured = {"all_good": 5, "all_blocked": 0, "search_lost": 0}.get(mode, 4)
-            unconfirmed = int(mode in {"slow", "transport", "timeout", "model_lost"})
+            unconfirmed = int(
+                mode in {"slow", "restart", "transport", "timeout", "model_lost"}
+            )
             expected_urls = [url for url, _ in CAPTURE_INCIDENT_SOURCES[:captured]]
-            browser = mode in {"slow", "transport", "model_lost"}
+            browser = mode in {"slow", "restart", "transport", "model_lost"}
             capture_count = 0 if mode == "search_lost" else 5 + int(browser)
             model_count = int(mode not in {"all_blocked", "search_lost"})
             dispatches = (
@@ -2221,7 +2282,11 @@ async def test_portal_ask_capture_acknowledgement_contract(
                 assert ledger.has_pending_dispatch(run["run_id"])
             if mode in {"search_lost", "model_lost"}:
                 assert status["state"] == "failed" and status["result"] is None, status
-                assert status["error"]["code"] == "outcome_unknown"
+                assert status["error"] == {
+                    "code": "outcome_unknown",
+                    "retryable": False,
+                    "operation": mode.removesuffix("_lost"),
+                }
                 assert ledger.has_pending_dispatch(
                     run["run_id"], exclude_ask_captures=True
                 )
@@ -2268,7 +2333,18 @@ async def test_portal_ask_capture_acknowledgement_contract(
                         fifth_url not in saved["copy_markdown"]
                         and fifth_text not in saved["copy_markdown"]
                     )
-                    await _assert_ask_incident_archive(client, run, saved, foreign)
+                    if mode != "restart":
+                        await _assert_ask_incident_archive(client, run, saved, foreign)
+                for source, (_, expected_body) in zip(
+                    saved["sources"], CAPTURE_INCIDENT_SOURCES[:captured], strict=True
+                ):
+                    retained = await client.get(
+                        research_url + "/evidence/" + source["snapshot_id"]
+                    )
+                    assert (
+                        retained.status_code == 200
+                        and retained.json()["body"] == expected_body
+                    )
                 assert (
                     await client.get(workspace_url, headers=foreign)
                 ).status_code == 404

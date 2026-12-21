@@ -50,6 +50,7 @@ class MemoryLedger:
         digest,
         *,
         complete=False,
+        skip_browser=False,
         output=None,
     ):
         key = (run_id, identity)
@@ -66,6 +67,9 @@ class MemoryLedger:
                 raise OutcomeUnknownError("unacknowledged dispatch")
             return True, known
         self.operations[key] = (digest, None)
+        if skip_browser:
+            self.exclusions[key] = "skipped"
+            return True, {"ask_excluded": "skipped"}
         return False, None
 
 
@@ -618,3 +622,29 @@ async def test_optional_browser_not_started_after_four_sources(ledger):
     }
     assert await _run(ledger, adapters) == result
     assert calls == Counter((url, False) for url in SOURCES[:5])
+
+
+@pytest.mark.asyncio
+async def test_lost_lightweight_ack_does_not_skip_next_ranked_page(ledger):
+    calls = Counter()
+
+    async def search(**kwargs):
+        return {"rows": [{"url": url} for url in SOURCES[:6]]}
+
+    async def scrape(url, force_browser):
+        calls[url, force_browser] += 1
+        if url == SOURCES[4]:
+            raise TimeoutError()
+        return _response(
+            "Decisive sixth fact." if url == SOURCES[5] else "Other facts."
+        )
+
+    async def model(**kwargs):
+        assert "Decisive sixth fact." in kwargs["context"]
+        return {"content": "Decisive sixth fact. [5]"}
+
+    adapters = QuickAskAdapters(search, scrape, model)
+    result = await _run(ledger, adapters)
+    assert result["citations"] == [{"index": 5, "url": SOURCES[5]}]
+    assert await _run(ledger, adapters) == result
+    assert calls == Counter((url, False) for url in SOURCES[:6])

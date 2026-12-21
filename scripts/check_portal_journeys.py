@@ -30,6 +30,19 @@ def required_cases() -> dict[str, str]:
         cases[f"{NATIVE}[{owner}-{profile}-{engine}]"] = (
             f"{owner} {profile} save, reload, download, Run Again and delete"
         )
+    for mode in (
+        "slow",
+        "restart",
+        "transport",
+        "timeout",
+        "all_good",
+        "all_blocked",
+        "model_lost",
+        "search_lost",
+    ):
+        cases[f"test_portal_ask_capture_acknowledgement_contract[{mode}]"] = (
+            f"Ask capture and recovery via HTTP ({mode})"
+        )
     return cases
 
 

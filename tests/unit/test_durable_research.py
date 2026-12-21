@@ -427,3 +427,99 @@ def test_capture_decision_and_original_intent_survive_backup_restore(ledger):
     assert ledger.has_pending_dispatch(run.run_id)
     assert not ledger.has_pending_dispatch(run.run_id, exclude_ask_captures=True)
     ledger.save_ask_handoff(restored, "{}")
+
+
+def test_atomic_browser_skip_survives_reclaim_without_recording_dispatch(ledger):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    key = ledger._run_key(run.run_id)
+    ledger.redis.pexpire(key, 4000)
+    expected = (True, {"ask_excluded": "skipped"})
+    assert (
+        ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, skip_browser=True)
+        == expected
+    )
+    assert 0 < ledger.redis.pttl(key) <= 4000
+    durable = _raw_run(ledger, run.run_id)
+    assert _ASK_CAPTURE not in durable["operations"]
+    assert durable["capture_exclusions"] == {
+        _ASK_CAPTURE: {"input_digest": _INPUT_DIGEST, "reason": "skipped"}
+    }
+    assert not ledger.has_pending_dispatch(run.run_id)
+    with pytest.raises(DurableConflictError):
+        ledger.step(*ownership, _ASK_CAPTURE, "different-input")
+    with pytest.raises(DurableConflictError):
+        ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, complete=True, output={})
+
+    ledger.redis.delete(ledger._lease_key(run.run_id))
+    next_owner = ledger.claim(run.run_id, "worker-b")
+    recovered = (next_owner.run_id, next_owner.owner_id, next_owner.owner_generation)
+    assert ledger.step(*recovered, _ASK_CAPTURE, _INPUT_DIGEST) == expected
+    assert ledger.ask_acquisition_receipts(next_owner) == {}
+    ledger.save_ask_handoff(next_owner, "{}")
+
+
+@pytest.mark.parametrize("state", ["receipt", "owned_intent", "lost_intent"])
+def test_browser_skip_reuses_normal_begin_rules_for_existing_operations(ledger, state):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST)
+    if state == "receipt":
+        receipt = {"response": {"success": True}}
+        ledger.step(
+            *ownership, _ASK_CAPTURE, _INPUT_DIGEST, complete=True, output=receipt
+        )
+        expected = (True, receipt)
+    elif state == "owned_intent":
+        with pytest.raises(OutcomeUnknownError):
+            ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, skip_browser=True)
+        assert "capture_exclusions" not in _raw_run(ledger, run.run_id)
+        return
+    else:
+        ledger.redis.delete(ledger._lease_key(run.run_id))
+        next_owner = ledger.claim(run.run_id, "worker-b")
+        ownership = (
+            next_owner.run_id,
+            next_owner.owner_id,
+            next_owner.owner_generation,
+        )
+        expected = (True, {"ask_excluded": "unconfirmed"})
+    assert (
+        ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, skip_browser=True)
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("policy", "operation"),
+    [
+        ("durable-ask/1", _ASK_CAPTURE),
+        ("durable-ask/2", _SECOND_CAPTURE),
+        ("durable-ask/2", "ask:scrape:invalid:browser"),
+        ("durable-ask/2", "ask:model:1"),
+    ],
+)
+def test_atomic_skip_requires_the_current_ask_policy_and_browser_identity(
+    ledger, policy, operation
+):
+    run = _admit_ask(ledger, policy=policy)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    with pytest.raises(DurableConflictError):
+        ledger.step(*ownership, operation, _INPUT_DIGEST, skip_browser=True)
+    assert "capture_exclusions" not in _raw_run(ledger, run.run_id)
+
+
+def test_skips_count_toward_the_ledger_operation_limit(ledger):
+    run = _admit_ask(ledger)
+    ownership = (run.run_id, run.owner_id, run.owner_generation)
+    for number in range(71):
+        identity = f"ask:scrape:{number:064x}:browser"
+        assert ledger.step(*ownership, identity, _INPUT_DIGEST, skip_browser=True) == (
+            True,
+            {"ask_excluded": "skipped"},
+        )
+    assert ledger.step(*ownership, "ask:search", _INPUT_DIGEST) == (False, None)
+    with pytest.raises(DurableConflictError):
+        ledger.step(*ownership, _ASK_CAPTURE, _INPUT_DIGEST, skip_browser=True)
+    with pytest.raises(DurableConflictError):
+        ledger.step(*ownership, _SECOND_CAPTURE, _INPUT_DIGEST)

@@ -10,7 +10,8 @@ browser tier. With four confirmed sources, skip an optional browser fallback
 that has yet to start. Allow an already running fallback 250 ms to finish
 before excluding it and settling the local request. This is a grace period,
 not a new network timeout. Preserve ranked order and stop refilling when
-four sources survive with an exclusion. Empty context yields the saved
+four sources survive a batch with a browser exclusion. A lost lightweight
+request still allows the next ranked candidate within the existing bounds. Empty context yields the saved
 insufficient-evidence result without model dispatch.
 
 Keep the original Valkey intent. Record a separate exclusion under the

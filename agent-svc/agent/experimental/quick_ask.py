@@ -83,6 +83,8 @@ class QuickAskRecorder:
     unconfirmed: int = 0
     skipped: int = 0
     captured: int = 0
+    browser_exclusions: int = 0
+    stop_refill: bool = False
     optional: asyncio.Event = field(default_factory=asyncio.Event)
 
     async def _browser(self, dispatch: Dispatch, request: Payload) -> Payload:
@@ -118,7 +120,17 @@ class QuickAskRecorder:
         capture = self.policy == QUICK_ASK_POLICY and identity.startswith("ask:scrape:")
         step = (self.run_id, self.owner_id, self.generation, identity, digest)
         try:
-            replay, response = await asyncio.to_thread(self.ledger.step, *step)
+            browser = capture and request["force_browser"]
+            if browser and self.optional.is_set():
+                replay, response = await asyncio.to_thread(
+                    self.ledger.step, *step, skip_browser=True
+                )
+                if not replay:
+                    raise OutcomeUnknownError(
+                        "Optional capture decision was not recorded"
+                    )
+            else:
+                replay, response = await asyncio.to_thread(self.ledger.step, *step)
             if not replay:
                 if self._failed:
                     raise OutcomeUnknownError(
@@ -126,11 +138,8 @@ class QuickAskRecorder:
                     )
                 reason = None
                 try:
-                    if capture and request["force_browser"]:
-                        if self.optional.is_set():
-                            reason = "skipped"
-                        else:
-                            response = await self._browser(dispatch, request)
+                    if browser:
+                        response = await self._browser(dispatch, request)
                     else:
                         response = await dispatch(**request)
                 except (TimeoutError, httpx.TransportError) as exc:
@@ -147,17 +156,24 @@ class QuickAskRecorder:
                     winner = await asyncio.to_thread(
                         self.ledger.exclude_capture, *step, reason
                     )
-                    return winner if winner is not None else {"ask_excluded": reason}
-                if not isinstance(response, dict):
-                    raise OutcomeUnknownError("Ask adapter did not confirm an outcome")
-                # A positively received oversized outcome can fail
-                # durably, but cannot become truncated evidence.
-                encoded = json.dumps(response, separators=(",", ":"), allow_nan=False)
-                if len(encoded.encode("utf-8")) > MAX_OPERATION_RECEIPT_BYTES:
-                    response = {"ask_budget_exceeded": True}
-                await asyncio.to_thread(
-                    self.ledger.step, *step, output=response, complete=True
-                )
+                    response = (
+                        winner if winner is not None else {"ask_excluded": reason}
+                    )
+                else:
+                    if not isinstance(response, dict):
+                        raise OutcomeUnknownError(
+                            "Ask adapter did not confirm an outcome"
+                        )
+                    # A positively received oversized outcome can fail
+                    # durably, but cannot become truncated evidence.
+                    encoded = json.dumps(
+                        response, separators=(",", ":"), allow_nan=False
+                    )
+                    if len(encoded.encode("utf-8")) > MAX_OPERATION_RECEIPT_BYTES:
+                        response = {"ask_budget_exceeded": True}
+                    await asyncio.to_thread(
+                        self.ledger.step, *step, output=response, complete=True
+                    )
         except BaseException:
             if not self._failed:
                 self.failed_operation = identity.split(":")[1]
@@ -289,6 +305,8 @@ async def _capture(
             acquire,
         )
         if "ask_excluded" in receipt:
+            if tier == "browser":
+                recorder.browser_exclusions += 1
             if receipt["ask_excluded"] == "skipped":
                 recorder.skipped += 1
             elif receipt["ask_excluded"] == "unconfirmed":
@@ -356,13 +374,15 @@ async def _acquire_ordered(
             break
         # Settle every started dispatch before proceeding. A failure in one
         # slot must never make us cancel and later redispatch successful peers.
+        previous = recorder.browser_exclusions
         outcomes = await asyncio.gather(*batch, return_exceptions=True)
         for item in outcomes:
             if isinstance(item, BaseException):
                 raise item
             if item is not None:
                 survivors.append(item)
-        if recorder.optional.is_set() and (recorder.unconfirmed or recorder.skipped):
+        if recorder.optional.is_set() and recorder.browser_exclusions > previous:
+            recorder.stop_refill = True
             break
     return survivors
 
@@ -406,9 +426,7 @@ async def run_quick_ask(
     video = [url for url in urls if _is_video_platform_url(url)]
     captures = await _acquire_ordered(preferred, ASK_SOURCES, recorder, adapters.scrape)
     remaining = ASK_SOURCES - len(captures)
-    if remaining and not (
-        recorder.optional.is_set() and (recorder.unconfirmed or recorder.skipped)
-    ):
+    if remaining and not recorder.stop_refill:
         captures.extend(
             await _acquire_ordered(
                 video[: 2 * remaining], remaining, recorder, adapters.scrape

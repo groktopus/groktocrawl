@@ -264,6 +264,15 @@ return 1
 _STEP_SCRIPT = (
     _CAPTURE_EXCLUSION_LUA
     + """
+local function save_exclusion(record, key, identity, digest, reason)
+  record.capture_exclusions = record.capture_exclusions or {}
+  record.capture_exclusions[identity] = {input_digest=digest, reason=reason}
+  local encoded = cjson.encode(record)
+  if string.len(encoded) > 1048576 then return false end
+  redis.call('SET', key, encoded, 'KEEPTTL')
+  return true
+end
+
 local raw = redis.call('GET', KEYS[1])
 if not raw or redis.call('GET', KEYS[2]) ~= ARGV[1] then return {-1} end
 local record = cjson.decode(raw)
@@ -272,9 +281,17 @@ if record.state ~= 'running' or record.owner_id .. ':' .. record.owner_generatio
 end
 local identity, digest, action, policy = ARGV[2], ARGV[3], ARGV[4], ARGV[7]
 local capture = ask_capture(record, identity, policy)
+local skip = action == 'skip_browser'
+local url_key = capture and string.match(identity, '^ask:scrape:([0-9a-f]+):browser$')
+local browser_capture = url_key and string.len(url_key) == 64
+if skip then
+  if not browser_capture then return {-2} end
+  action = 'begin'
+end
 if action == 'exclude' and not capture then return {-2} end
 record.operations = record.operations or {}
 local prior = record.operations[identity]
+local retained_exclusion = (record.capture_exclusions or {})[identity]
 if prior then
   if prior.input_digest ~= digest then return {-2} end
   if prior.state == 'receipt' then
@@ -283,7 +300,7 @@ if prior then
   end
   if prior.state ~= 'dispatch_intent' then return {-2} end
   local exclusion = capture_exclusion(record, identity, prior, policy)
-  if (record.capture_exclusions or {})[identity] then
+  if retained_exclusion then
     if not exclusion or action == 'complete' then return {-2} end
     if action == 'exclude' then return {0} end
     return {1, cjson.encode({ask_excluded=exclusion})}
@@ -297,21 +314,30 @@ if prior then
   if recovering or action == 'exclude' then
     local reason = recovering and 'unconfirmed' or ARGV[5]
     if reason ~= 'unconfirmed' and reason ~= 'skipped' then return {-2} end
-    record.capture_exclusions = record.capture_exclusions or {}
-    record.capture_exclusions[identity] = {input_digest=digest, reason=reason}
-    local encoded = cjson.encode(record)
-    if string.len(encoded) > 1048576 then return {-2} end
-    redis.call('SET', KEYS[1], encoded, 'KEEPTTL')
+    if not save_exclusion(record, KEYS[1], identity, digest, reason) then return {-2} end
     if recovering then return {1, cjson.encode({ask_excluded=reason})} end
     return {0}
   end
   if action == 'begin' then return {2} end
 elseif action ~= 'begin' then return {-2}
+elseif retained_exclusion then
+  if not browser_capture or type(retained_exclusion) ~= 'table'
+    or retained_exclusion.input_digest ~= digest or retained_exclusion.reason ~= 'skipped' then
+    return {-2}
+  end
+  return {1, cjson.encode({ask_excluded='skipped'})}
 end
 if action == 'begin' then
   local count = 0
   for _ in pairs(record.operations) do count = count + 1 end
+  for skipped_identity in pairs(record.capture_exclusions or {}) do
+    if not record.operations[skipped_identity] then count = count + 1 end
+  end
   if count >= 72 then return {-2} end
+  if skip then
+    if not save_exclusion(record, KEYS[1], identity, digest, 'skipped') then return {-2} end
+    return {1, cjson.encode({ask_excluded='skipped'})}
+  end
   local intent = {input_digest=digest, state='dispatch_intent'}
   if capture then intent.owner_generation = record.owner_generation end
   record.operations[identity] = intent
@@ -603,10 +629,13 @@ class DurableResearchLedger:
         *,
         output: Any = None,
         complete: bool = False,
+        skip_browser: bool = False,
     ) -> tuple[bool, Any]:
-        """Persist intent before dispatch; reuse receipts, never replay ambiguity."""
+        """Record intent or an optional skip, or reuse an existing decision."""
         if not operation_id or len(operation_id) > 200:
             raise DurableResearchError("invalid operation identity")
+        if complete and skip_browser:
+            raise DurableResearchError("capture completion cannot skip dispatch")
         encoded = json.dumps(output, separators=(",", ":"), allow_nan=False)
         if len(encoded.encode()) > MAX_OPERATION_RECEIPT_BYTES:
             raise DurableResearchError("operation receipt exceeds byte budget")
@@ -616,7 +645,7 @@ class DurableResearchLedger:
             generation,
             operation_id,
             input_digest,
-            "complete" if complete else "begin",
+            "complete" if complete else "skip_browser" if skip_browser else "begin",
             encoded,
         )
 
