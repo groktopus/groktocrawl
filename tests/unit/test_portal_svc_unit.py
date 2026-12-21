@@ -574,7 +574,18 @@ def test_retained_workspace_uses_proxy_identity_and_rejects_untrusted_requests(
     mock.get.return_value = httpx.Response(200, json={"items": []})
     mock.request.return_value = httpx.Response(202, json={"state": "deleted"})
     with patch("portal.app.httpx.AsyncClient", return_value=mock):
-        assert client.get("/workspace", headers=forged).status_code == 200
+        shell = client.get("/workspace", headers=forged)
+        assert shell.status_code == 200
+        assert shell.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert 'integrity="sha384-' in shell.text
+        for route in ("/ask", "/ask/deep"):
+            response = client.post(
+                route,
+                data={"query": "private"},
+                headers={**forged, "Origin": "https://portal.test"},
+            )
+            assert response.status_code == 403
+        mock.stream.assert_not_called()
         assert client.get(workspace, headers=forged).status_code == 403
         assert (
             client.get(

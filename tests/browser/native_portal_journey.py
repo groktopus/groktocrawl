@@ -109,11 +109,6 @@ async def open_browser_owner(browser, origin, subject=None):
     async def local_only(route):
         if route.request.url.startswith(origin + "/"):
             await route.continue_()
-        elif route.request.url.endswith("/marked.min.js"):
-            await route.fulfill(
-                content_type="application/javascript",
-                body="window.marked = {parse: text => '<p>' + text + '</p>'};",
-            )
         else:
             await route.abort()
 

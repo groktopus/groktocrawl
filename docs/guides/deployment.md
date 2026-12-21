@@ -131,6 +131,15 @@ Access survives API-key and token rotation if the subject stays the same.
   remains in its original scope. The owner bridge supports retained research
   without granting access to caller-key session documents or attachments.
 
+Before upgrading an installation that allowed anonymous native durable API
+requests, drain outstanding work and take an isolated snapshot of the database,
+Valkey, archives and original configuration. Use the matching 1.2.1 reader on
+that private snapshot with provider access disabled to retrieve any needed
+anonymous results. Verify the saved reports and archive bytes before cutover.
+The bundled agent requires an identified owner for durable reads. A new API
+key or browser session cannot claim old shared anonymous records. Keep the
+snapshot private and never publish its anonymous reader.
+
 Disable the bridge in both services to close delegated access. Keep this
 version's legacy-job isolation while portal export jobs remain in Valkey. Before
 restoring an older agent without that isolation, close its public job and

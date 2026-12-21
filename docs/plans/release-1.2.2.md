@@ -58,8 +58,9 @@ and inform users through the release and upgrade notes.
    rehearse rollback. Use short PRs to main, no stabilization branch.
    Freeze the candidate at the reviewed Release Please PR head. Check the
    manifest moves from 1.2.1 to 1.2.2 and review generated claims by hand.
-   Requalify any changed candidate before merging the release PR, which
-   creates the tag and GitHub release.
+   Requalify changes before merging the release PR. Verify the immutable
+   images from the exact merge commit before authorizing a separate
+   publication of its tag and GitHub release.
 
 ## Configuration transition
 

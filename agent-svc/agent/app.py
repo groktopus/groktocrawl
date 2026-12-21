@@ -19,7 +19,6 @@ from common.research_config import (
     bundled_research,
     legacy_admission_restrictions,
     research_enabled,
-    research_exports_stopped,
 )
 
 from .analytics_exporter import start_analytics_exporter
@@ -472,7 +471,8 @@ def create_app() -> FastAPI:
             )
 
             target = app.state.output_service.artifact_destination
-            if target and not research_exports_stopped():
+            if target:
+                # Recovery of admitted preserve_html runs also needs offline storage.
                 from .experimental.offline_startup import start_offline
 
                 await start_offline(app, target)

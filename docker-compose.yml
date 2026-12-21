@@ -389,7 +389,11 @@ services:
         }
         printf 'research-postgres:5432:groktocrawl:groktocrawl:%s\n' "$$password" > /tmp/postgres.pgpass
         unset password
-        python -m common.portal_credentials
+        if ! python -m common.portal_credentials; then
+          echo "Portal delegation disabled. Restore the private owner credential and restart." >&2
+          unset PORTAL_RESEARCH_OWNER_TOKEN_FILE
+          export FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS=false
+        fi
         # Only the implicit Compose database gets automatic DDL. A runtime
         # DSN override must not inherit the empty bundled-mode sentinel.
         if [ -z "$$GROKTOCRAWL_MIGRATIONS" ]; then

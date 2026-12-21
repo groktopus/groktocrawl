@@ -146,8 +146,9 @@ async def test_queued_exports_wait_without_stalling_other_jobs(app, monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("destination", ["none", "text", "private"])
+@pytest.mark.parametrize("exports_stopped", ["0", "1"])
 async def test_app_preflight_is_optional_and_health_is_read_only(
-    destination, monkeypatch, tmp_path
+    destination, monkeypatch, tmp_path, exports_stopped
 ):
     import json
 
@@ -155,6 +156,7 @@ async def test_app_preflight_is_optional_and_health_is_read_only(
 
     from tests.service.test_output_destinations import settings
 
+    monkeypatch.setenv("GROKTOCRAWL_STOP_RESEARCH_EXPORTS", exports_stopped)
     monkeypatch.setenv("OUTPUT_TEST_KEY", "fixture")
     monkeypatch.setenv(
         "GROKTOCRAWL_OUTPUTS_JSON",

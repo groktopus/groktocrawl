@@ -128,7 +128,7 @@ class ResearchFixture:
         if url.path.endswith("/marked.min.js"):
             route.fulfill(
                 content_type="application/javascript",
-                body="window.marked = {parse: text => '<p>' + text + '</p>'};",
+                path=TEMPLATES.parent / "vendor" / "marked.min.js",
             )
             return
         if url.path in {"/ask", "/ask/deep"}:

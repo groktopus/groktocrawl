@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import (
+    FileResponse,
     HTMLResponse,
     PlainTextResponse,
     Response,
@@ -72,12 +73,26 @@ async def metrics():
     )
 
 
+@app.get("/assets/marked.min.js", include_in_schema=False)
+async def markdown_library():
+    return FileResponse(
+        Path(__file__).parent / "vendor" / "marked.min.js",
+        media_type="application/javascript",
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 @app.get("/workspace", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/run/{run_id}", response_class=HTMLResponse, include_in_schema=False)
 async def index(request: Request):
     return templates.TemplateResponse(
-        request=request, name="index.html", headers=PRIVATE_HEADERS
+        request=request,
+        name="index.html",
+        headers={
+            **PRIVATE_HEADERS,
+            "Content-Security-Policy": "frame-ancestors 'none'",
+            "X-Frame-Options": "DENY",
+        },
     )
 
 
@@ -113,7 +128,12 @@ def _proxy_error(content: str) -> bytes:
     return f"event: error\ndata: {json.dumps(event)}\n\n".encode()
 
 
-def _proxy_research(request: Request, url: str, payload: dict) -> StreamingResponse:
+async def _proxy_research(
+    request: Request, url: str, payload: dict
+) -> StreamingResponse:
+    if os.getenv("PORTAL_RESEARCH_PROXY_TOKEN_FILE"):
+        # Validate ingress before using the service key. Never forward proof.
+        await require_retained_owner(request)
     options = _research_options(request)
     _queries_counter.inc()
 
@@ -154,7 +174,7 @@ def _proxy_research(request: Request, url: str, payload: dict) -> StreamingRespo
 @app.post("/ask")
 async def ask(request: Request, query: str = Form(...), num_sources: int = Form(5)):
     """Stream grounded Q&A through the fixed agent endpoint."""
-    return _proxy_research(
+    return await _proxy_research(
         request,
         ANSWER_URL,
         {"query": query, "num_sources": num_sources, "stream": True},
@@ -164,7 +184,7 @@ async def ask(request: Request, query: str = Form(...), num_sources: int = Form(
 @app.post("/ask/deep")
 async def ask_deep(request: Request, query: str = Form(...)):
     """Stream deep research through the fixed agent endpoint."""
-    return _proxy_research(
+    return await _proxy_research(
         request, f"{BASE}/v2/agent", {"prompt": query, "stream": True}
     )
 

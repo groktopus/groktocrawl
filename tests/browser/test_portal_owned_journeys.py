@@ -35,12 +35,6 @@ class BrowserIngress:
         def respond(route):
             request = route.request
             url = urlsplit(request.url)
-            if url.path.endswith("/marked.min.js"):
-                route.fulfill(
-                    content_type="application/javascript",
-                    body="window.marked = {parse: text => '<p>' + text + '</p>'};",
-                )
-                return
             if f"{url.scheme}://{url.netloc}" != ORIGIN:
                 route.abort()
                 return

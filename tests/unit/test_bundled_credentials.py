@@ -70,3 +70,23 @@ def test_operator_file_never_falls_back_to_generated_password(tmp_path):
     (tmp_path / "operator").write_text("a" * 64)
     assert bootstrap(tmp_path, external=True).returncode == 0
     assert not (tmp_path / "password").exists()
+
+
+def test_broken_portal_key_disables_delegation_without_stopping_agent(tmp_path):
+    services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    command = services["agent-svc"]["command"][0]
+    start = command.index("if ! python -m common.portal_credentials")
+    end = command.index("fi\n", start) + 3
+    shell = command[start:end]
+    subprocess.run(
+        [
+            "/bin/sh",
+            "-ec",
+            "python() { return 1; }\n"
+            + shell
+            + 'test -z "$PORTAL_RESEARCH_OWNER_TOKEN_FILE"\n'
+            + 'test "$FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS" = false',
+        ],
+        env={"PORTAL_RESEARCH_OWNER_TOKEN_FILE": str(tmp_path / "owner")},
+        check=True,
+    )

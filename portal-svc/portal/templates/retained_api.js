@@ -102,11 +102,11 @@ function sourceLink(url, label) {
 }
 
 function renderAnswer(markdown, citations) {
-  if (!window.marked) return document.createTextNode(markdown);
   const references = new Map(citations.map(({index, url}) => [String(index), url]));
   const content = document.createElement('template');
   // Build fresh nodes with explicit attributes from the inert rendering.
-  content.innerHTML = window.marked.parse(markdown);
+  if (window.marked) content.innerHTML = window.marked.parse(markdown);
+  else content.content.append(document.createTextNode(markdown));
   function safeNode(node, linkCitations = true) {
     if (node.nodeType === Node.TEXT_NODE) {
       if (!linkCitations) return document.createTextNode(node.data);
