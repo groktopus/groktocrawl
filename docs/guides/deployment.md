@@ -55,27 +55,60 @@ GroktoCrawl `mcp-svc` does not need this key.
 
 Only expose or override internal service URLs when deliberately splitting the compose deployment. Persist Valkey and Qdrant volumes in production; the embedding model cache volume avoids repeated model downloads.
 
+### Upgrading the portal from 1.2.1
+
+Use the release's Compose file and matching images together. Preserve the
+project name, existing overrides, provider settings and credentials. Back up
+PostgreSQL, Valkey, archive data and secrets together. Standard Compose now
+starts PostgreSQL without a profile. It generates a password only for a fresh
+database. Keep `DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE` if you provisioned
+one previously. Restore missing credentials for an existing database before
+restarting. Never delete the volume to fix an authentication error.
+
+1. Keep your actual model URL, model name and credentials in place. The
+   bundled model fixture belongs to the development profile. External
+   PostgreSQL remains verify-only unless the operator selects automatic
+   migrations. Follow [ADR-0087](../adr/0087-automatic-additive-migrations.md).
+2. Review explicit stops and proxy overrides. Run `docker compose config --quiet`,
+   then `docker compose pull` and `docker compose up -d --wait` in the same
+   project. Keep a copy of the previous Compose file and image digests.
+3. Open the portal, submit Ask, reopen the saved result after a refresh and
+   compare Copy with the downloaded Markdown. Run Again incurs fresh provider
+   work. Verify history is private in a separate browser. Browser-only prompts
+   from older versions remain suggestions and cannot recover old answers.
+
+The default owner is a private browser session. Its HTTP-only cookie expires
+after 90 days. Ending the session, losing the cookie or switching browsers
+loses access to that history. Delete unwanted results before ending the
+session. Retention defaults to 30 days per result. The portal stores hashed
+session references in a private Valkey service with synchronous append-only
+persistence. Protect `portal_sessions`, `portal_credentials`,
+`research_credentials`, `research_postgres_data`, `valkey_data` and
+`offline_evidence`. Restoring older session backups can restore revoked
+access. Invalidate affected sessions before reopening ingress.
+
+Anyone with network access to an unprotected portal can start research.
+Restrict ingress to trusted users. Use TLS and set `PORTAL_PUBLIC_ORIGIN`
+to the external origin behind a reverse proxy. Session isolation does not
+authenticate people. Use the trusted proxy below for account-based history.
+
+For explicit Deep Research seed URLs, the scraper validates each public
+destination and redirect before connecting or uses the configured capture
+egress gateway. A standalone `SCRAPER_PROXY_URL` cannot enforce that policy,
+so seed requests fail closed with that configuration. Search-discovered
+sources continue to use the existing capture path.
+
 ### Portal with an authenticated agent API
 
-For a portal behind an authenticated reverse proxy, keep its container port private
-and mount the agent API credential as a read-only secret into `portal-svc`. Set
-`PORTAL_AGENT_API_KEY_FILE` in that container to the secret's path and
-`PORTAL_PUBLIC_ORIGIN` to the browser-facing origin (for example,
-`https://research.example.com`). The portal uses this credential only for Ask and
-Deep Research. By default, workspace requests use the caller's own credential.
-With a shared credential configured, submissions must include a matching Origin
-header. An unreadable or empty
-configured secret fails closed; omitting the file setting preserves local setups
-that run without API authentication.
-
-Do not enable the shared credential on a publicly reachable portal without
-authentication: anyone who can submit a portal request could run research under
-that credential. The agent API still requires its key; reverse-proxy login does
-not replace API authentication.
+If agent `API_KEY` is set, mount its credential read-only in the portal and
+set `PORTAL_AGENT_API_KEY_FILE` to that path. Retain authenticated ingress
+when granting this access. Keep credentials out of browser code. Direct
+durable API clients require their own configured API key. Each holder of
+a shared API key accesses the same caller scope.
 
 ### Retained portal research owner isolation
 
-The owner bridge is disabled by default. An authenticated ingress must assign
+For account-based access the authenticating ingress must assign
 each account a stable, opaque subject representing a unique issuer and subject
 pair. The value must contain 1–200 ASCII letters, digits, or `._~:-`. Use an
 immutable identity, such as an opaque account ID from the identity provider.
@@ -95,15 +128,23 @@ Access survives API-key and token rotation if the subject stays the same.
   printable ASCII characters without commas, separate from the agent API key.
   Keep all three credentials out of browser responses, logs and public routes.
 - Configure the agent API key, `PORTAL_AGENT_API_KEY_FILE` in the portal and the
-  exact browser-facing `PORTAL_PUBLIC_ORIGIN`. Enable
-  `FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS=true` in both services using a
-  deployment override with the private secret mounts. Mutations through the
+  exact browser-facing `PORTAL_PUBLIC_ORIGIN`. Preserve private secret mounts.
+  Configuring proxy mode disables browser-session fallback. Mutations through the
   portal require a matching browser Origin header. Disable caching at ingress
   for the workspace and delegated retained API responses.
 - Check workspace and known-ID access with two signed-in accounts using the
   same service key before admitting portal runs. Existing caller-key research
   remains in its original scope. The owner bridge supports retained research
   without granting access to caller-key session documents or attachments.
+
+Before upgrading an installation that allowed anonymous native durable API
+requests, drain outstanding work and take an isolated snapshot of the database,
+Valkey, archives and original configuration. Use the matching 1.2.1 reader on
+that private snapshot with provider access disabled to retrieve any needed
+anonymous results. Verify the saved reports and archive bytes before cutover.
+The bundled agent requires an identified owner for durable reads. A new API
+key or browser session cannot claim old shared anonymous records. Keep the
+snapshot private and never publish its anonymous reader.
 
 Disable the bridge in both services to close delegated access. Keep this
 version's legacy-job isolation while portal export jobs remain in Valkey. Before
@@ -250,12 +291,21 @@ See [ADR-0084](../adr/0084-provider-aware-barrier-diagnostics.md) and the
 
 ### Portal retained-mode rollback
 
-For a mode-specific rollback, disable the affected retained Ask or Deep Research
-admission switch. Set `FEATURE_PORTAL_RETAINED_RESEARCH_LEGACY_FALLBACK=true` in
-the portal to offer that mode as an explicit unsaved research action. It routes
-open discovery to the existing v2 service while saved results remain readable.
-Source restrictions require retained Deep Research. Failed or uncertain
-admissions retain their original submission path.
+Set `GROKTOCRAWL_STOP_RESEARCH=true` to pause new durable research.
+Append `_ASK` or `_DEEP` to that variable name for individual portal profiles.
+Use `GROKTOCRAWL_STOP_RESEARCH_EXPORTS=true` to stop private exports and
+downloads. Recreate the agent after changes. Keep the same portal and drain
+admitted jobs. See the [rollback runbook](../runbooks/portal-retained-research-rollback.md).
+
+Legacy explicit restrictions remain effective during the 1.2.x compatibility
+window. Review their purpose before removing them. The four core
+`FEATURE_EXPERIMENTAL_RESEARCH*` gates now pause admissions when disabled.
+Selecting demo runs stops live admissions in the bundled stack. The old
+`FEATURE_PORTAL_RETAINED_RESEARCH` disable pauses portal admissions. Its
+`_OWNERS`, `_PRESENTATION`, `_ASK`, `_DEEP`, `_ASK_STREAM` and
+`_WHOLE_RUN_EXPORTS` variants and `FEATURE_PORTAL_ASK_BACKGROUND_SAVE`
+restrict the corresponding capabilities. The legacy fallback selector is
+retired. No setting selects another home page.
 
 ### Portal presentation storage and history
 
@@ -265,10 +315,8 @@ navigation. The portal reports missing source bodies as incomplete evidence.
 Direct offline-export API requests keep their existing format defaults.
 
 
-`FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION` defaults to false. When enabled
-in the agent, the startup runner verifies the optional PostgreSQL presentation v1
-extension before serving portal history. Core schema 16 and the four native
-research feature flags are required. A failure is visible as
+The bundled agent verifies the PostgreSQL presentation v1 extension and
+core schema 16 before serving portal history. A failure is visible as
 `portal_presentation_schema` in agent health. Caller-key routes continue serving
 their existing artifact views.
 

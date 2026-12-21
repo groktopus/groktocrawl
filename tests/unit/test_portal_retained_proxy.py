@@ -1,8 +1,7 @@
 """Contracts for the fixed-destination retained research portal facade."""
 
 import json
-import sys
-from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 from fastapi.testclient import TestClient
@@ -13,7 +12,6 @@ from portal.app import app
 def test_retained_home_and_proxy_default_off(monkeypatch):
     monkeypatch.delenv("FEATURE_PORTAL_RETAINED_RESEARCH", raising=False)
     client = TestClient(app)
-    assert 'id="searchForm"' in client.get("/").text
     response = client.get("/research/api/workspace")
     assert response.status_code == 404
     assert response.headers["Cache-Control"] == "private, no-store"
@@ -26,10 +24,10 @@ def test_retained_proxy_contracts(monkeypatch):
         "X-GroktoCrawl-Portal-Subject": "fixture-owner",
         "X-GroktoCrawl-Portal-Token": "fixture-owner-token",
     }
-    monkeypatch.setitem(
-        sys.modules,
-        "portal.retained_owner",
-        SimpleNamespace(require_retained_owner=lambda _request: dict(owner)),
+    monkeypatch.setattr(
+        retained_proxy.retained_owner,
+        "require_retained_owner",
+        AsyncMock(side_effect=lambda _request: dict(owner)),
     )
     requests = []
 
@@ -59,15 +57,6 @@ def test_retained_proxy_contracts(monkeypatch):
         lambda **options: original(transport=httpx.MockTransport(upstream), **options),
     )
     client = TestClient(app)
-    response = client.get("/")
-    assert response.status_code == 200
-    assert 'id="researchForm"' in response.text
-    assert response.headers["Cache-Control"] == "private, no-store"
-    assert owner["Authorization"] not in response.text
-    assert 'data-legacy-fallback="false"' in response.text
-    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_LEGACY_FALLBACK", "true")
-    assert 'data-legacy-fallback="true"' in client.get("/").text
-
     key = {"Idempotency-Key": "test-key"}
     admission = {"objective": "Question", "profile": "ask"}
     response = client.post(

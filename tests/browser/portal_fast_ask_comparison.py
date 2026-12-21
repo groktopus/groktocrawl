@@ -1,4 +1,4 @@
-"""Compare the fresh v2 and retained Fast Ask browser paths on frozen twins."""
+"""Compare the v2 Ask API and the retained portal on frozen provider twins."""
 
 import asyncio
 import json
@@ -8,14 +8,15 @@ from importlib import import_module
 from pathlib import Path
 from time import perf_counter
 from urllib.parse import urlsplit
-from uuid import uuid4
 
+import httpx
 import pytest
 from agent.rate_limiter import DisabledRateLimiter
 from agent.routes.agent import router as v2_router
-from playwright.async_api import async_playwright, expect
+from playwright.async_api import async_playwright
 from portal import retained_proxy
 
+from common.portal_owner import PROXY_TOKEN_HEADER, SUBJECT_HEADER
 from evals.answer_evals import grading, harness, portal_baseline
 from evals.answer_evals.provenance import get_commit_sha
 from tests.browser import native_portal_journey as journey
@@ -25,120 +26,52 @@ from tests.browser import portal_profile_qualification as qualification
 durable_apps = qualification.durable_apps
 provider_twin = qualification.provider_twin
 
-STAGES = (*timing.STAGES, "first_sources")
-PRIMARY = ("first_content", "usable_answer")
 FIXTURE_DEADLINE_SECONDS = 18
-BROWSER_LEGACY_PROBE = """
-() => {
-    const answer = document.querySelector('#answer');
-    const actions = document.querySelector('#resultActions');
-    const copy = document.querySelector('#copy');
-    window.legacyTiming = {};
-    document.querySelector('#researchForm').addEventListener('submit', () => {
-        window.legacyTiming.submit = performance.now();
-    }, {capture: true, once: true});
-    const capture = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (!answer.textContent.trim() || document.visibilityState !== 'visible') return;
-        window.legacyTiming.first_content ??= performance.now();
-        if (!actions.hidden && !copy.disabled) window.legacyTiming.usable_answer ??= performance.now();
-    }));
-    new MutationObserver(capture).observe(answer, {childList: true, subtree: true});
-    new MutationObserver(capture).observe(actions, {attributes: true});
-
-}
-"""
 
 
-async def measure_v2(browser, origin, case, twin):
-    context, page = await journey.open_browser_owner(
-        browser, origin, "legacy-timing-" + uuid4().hex
-    )
-    await page.add_init_script(timing.SOURCE_PAINT)
+async def measure_v2(origin, case, twin):
     twin.select(case)
     started = perf_counter()
-    metrics = dict.fromkeys(STAGES)
     citation_digest = None
+    first = None
+    usable = None
     failure = None
     try:
-        async with asyncio.timeout(FIXTURE_DEADLINE_SECONDS):
-            await page.goto(origin)
-            await page.get_by_role("textbox", name="Research question").fill(
-                case["query"]
+        async with (
+            asyncio.timeout(FIXTURE_DEADLINE_SECONDS),
+            httpx.AsyncClient(
+                base_url=origin,
+                headers={
+                    "Origin": origin,
+                    PROXY_TOKEN_HEADER: journey.PROOF,
+                    SUBJECT_HEADER: "fast-ask-comparison",
+                },
+                trust_env=False,
+            ) as client,
+        ):
+            result, first = await qualification._stream_incumbent(
+                client, case, "ask", started
             )
-            submit = page.get_by_role("button", name="Ask without saving", exact=True)
-            await expect(submit).to_be_enabled()
-            await page.evaluate(BROWSER_LEGACY_PROBE)
-            started = perf_counter()
-            await submit.click()
-            await page.wait_for_function(
-                "window.legacyTiming.usable_answer !== undefined", timeout=0
-            )
-            copied = await journey.copy_result(page)
-            # Read the same rendered links and clipboard the user receives.
-            # The legacy parser is private to the page's ES module.
-            sources = await page.locator("#sources li").evaluate_all(
-                """rows => rows.map(row => ({
-                    index: row.value,
-                    url: row.querySelector('a').getAttribute('href'),
-                    title: row.textContent
-                }))"""
-            )
-            result = {
-                "protocol": {"status": 200, "success": True},
-                "answer": copied.partition("\n\n## Sources\n")[0],
-                "sources": sources,
-                "citations": [
-                    {"index": row["index"], "url": row["url"]} for row in sources
-                ],
-            }
-            assert copied.strip()
+            assert result["protocol"]["success"]
             assert all(
                 grading.GRADERS[grader](result, case)["pass"]
                 for grader in grading.applicable_graders(case)
             )
+            usable = qualification._milliseconds(started)
             citation_digest = timing.citation_mapping_digest(result["citations"])
     except Exception as exc:
         failure = type(exc).__name__
-    finally:
-        elapsed_ms = round((perf_counter() - started) * 1000, 3)
-        observed = await page.evaluate("""() => ({
-            ...window.legacyTiming, first_sources: window.firstSourcePaint
-        })""")
-        if "submit" in observed:
-            for stage in (*PRIMARY, "first_sources"):
-                if observed.get(stage) is not None:
-                    metrics[stage] = round(observed[stage] - observed["submit"], 3)
-        await context.close()
-    if failure:
-        metrics["usable_answer"] = None
     return {
-        "browser_ms": metrics,
+        "http_ms": {"first_content": first, "usable_answer": usable},
         "citation_mapping_digest": citation_digest,
         "provider_calls": dict(twin.calls),
         "failure": failure,
-        "elapsed_ms": elapsed_ms,
+        "elapsed_ms": qualification._milliseconds(started),
     }
 
 
 def summarize(pairs):
-    stages = {
-        arm: {
-            stage: qualification._percentiles(
-                [pair[arm]["browser_ms"][stage] for pair in pairs]
-            )
-            for stage in STAGES
-        }
-        for arm in ("fresh_v2", "fast_ask")
-    }
-    ratios = {}
-    for stage in PRIMARY:
-        ratios[stage] = {}
-        for quantile in ("p50", "p95"):
-            fast = stages["fast_ask"][stage][quantile]
-            legacy = stages["fresh_v2"][stage][quantile]
-            ratios[stage][quantile] = (
-                round(fast / legacy, 3) if fast is not None and legacy else None
-            )
+    first = ("first_content", "usable_answer")
     save_lag = qualification._percentiles(
         [pair["fast_ask"]["save_lag_ms"] for pair in pairs]
     )
@@ -152,20 +85,20 @@ def summarize(pairs):
     )
     return {
         "trials": pairs,
-        "browser_ms": stages,
-        "latency_ratio": ratios,
+        "fresh_v2_http_ms": {
+            stage: qualification._percentiles(
+                [pair["fresh_v2"]["http_ms"][stage] for pair in pairs]
+            )
+            for stage in first
+        },
+        "fast_ask_browser_ms": {
+            stage: qualification._percentiles(
+                [pair["fast_ask"]["browser_ms"][stage] for pair in pairs]
+            )
+            for stage in timing.STAGES
+        },
         "save_lag_ms": save_lag,
         "invariants_pass": invariants,
-        "fixture_targets_met": (
-            invariants
-            and all(
-                ratio is not None and ratio <= 1.10
-                for stage in ratios.values()
-                for ratio in stage.values()
-            )
-            and save_lag["p95"] is not None
-            and save_lag["p95"] <= 5000
-        ),
     }
 
 
@@ -226,13 +159,7 @@ async def test_fast_ask_comparison(
     native.state.semantic_url = "http://semantic-disabled.invalid"
     native.state.research_memory = None
     portal_module = import_module("portal.app")
-    journey.configure_sign_in(monkeypatch, tmp_path)
-    for flag in (
-        "PORTAL_RETAINED_RESEARCH_LEGACY_FALLBACK",
-        "PORTAL_RETAINED_RESEARCH_ASK_STREAM",
-        "PORTAL_ASK_BACKGROUND_SAVE",
-    ):
-        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    journey.configure_sign_in(monkeypatch, tmp_path, native.state.valkey_url, "proxy")
     monkeypatch.setenv("GROKTOCRAWL_PORTAL_TIMING_FIXTURE", "1")
     timing.capture_stages(monkeypatch, caplog)
     original_forward = retained_proxy._forward
@@ -264,10 +191,6 @@ async def test_fast_ask_comparison(
                     order = ("fresh_v2", "fast_ask")
                     for arm in order if repeat % 2 == 0 else reversed(order):
                         retained = arm == "fast_ask"
-                        monkeypatch.setenv(
-                            "FEATURE_PORTAL_RETAINED_RESEARCH_ASK",
-                            "true" if retained else "false",
-                        )
                         pair[arm] = (
                             await timing.measure(
                                 browser,
@@ -278,14 +201,13 @@ async def test_fast_ask_comparison(
                                 deadline=FIXTURE_DEADLINE_SECONDS,
                             )
                             if retained
-                            else await measure_v2(browser, origin, case, provider_twin)
+                            else await measure_v2(origin, case, provider_twin)
                         )
                     pairs.append(pair)
                 entry = summarize(pairs)
                 entry["fixture_digest"] = harness.canonical_case_hash(case)
                 report["cases"][case["id"]] = entry
 
-                monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK", "true")
                 entry["save_contention"] = await measure_contention(
                     browser, origin, case, provider_twin, caplog, native.state
                 )

@@ -331,7 +331,7 @@ async def test_paired_portal_profile_qualification(
     native.state.max_searches_per_request = 5
     native.state.semantic_url = "http://semantic-disabled.invalid"
     native.state.research_memory = None
-    journey.configure_sign_in(monkeypatch, tmp_path)
+    journey.configure_sign_in(monkeypatch, tmp_path, native.state.valkey_url, "proxy")
     portal_module = import_module("portal.app")
     groups = {}
     async with (

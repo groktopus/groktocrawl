@@ -1,104 +1,53 @@
-# Portal research qualification and incumbent baseline
+# Portal release checks and historical measurements
 
-Tracking [#854](https://github.com/groktopus/groktocrawl/issues/854) and rollout
-[#863](https://github.com/groktopus/groktocrawl/issues/863). The coordinating
-maintainer owns the criteria and promotion decision. The criteria below were
-frozen before changes to research execution. Follow
-[ADR-0076](../adr/0076-bound-research-loop-evaluation.md) and retain the existing
-[answer evaluation suite](../../evals/README.md) and canonically pinned verdicts.
+Revised 2026-12-21 for [ADR-0092](../adr/0092-retain-portal-research.md).
+The large live comparison proposed in [#854](https://github.com/groktopus/groktocrawl/issues/854)
+and [#863](https://github.com/groktopus/groktocrawl/issues/863) is retired.
+This replaces the earlier activation criteria prospectively. All recorded
+fixture results and failures below retain their original meaning.
 
-## Comparison contract
+## Release checks
 
-**Hypothesis.** Both modes can save and reopen the exact answer and
-permitted evidence with zero provider work during reads. Retained Ask can
-complete without a material latency or quality regression or extra model work
-for durability. Deep can meet the durable time budget and preserve grounded
-coverage. A violation of any hard invariant disproves the applicable
-promotion claim.
+Routine releases require **zero live-provider benchmark attempts**. Use
+existing CI with isolated search, acquisition and model services. Exercise
+the real application path, browsers and stores. Select cases by affected
+behavior. For 1.2.2 run the [full default and upgrade matrix](../plans/release-1.2.2.md#release-evidence)
+because the default execution and ownership paths both change.
 
-**Fixture requirement.** Match the broad pinned grader verdicts exactly,
-including the intentional miscitation failure, and pass both portal fixture
-cases per mode in the ASGI measurement profile. Runtime candidates must also
-pass API, owned-store, two-browser and interruption cases. The fixture
-evaluation confirms transport, task mechanics and deterministic grading. Live
-provider behavior needs a separate comparison.
-
-**Live comparison unit.** For each mode use 420 held-out question/site clusters
-with three baseline/candidate pairs each in cold and warm strata. Test at
-concurrency one, counterbalance baseline/candidate order, and resample clusters
-with their repeated pairs together. Use separate held-out questions and sites,
-unavailable to candidate authors, with the panel assigned before testing.
-Cover grounded single-source and multi-source cases, conflicting/insufficient
-evidence, and source restrictions where both arms support them. Measure new
-acquisition in both strata. Cold starts with fresh worker/client connections
-and empty acquisition caches. Warm repeats a preregistered seeded service and
-cache condition without answer replay. Record started attempts, any leakage,
-timeouts and exclusions. If a mode adds a control unavailable on the incumbent,
-prove its semantics as a categorical capability case rather than treating it
-as paired performance data.
-
-**Comparison environment.** Match query, allowed corpus/receipts, model and
-sampling configuration, deployment resources, limits on equivalent operations
-and concurrency. Freeze the fixture and evaluator digests, exact revisions,
-environment and budgets before measurement. Pin model/provider and evidence
-settings to separately authorized infrastructure. Retain sanitized usage and
-aggregate timings only. Stratum, planned sample size and denominators form
-part of the evidence. Unknown provider outcomes remain in the attempted count.
-If source drift or mismatched prerequisites undermine pairing, mark the
-comparison inconclusive. Budget 1,260 attempts per arm per stratum,
-2,520 per arm in each mode. Resource and payment authorization are separate
-operator decisions. There were no paid probes in PR 1.
-
-**Timing.** Measure from portal submission to first meaningful content-bearing
-progress and to a complete usable answer with correct citations and the
-candidate's saved-result acknowledgment. Include portal and required store
-overhead and report p50/p95 by mode and stratum. A placeholder or HTTP status
-does not count as progress. Report terminal failures by class and elapsed
-time. Use observation deadlines of 180 seconds for Ask and 300 seconds for Deep
-from submission in both arms. Treat a run with no usable answer by the frozen lane deadline as
-deadline-censored for availability and rank it after every usable latency;
-a censored p95 cannot support promotion. Preserve completion counts. Benchmark
-Ask against the current fresh portal `/v2/answer` stream, Deep against the
-current fresh `/v2/agent` stream. Deep also reports time from durable admission
-to terminal state against policy's five-minute execution deadline.
-
-**Decision rule.** For each mode, report paired effect sizes with simultaneous
-one-sided 95% bounds across its primary comparisons and predeclared slices.
-Partition the panel into three disjoint groups of 140 clusters each
-(single-source, multi-source and conflicting or insufficient evidence).
-Use a Bonferroni tail probability of 0.05/36 for each bound, covering four
-quality measures across both strata for the full panel and three groups,
-plus four Ask latency comparisons. Use the same conservative cutoff for Deep.
-Count a cluster as adverse if any repeat worsens the relevant discrete outcome.
-With zero adverse clusters the exact upper bounds are
-`1 - (0.05/36)^(1/n)`, or 1.55% overall and 4.59% per group. The initial
-100-cluster proposal could not clear 2% even with zero adverse cases.
-This correction precedes any live measurements and grants no spending authority.
-Use cluster bootstrap with order blocks retained and a fixed seed recorded
-before execution. For discrete rare events, also check conservative exact
-one-sided bounds for adverse cluster discordance. An all-ties bootstrap does
-not establish arbitrarily small regression. Missing labels, disputed support
-or wide intervals mean hold. Report absolute seconds against Ask's 1–3 second
-design goal. Deep has its own deadline and quality gate.
-
-| Measure | Required result |
+| Change | Required proof |
 |---|---|
-| Ask usable completion latency | Simultaneous upper bound of candidate/incumbent p50 and p95 ratios at or below 1.10, cold and warm separately. |
-| Deep execution deadline | All admitted runs respect the five-minute execution deadline to the terminal decision. Report complete usable answer latency against the incumbent separately. |
-| Both modes' completion, required-fact coverage, citation support and source fidelity | Upper bound on paired decline at most 2 percentage points overall and 5 points in each preregistered slice. Calibrated blind reviewers use frozen evidence, citations and required facts. Count justified abstention separately from execution failure. |
-| Severe errors | Any materially false high-impact claim, materially misleading source omission or wrong-source citation for a material claim blocks. |
-| Ask work | No planning/review for retention and no additional model calls for retention. Report all search, scrape, browser, readiness and model operations, retries, tokens, and normalized serving cost. |
-| Both modes' hard invariants | No foreign data or mutations, no unsafe source scope substitution, no ambiguous provider replay, no repeated dispatch on lost admission responses, zero provider calls on reads/downloads, exact durable publication, and Copy/ZIP byte equality. |
+| Portal or execution | Run the existing grounded and no-evidence Ask cases and grounded and conflicting Deep cases for affected modes. Verify the expected answer or justified abstention, required facts, citation targets and source fidelity. Preserve the [pinned grader verdicts](../../evals/README.md), including detection of the intentional miscitation. |
+| Delivery or persistence | Check both browsers, pending and failed saves, interruption, restart, cancellation, expiry, deletion races and exact saved answer, Copy and ZIP bytes. Never report saved before commit. |
+| Identity, defaults or routing | Test two owners sharing a service key, denial of foreign access and mutations, restricted sources, fresh installs and populated upgrades. Reject silent scope changes. |
+| Dispatch or recovery | Assert zero provider work on reads and downloads, no extra model work for retention, no replay of ambiguous operations and one fresh run per explicit Run Again, including a lost response and retry. Preserve the original. |
 
-Include pending, running, complete, abstained, failed, expired, deleted and
-unknown states. Inject disconnect, restart, interrupted commit, cancellation,
-download/delete races and two owners sharing one service key. A successful
-Run again spends work exactly on that explicit admission, including
-transport retry with the same key, and preserves the previous answer and ZIP.
-Run candidate and combined composition against the same untouched incumbent.
-A quality or ownership failure cannot be averaged away by latency. Approval
-of candidate implementation leaves per-mode staging and activation decisions
-with the maintainer.
+Record the candidate digest, selected cases, failures, timeouts and provider
+counts. A missing required case, wrong answer against the fixture, material
+citation error, lost result, unexpected dispatch, isolation failure or broken
+execution deadline blocks release. Fix and retest. Exercise the five-minute
+Deep execution limit with controlled time. Keep existing browser timing and
+save-lag reports as diagnostics. Investigate slow cases with traces and add a
+focused regression test for a confirmed fault. A noisy fixture percentile
+alone cannot establish a production regression or a speedup.
+
+## Focused investigations
+
+For research-loop changes follow [ADR-0076](../adr/0076-bound-research-loop-evaluation.md)
+with cases chosen for the changed behavior. Start with a reproducible failure,
+a negative control and the smallest relevant replay set. Preserve the baseline,
+expected outcome, workload limits and failed attempts. Use existing sanitized
+evidence first. Do not make a broad quality, cost or latency claim from a small
+sample.
+
+Only investigate live behavior when a specific unresolved question needs it
+and the provider use is authorized. Start with one case. Set a stop condition,
+time, token and cost limits before dispatch. Cap the entire investigation at
+20 live research attempts across modes, versions, retries, failures and
+unknown outcomes combined. Stop as soon as the question is answered or any
+limit is reached. Never split work into batches to evade the cap. This ceiling
+is neither a quota nor a release prerequisite. If evidence remains inconclusive,
+report the uncertainty, narrow the claim or improve the offline reproduction.
+A known product defect stays open until fixed. Do not expand the pool.
 
 ## Isolated incumbent measurement
 
@@ -126,7 +75,7 @@ before that point. The terminal column times the portal emitting the complete
 response containing `done`. Timings are diagnostic milliseconds. The probe
 does not load a browser or a proxy over a real network, measure separate
 deployment cache strata, or exercise Valkey/PostgreSQL, ZIP or private
-identity. It cannot establish the production latency gate.
+identity. It cannot establish production latency.
 
 | Pinned case | First agent progress p50 / p95 (ms) | Portal terminal p50 / p95 (ms) | Search / scrape / model HTTP calls | Completion |
 |---|---:|---:|---:|---:|
@@ -208,8 +157,7 @@ native stores and uploads the aggregate `portal-profile-timing-evidence`.
 It includes the tested revision, case digests, usable counts and timings,
 terminal failure classes, and provider call counts. Unusable observations
 rank after usable ones. Fixture measurements exclude browser paint, live
-model latency, token economics and the independent cold/warm held-out
-panel.
+model latency and token economics.
 
 ## Bounded replay follow-up
 
@@ -265,18 +213,16 @@ counts. All five grounded retained Ask attempts delivered after two
 replays and two workspace reads, with zero status polling requests.
 Grounded Ask's time from admission to publication was 83.7 / 90.1 ms.
 The preceding fixture run observed 203.9 / 205.3 ms to deliver that
-answer to the client. The held-out promotion criteria remain in effect.
+answer to the client.
 
-### Activation decision
+### Historical decision
 
-| Capability | Decision and evidence |
-|---|---|
-| Retained Ask admission | **Hold.** The paired fixture exercised successful publication and abstention with the same provider calls as the incumbent. Promotion requires the frozen held-out Ask latency bounds and quality evidence. |
-| Retained Deep admission | **Hold.** The paired fixture exercised audited publication and a source-backed abstention. Promotion requires the held-out Deep quality and five-minute terminal-window evidence. |
-| Retained history and whole-run ZIP | Follow the independent owner, storage, expiry and archive checks in the [capability map](../plans/portal-retained-research-contracts.md). Use the [rollback runbook](../runbooks/portal-retained-research-rollback.md) to close admissions while preserving authorized reads and draining compatible workers. |
-
-The maintainer owns each activation decision. No paid calls or live
-promotion measurements were performed.
+Both modes were held under the earlier criteria. Ask exercised successful
+publication and abstention with unchanged provider counts. Deep exercised
+audited publication and source-backed abstention. No paid calls or live
+promotion measurements were performed. Apply the release checks above to
+new candidates. See the [capability map](../plans/portal-retained-research-contracts.md)
+and [rollback runbook](../runbooks/portal-retained-research-rollback.md).
 
 ## Fast Ask timing contract
 
@@ -305,18 +251,8 @@ require `GROKTOCRAWL_PORTAL_TIMING_FIXTURE=1` for the isolated fixture.
 Keep queries, source text, tokens, URLs and owner identifiers out of timing
 records.
 
-Use the existing held-out panel, strata, censoring, provider accounting
-and quality requirements for promotion. The independent Ask proposals
-require the upper bounds on both p50 and p95 ratios against fresh v2 to be
-at most 1.10 for first content and for usable answer, in both cold and warm
-strata. Use simultaneous one-sided 95% bounds with Bonferroni correction
-across these eight latency comparisons, four existing usable-latency
-comparisons shared with that contract, and the existing 32 quality
-comparisons (40 distinct comparisons). The separate proposed save criterion
-is p95 lag at most five seconds under normal load, with any missing save an
-unsuccessful observation. Include no-evidence and background-saturation
-results, report Deep independently, and preserve the original combined
-qualification. Failed and deadline-censored attempts remain in denominators.
+Report first content, usable answer and save lag independently. Include
+no-evidence cases, saturation, failures and timeouts in the report.
 
 The browser A/A diagnostic uses the frozen grounded Ask and no-evidence
 Ask cases. It runs five order-balanced pairs per case per browser with fresh
@@ -357,5 +293,4 @@ The report includes censored attempts, paired raw observations, p50/p95 ratios,
 absolute save lag and a fixture-target verdict. The browser's one-frame timing
 resolution and loopback latency can dominate relative percentages. Latency
 thresholds in this fixture report are diagnostic. Citation, provider,
-transport, archive and save-queue assertions gate the fixture run. Live
-qualification still uses the held-out contract above.
+transport, archive and save-queue assertions gate the fixture run.

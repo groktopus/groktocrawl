@@ -9,6 +9,8 @@ from typing import Any
 
 import psycopg
 
+from common.research_config import bundled_research
+
 from .export_jobs import sweep_exports
 from .migration_runner import migrate
 from .offline_schema import OFFLINE_V1
@@ -49,6 +51,20 @@ async def start_offline(app: Any, target: Any) -> None:
     tracker = state.task_tracker
     shutdown = tracker.shutdown_event
     state.offline_ready = False
+    if bundled_research():
+        if not getattr(state, "research_core_ready", False):
+            state.offline_detail = (
+                "Verify the research database before opening private archives."
+            )
+            return
+        try:
+            await asyncio.to_thread(target.verify_directory)
+        except OSError as exc:
+            state.offline_detail = "Check write access and space in the private archive directory, then restart."
+            logger.warning(
+                "Archive directory unavailable, error=%s", type(exc).__name__
+            )
+            return
     if mode not in ("auto", "verify") or not dsn:
         state.offline_detail = (
             "Set a research DSN and migration mode auto or verify, then restart"

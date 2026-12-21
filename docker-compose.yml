@@ -9,13 +9,45 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+  portal-sessions:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "always"]
+    networks: [portal_private]
+    volumes:
+      - portal_sessions:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
   research-postgres:
     image: pgvector/pgvector@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
     restart: unless-stopped
-    profiles:
-      - durable-research
-      - pgvector-only
+    # Only an empty database may acquire a new generated credential.
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        if [ -n "$$OPERATOR_PASSWORD" ]; then
+          test -s "$$POSTGRES_PASSWORD_FILE" || { echo "Empty PostgreSQL password file" >&2; exit 1; }
+        else
+          export POSTGRES_PASSWORD_FILE=/run/research-credentials/password
+          if [ ! -e "$$POSTGRES_PASSWORD_FILE" ]; then
+            if [ -n "$$(ls -A "$$PGDATA")" ]; then
+              echo "Restore PostgreSQL credentials for the existing database" >&2
+              exit 1
+            fi
+            key=$$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
+            test "$${#key}" -eq 64
+            printf '%s' "$$key" > "$$POSTGRES_PASSWORD_FILE.tmp"
+            mv "$$POSTGRES_PASSWORD_FILE.tmp" "$$POSTGRES_PASSWORD_FILE"
+          fi
+          test "$$(wc -c < "$$POSTGRES_PASSWORD_FILE")" -eq 64
+        fi
+        exec docker-entrypoint.sh postgres
     environment:
+      OPERATOR_PASSWORD: ${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:+provided}
       POSTGRES_DB: groktocrawl
       POSTGRES_USER: groktocrawl
       POSTGRES_PASSWORD_FILE: /run/secrets/research_postgres_password
@@ -24,6 +56,7 @@ services:
       - research_postgres_password
     volumes:
       - research_postgres_data:/var/lib/postgresql/data
+      - research_credentials:/run/research-credentials
       - ./agent-svc/agent/experimental/migrations:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
@@ -244,11 +277,16 @@ services:
       - indexing
       - durable-research
       - pgvector-only
-    entrypoint: ["/bin/sh", "-c"]
+    entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         umask 077
-        password=$$(cat /run/secrets/research_postgres_password)
+        password_file=/run/secrets/research_postgres_password
+        if [ -z "$$OPERATOR_PASSWORD" ]; then password_file=/run/research-credentials/password; fi
+        password=$$(cat "$$password_file") || {
+          echo "Research database credentials unavailable. Check the mounted secret or restore the credential volume." >&2
+          password=
+        }
         printf 'research-postgres:5432:groktocrawl:groktocrawl:%s\n' "$$password" > /tmp/postgres.pgpass
         unset password
         exec uvicorn app:app --host 0.0.0.0 --port 8003
@@ -286,9 +324,11 @@ services:
       - PGVECTOR_SHADOW_TIMEOUT_SECONDS=${PGVECTOR_SHADOW_TIMEOUT_SECONDS:-2}
       - PGVECTOR_SHADOW_DSN=${PGVECTOR_SHADOW_DSN:-postgresql://groktocrawl@research-postgres:5432/groktocrawl}
       - PGVECTOR_SHADOW_BACKFILL_BATCH_SIZE=${PGVECTOR_SHADOW_BACKFILL_BATCH_SIZE:-256}
+      - OPERATOR_PASSWORD=${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:+provided}
       - PGPASSFILE=/tmp/postgres.pgpass
     volumes:
       - hf-cache:/root/.cache/huggingface
+      - research_credentials:/run/research-credentials:ro
     depends_on:
       qdrant:
         condition: service_healthy
@@ -337,13 +377,23 @@ services:
       args:
         GROKTOCRAWL_REVISION: ${GROKTOCRAWL_REVISION:-unknown}
     image: ghcr.io/groktopus/groktocrawl-agent
-    entrypoint: ["/bin/sh", "-c"]
+    entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
         umask 077
-        password=$$(cat /run/secrets/research_postgres_password)
+        password_file=/run/secrets/research_postgres_password
+        if [ -z "$$OPERATOR_PASSWORD" ]; then password_file=/run/research-credentials/password; fi
+        password=$$(cat "$$password_file") || {
+          echo "Research database credentials unavailable. Check the mounted secret or restore the credential volume." >&2
+          password=
+        }
         printf 'research-postgres:5432:groktocrawl:groktocrawl:%s\n' "$$password" > /tmp/postgres.pgpass
         unset password
+        if ! python -m common.portal_credentials; then
+          echo "Portal delegation disabled. Restore the private owner credential and restart." >&2
+          unset PORTAL_RESEARCH_OWNER_TOKEN_FILE
+          export FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS=false
+        fi
         # Only the implicit Compose database gets automatic DDL. A runtime
         # DSN override must not inherit the empty bundled-mode sentinel.
         if [ -z "$$GROKTOCRAWL_MIGRATIONS" ]; then
@@ -362,6 +412,8 @@ services:
       - "${AGENT_PORT:-8080}:8080"
     volumes:
       - offline_evidence:/var/lib/groktocrawl
+      - research_credentials:/run/research-credentials:ro
+      - portal_credentials:/run/portal-credentials
     env_file:
       - .env
     depends_on:
@@ -381,12 +433,28 @@ services:
       - RESEARCH_MEMORY_VECTOR_MODE=${RESEARCH_MEMORY_VECTOR_MODE:-qdrant}
       - RESEARCH_MEMORY_PGVECTOR_DSN=${RESEARCH_MEMORY_PGVECTOR_DSN:-postgresql://groktocrawl@research-postgres:5432/groktocrawl}
       - DURABLE_RESEARCH_REDIS_URL=${DURABLE_RESEARCH_REDIS_URL:-redis://valkey:6379/2}
+      - OPERATOR_PASSWORD=${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:+provided}
       - PGPASSFILE=/tmp/postgres.pgpass
-      - FEATURE_EXPERIMENTAL_RESEARCH=${FEATURE_EXPERIMENTAL_RESEARCH:-false}
-      - FEATURE_EXPERIMENTAL_RESEARCH_RUNS=${FEATURE_EXPERIMENTAL_RESEARCH_RUNS:-false}
-      - FEATURE_EXPERIMENTAL_RESEARCH_DURABLE=${FEATURE_EXPERIMENTAL_RESEARCH_DURABLE:-false}
-      - FEATURE_EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS=${FEATURE_EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS:-false}
-      - FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS=${FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS:-false}
+      - GROKTOCRAWL_BUNDLED_RESEARCH=1
+      - PORTAL_RESEARCH_OWNER_TOKEN_FILE=${PORTAL_RESEARCH_OWNER_TOKEN_FILE:-/run/portal-credentials/owner}
+      # Preserve explicit restrictions without supplying false rollout defaults.
+      - FEATURE_EXPERIMENTAL_RESEARCH
+      - FEATURE_EXPERIMENTAL_RESEARCH_RUNS
+      - FEATURE_EXPERIMENTAL_RESEARCH_DURABLE
+      - FEATURE_EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS
+      - FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS=${FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS-false}
+      - FEATURE_PORTAL_RETAINED_RESEARCH
+      - FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS
+      - FEATURE_PORTAL_RETAINED_RESEARCH_PRESENTATION
+      - FEATURE_PORTAL_RETAINED_RESEARCH_ASK
+      - FEATURE_PORTAL_RETAINED_RESEARCH_DEEP
+      - FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM
+      - FEATURE_PORTAL_ASK_BACKGROUND_SAVE
+      - FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS
+      - GROKTOCRAWL_STOP_RESEARCH
+      - GROKTOCRAWL_STOP_RESEARCH_ASK
+      - GROKTOCRAWL_STOP_RESEARCH_DEEP
+      - GROKTOCRAWL_STOP_RESEARCH_EXPORTS
       - VALKEY_URL=${VALKEY_URL:-redis://valkey:6379/0}
       - SEARXNG_URL=${SEARXNG_URL:-http://slopsearx:8080}
       - SLOPSEARX_PROVENANCE_PROFILE=${SLOPSEARX_PROVENANCE_PROFILE:-}
@@ -459,7 +527,22 @@ services:
     # stays on 8081 (see slopsearx note re: shared-host port collisions).
     ports:
       - "${PORTAL_HOST_PORT:-8082}:8081"
+    networks: [default, portal_private]
+    depends_on:
+      agent-svc:
+        condition: service_healthy
+      portal-sessions:
+        condition: service_healthy
+    volumes:
+      - portal_credentials:/run/portal-credentials:ro
     environment:
+      - GROKTOCRAWL_BUNDLED_RESEARCH=1
+      - PORTAL_RESEARCH_OWNER_TOKEN_FILE=${PORTAL_RESEARCH_OWNER_TOKEN_FILE:-/run/portal-credentials/owner}
+      - FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS
+      - PORTAL_RESEARCH_PROXY_TOKEN_FILE=${PORTAL_RESEARCH_PROXY_TOKEN_FILE:-}
+      - PORTAL_AGENT_API_KEY_FILE=${PORTAL_AGENT_API_KEY_FILE:-}
+      - PORTAL_PUBLIC_ORIGIN=${PORTAL_PUBLIC_ORIGIN:-}
+      - PORTAL_RESEARCH_SESSION_VALKEY_URL=${PORTAL_RESEARCH_SESSION_VALKEY_URL:-redis://portal-sessions:6379/0}
       - AGENT_BASE_URL=http://agent-svc:8080
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=3)"]
@@ -514,6 +597,10 @@ services:
     restart: unless-stopped
     stop_grace_period: 35s
 
+networks:
+  portal_private:
+    internal: true
+
 secrets:
   research_postgres_password:
     file: ${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:-/dev/null}
@@ -522,6 +609,9 @@ volumes:
   offline_evidence:
   parse_state:
   research_postgres_data:
+  research_credentials:
+  portal_credentials:
+  portal_sessions:
   valkey_data:
   qdrant_data:
   hf-cache:

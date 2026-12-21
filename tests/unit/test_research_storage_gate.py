@@ -23,6 +23,7 @@ def test_required_storage_result_controls_runtime_gate(storage_result):
         ["sh", "-c", gate["steps"][0]["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": "false",
             "CLASSIFICATION": "success",
             "RUNTIME_REQUIRED": "true",
             "TWIN_REQUIRED": "true",

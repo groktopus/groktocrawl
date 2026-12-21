@@ -5,7 +5,7 @@
 #
 # Tags:
 #   - main branch → latest, unstable
-#   - vX.Y.Z tag  → stable, X, X.Y, X.Y.Z
+#   - Release aliases use promote-release-images.yml after verification
 #   - PR to main  → runtime integration only when changed paths require it
 
 name: Docker Build & Publish
@@ -13,7 +13,6 @@ name: Docker Build & Publish
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -267,17 +266,13 @@ jobs:
             type=sha,format=long
             type=raw,value=latest,enable=${{ github.ref_name == 'main' }}
             type=raw,value=unstable,enable=${{ github.ref_name == 'main' }}
-            type=raw,value=stable,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern={{major}}.{{minor}}.{{patch}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
-            type=semver,pattern={{raw}},enable=${{ startsWith(github.ref, 'refs/tags/v') }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ github.ref_name }}
 
       - name: Build and push Docker image
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.context }}
@@ -285,11 +280,26 @@ jobs:
           build-args: |
             GROKTOCRAWL_REVISION=${{ github.sha }}
           platforms: linux/amd64,linux/arm64
+          provenance: mode=max
+          sbom: true
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Record built image index
+        env:
+          INDEX: ${{ steps.build.outputs.digest }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          mkdir -p receipts
+          printf '%s\n' "$INDEX" > "receipts/$SERVICE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-index-${{ github.run_attempt }}-${{ matrix.service }}
+          path: receipts/${{ matrix.service }}
+          if-no-files-found: error
 
       # Keep untagged manifests: multi-architecture indexes reference untagged
       # platform and attestation manifests, so deleting them breaks published images.
@@ -376,7 +386,8 @@ jobs:
           research_password_file="${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"
           python3 -c 'from secrets import token_urlsafe; print(token_urlsafe(32))' > "$research_password_file"
           echo "DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE=$research_password_file" >> .env
-          echo "DURABLE_RESEARCH_POSTGRES_DSN=postgresql://groktocrawl@research-postgres:5432/groktocrawl" >> .env
+          # Leave the bundled DSN implicit so the agent installs its additive
+          # extensions. Explicit DSNs default to read-only schema verification.
           # The full suite uses the real agent API, whose upstream must be the
           # deterministic fixture rather than the live SlopSearX service.
           echo "SEARXNG_URL=http://slopsearx-fixture:8080" >> .env
@@ -408,18 +419,19 @@ jobs:
       - name: Ensure HF model cache volume exists
         run: docker volume inspect hf-cache || docker volume create hf-cache
 
-      # Image provisioning is decoupled from stack startup so each service image
-      # is built at most once per event (except release tag pushes, which must
-      # both publish semver tags and validate the tagged source):
-      #   - main push: build-and-push already built and published every image, so
-      #     this job pulls the freshly published :latest tags (no rebuild).
-      #   - PR: pulls the latest published images for unchanged services (so the
-      #     stack matches a known commit), then builds only the images for
-      #     services whose paths changed (service-local), gated on the
-      #     classifier's affected-services output; unknown/cross-cutting runtime
-      #     paths escalate to a full rebuild.
-      #   - tag push (v*): build-and-push published only semver tags, so this job
-      #     builds the full runtime stack from the tagged source.
+      # Use exact indexes on main. PRs build changed services from checkout.
+      - uses: actions/download-artifact@v7
+        if: github.event_name == 'push'
+        with:
+          pattern: release-index-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/release-index
+          merge-multiple: true
+      - name: Pin mainline images by digest
+        if: github.event_name == 'push'
+        run: |
+          python3 -m scripts.release_candidates "$RUNNER_TEMP/release-index" > .ci-candidate.json
+          echo "COMPOSE_FILE=${COMPOSE_FILE}:${GITHUB_WORKSPACE}/.ci-candidate.json" >> "$GITHUB_ENV"
+
       - name: Log in to GitHub Container Registry
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -468,7 +480,11 @@ jobs:
           # have a published tag yet (e.g. a newly added service), which fails
           # its manifest lookup; tolerate that and let the build/up steps build
           # the missing image from source instead.
-          docker compose --profile indexing --profile durable-research pull || true
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            docker compose --profile indexing pull agent-svc portal-svc browser-svc scraper-svc semantic-svc parse-svc mcp-svc || exit 1
+          else
+            docker compose --profile indexing --profile durable-research pull || true
+          fi
         timeout-minutes: 10
 
       # The self-hosted Docker daemon is shared by concurrent workflows. Both
@@ -494,14 +510,11 @@ jobs:
               ports: !reset []
           EOF
           echo "COMPOSE_FILE=${COMPOSE_FILE}:${GITHUB_WORKSPACE}/.ci-agent-images.yml" >> "$GITHUB_ENV"
-          # Preserve the pulled/published image for jobs that do not rebuild
-          # agent-svc. A checkout build later in this job replaces only this
-          # run's private tag. Release-tag pushes build every service from the
-          # checkout and do not necessarily have a :latest image to seed.
-          if docker image inspect ghcr.io/groktopus/groktocrawl-agent >/dev/null 2>&1; then
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            digest=$(cat "$RUNNER_TEMP/release-index/agent-svc")
+            docker image tag "ghcr.io/groktopus/groktocrawl-agent@$digest" "groktocrawl-ci/agent:${run_tag}"
+          elif docker image inspect ghcr.io/groktopus/groktocrawl-agent >/dev/null 2>&1; then
             docker image tag ghcr.io/groktopus/groktocrawl-agent "groktocrawl-ci/agent:${run_tag}"
-          elif [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "Release-tag workflow will build agent-svc from checkout."
           elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && \
             { [ "$AFFECTED_SERVICES" = "all" ] || [[ " ${AFFECTED_SERVICES} " == *" agent-svc "* ]]; }; then
             echo "Pull request will build agent-svc from checkout."
@@ -510,10 +523,8 @@ jobs:
             exit 1
           fi
 
-      - name: Build service images (service-local PR build / tag-push full build)
-        if: >-
-          github.event_name == 'pull_request' ||
-          (github.event_name == 'push' && github.ref != 'refs/heads/main')
+      - name: Build service images for pull requests
+        if: github.event_name == 'pull_request'
         run: |
           affected="${{ needs.changes.outputs.affected_services }}"
           if [ "${{ github.event_name }}" = "pull_request" ] && [ -n "$affected" ] && [ "$affected" != "all" ]; then
@@ -615,7 +626,12 @@ jobs:
         timeout-minutes: 5
 
       - name: Start the Docker stack
-        run: docker compose --profile indexing --profile durable-research up -d
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            docker compose --profile indexing --profile durable-research up -d --no-build
+          else
+            docker compose --profile indexing --profile durable-research up -d
+          fi
         timeout-minutes: 10
 
       - name: Verify running agent image identity
@@ -1047,8 +1063,11 @@ jobs:
         run: |
           bash scripts/install-runtime-test-deps.sh
           docker compose exec -T agent-svc mkdir -p /app/coverage
+          # Isolate standalone app factories inside pytest from the running agent.
+          # The live stack and default portal journeys retain bundled settings.
           set +e
           docker compose exec -T agent-svc env \
+            GROKTOCRAWL_BUNDLED_RESEARCH=0 \
             QA_OUTCOME_PATH=/app/qa-outcomes-integration.json \
             PYTHONPATH=/app/agent-svc:/app/scraper-svc:/app/llm-svc:/app/parse-svc:/app/portal-svc:/app/browser-svc:/app/slopsearx-fixture:/app \
             SCRAPER_BASE_URL=http://scraper-svc:8001 \
@@ -1305,16 +1324,41 @@ jobs:
         run: bash scripts/cleanup-ci-images.sh
 
   research-runtime:
+    needs: build-and-push
+    if: always() && !cancelled() && (github.event_name == 'pull_request' || needs.build-and-push.result == 'success')
     uses: ./.github/workflows/runtime.yml
     permissions:
       contents: read
 
+  portal-acceptance:
+    if: github.event_name == 'push' || needs.changes.outputs.requires_full_runtime == 'true'
+    needs: changes
+    uses: ./.github/workflows/portal-browser-tests.yml
+    permissions:
+      contents: read
+
+  portal-upgrade:
+    needs: [changes, build-and-push]
+    if: >-
+      always() && needs.changes.result == 'success' &&
+      ((github.event_name == 'push' && needs.build-and-push.result == 'success') ||
+       (github.event_name == 'pull_request' && needs.changes.outputs.requires_full_runtime == 'true'))
+    uses: ./.github/workflows/portal-upgrade.yml
+    with:
+      published_candidate: ${{ github.event_name == 'push' }}
+    permissions:
+      contents: read
+      packages: read
+
   runtime-gate:
     name: Runtime Gate
-    needs: [changes, twin-contracts, integration-tests, research-runtime]
+    needs: [changes, twin-contracts, integration-tests, research-runtime, portal-acceptance, portal-upgrade]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Require default portal journeys for runtime changes
+        if: (github.event_name == 'push' || needs.changes.outputs.requires_full_runtime == 'true') && (needs.portal-acceptance.result != 'success' || needs.portal-upgrade.result != 'success')
+        run: exit 1
       - name: Summarize docs-only pull request
         if: >-
           github.event_name == 'pull_request' && needs.changes.result == 'success' &&

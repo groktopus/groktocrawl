@@ -13,7 +13,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
-from common.features import is_enabled
+from common.research_config import research_enabled, research_exports_stopped
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
@@ -57,19 +57,23 @@ class Export(Retry):
 
 
 def whole_run_available(request: Request) -> bool:
-    return is_enabled(WHOLE_RUN_FEATURE) and getattr(
+    return research_enabled(WHOLE_RUN_FEATURE) and getattr(
         request.app.state, "portal_presentation_ready", False
     )
 
 
 def context(request: Request) -> tuple[Exports, UUID, PrivateDownload]:
     research._require_runs()
-    if (
+    if portal_scope(request) is None and (
         not auth.AUTH_ENABLED
         or not auth.request_credential(request)
-        or (request.headers.get("Authorization") and request.headers.get("X-API-Key"))
+        or ("Authorization" in request.headers and "X-API-Key" in request.headers)
+        or len(request.headers.getlist("Authorization")) > 1
+        or len(request.headers.getlist("X-API-Key")) > 1
     ):
         raise HTTPException(403, "Private exports require authentication")
+    if research_exports_stopped():
+        raise HTTPException(503, "Private exports are paused by operator settings")
     target = getattr(
         getattr(request.app.state, "output_service", None), "artifact_destination", None
     )

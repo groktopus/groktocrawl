@@ -6,27 +6,46 @@ import hashlib
 import importlib.util
 import json
 import os
+import socket
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
 from typing import Any, Literal, cast
+from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
+from fastapi.routing import APIRoute
+from psycopg import DatabaseError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
+from redis.exceptions import RedisError
 
-from common.features import is_enabled
-from common.portal_owner import ASK_STREAM_FEATURE, PRIVATE_CACHE, REPLAY_MAX_WAIT_MS
+from common.portal_owner import (
+    ASK_STREAM_FEATURE,
+    BROWSER_SCOPE_PREFIX,
+    PRIVATE_CACHE,
+    REPLAY_MAX_WAIT_MS,
+)
 from common.portal_owner import FEATURE as PORTAL_OWNER_FEATURE
 from common.portal_owner import SCOPE_PREFIX as PORTAL_SCOPE_PREFIX
+from common.research_config import (
+    bundled_research,
+    legacy_admission_restrictions,
+    legacy_portal_admission_stopped,
+    research_admission_stopped,
+    research_enabled,
+    research_exports_stopped,
+)
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
     validate_outbound_webhook_url,
 )
 
+from .. import auth
 from ..exceptions import (
     CitationValidationError,
     ProviderOutputError,
@@ -85,21 +104,55 @@ from ..experimental.source_scope import (
     SourceScopeUnavailableError,
 )
 from ..experimental.source_store import StorageConflictError
+from ..experimental.storage_admission import StorageBusyError
 from ..llm import _token_budget_params
 from ..outputs.service import capture_synthesis, routing_snapshot
 from ..portal_owner import portal_scope
 from ..session_scope import request_scope
 
-router = APIRouter()
+
+async def _require_bundled_owner(request: Request) -> None:
+    if not bundled_research() or portal_scope(request) is not None:
+        return
+    if (
+        not auth.AUTH_ENABLED
+        or auth.request_credential(request) is None
+        or ("Authorization" in request.headers and "X-API-Key" in request.headers)
+        or len(request.headers.getlist("Authorization")) > 1
+        or len(request.headers.getlist("X-API-Key")) > 1
+    ):
+        raise HTTPException(403, "Retained research requires an authenticated owner")
+
+
+class _ResearchRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except (RedisError, DatabaseError, StorageBusyError) as exc:
+                if not bundled_research():
+                    raise
+                raise HTTPException(
+                    503, "Research storage is temporarily unavailable"
+                ) from exc
+
+        return handle
+
+
+router = APIRouter(
+    route_class=_ResearchRoute, dependencies=[Depends(_require_bundled_owner)]
+)
 
 _ROUTE_PREFIX = "/experimental/research/v1"
 _MAX_DURABLE_TERMINAL_PAYLOAD_BYTES = 1_048_576
 _PORTAL_LEDGER_NAMESPACE = "groktocrawl:portal-research:v1"
-_PORTAL_PROFILE_FEATURES = {
-    "ask": "portal_retained_research_ask",
-    "deep": "portal_retained_research_deep",
-}
 PortalProfile = Literal["ask", "deep"]
+_PORTAL_PROFILE_MODES: dict[PortalProfile, list[str]] = {
+    "ask": ["open"],
+    "deep": ["open", "seeds_only", "allowlist"],
+}
 
 
 class CreateResearchRunRequest(BaseModel):
@@ -194,24 +247,26 @@ def _scope_id(request: Request) -> str:
 
 
 def _require_feature(feature: str = "experimental_research") -> None:
-    if not is_enabled(feature):
+    if not research_enabled(feature):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
 
 
 def _require_runs() -> None:
     _require_feature()
-    if not is_enabled("experimental_research_runs"):
+    if not research_enabled("experimental_research_runs"):
         raise HTTPException(
             status_code=404, detail="Experimental research runs disabled"
         )
 
 
 def _durable_enabled() -> bool:
-    return is_enabled("experimental_research_durable")
+    return research_enabled("experimental_research_durable")
 
 
 def _artifact_authority_enabled() -> bool:
-    return _durable_enabled() and is_enabled("experimental_research_postgres_artifacts")
+    return _durable_enabled() and research_enabled(
+        "experimental_research_postgres_artifacts"
+    )
 
 
 def _scope_uuid(scope_id: str) -> UUID:
@@ -263,24 +318,90 @@ def _visible_ledgers(request: Request) -> tuple[DurableResearchLedger, ...]:
 
 def _portal_execution_ready(app: Any) -> bool:
     return bool(
-        is_enabled("experimental_research")
-        and is_enabled("experimental_research_runs")
-        and is_enabled(PORTAL_OWNER_FEATURE)
-        and is_enabled(PORTAL_PRESENTATION_FEATURE)
+        research_enabled("experimental_research")
+        and research_enabled("experimental_research_runs")
+        and research_enabled(PORTAL_OWNER_FEATURE)
+        and research_enabled(PORTAL_PRESENTATION_FEATURE)
+        and getattr(app.state, "research_core_ready", None) is not False
         and getattr(app.state, "portal_presentation_ready", False)
         and _durable_enabled()
         and _artifact_authority_enabled()
-        and not is_enabled("experimental_research_fixture_runs")
+        and not research_enabled("experimental_research_fixture_runs")
     )
 
 
-def _available_portal_profile(request: Request, profile: PortalProfile) -> bool:
-    return bool(
-        portal_scope(request) is not None
-        and _portal_execution_ready(request.app)
-        and getattr(request.app.state, "llm_model", None)
-        and is_enabled(_PORTAL_PROFILE_FEATURES[profile])
-    )
+async def _bundled_admission_problem(app: Any) -> tuple[str, str] | None:
+    if not bundled_research():
+        return None
+    if not getattr(app.state, "research_core_ready", False):
+        return "storage_unavailable", getattr(
+            app.state, "research_core_detail", "Verify PostgreSQL research schema 16."
+        )
+    try:
+        endpoints = [
+            urlsplit(getattr(app.state, name, ""))
+            for name in ("llm_base_url", "searxng_url", "scraper_url")
+        ]
+        configured = all(
+            endpoint.scheme in {"http", "https"}
+            and endpoint.hostname
+            and endpoint.username is None
+            and endpoint.password is None
+            and not endpoint.fragment
+            for endpoint in endpoints
+        )
+    except ValueError:
+        configured = False
+    if not configured or not (getattr(app.state, "llm_model", "") or "").strip():
+        return (
+            "providers_unconfigured",
+            "Configure the research search, capture and model services.",
+        )
+    if endpoints[0].hostname == "llm-svc":
+        # The default fixture hostname only resolves when the development service
+        # is running. Check service discovery without generating a model response.
+        try:
+            async with asyncio.timeout(1):
+                await asyncio.get_running_loop().getaddrinfo("llm-svc", 8011)
+        except (socket.gaierror, TimeoutError):
+            return (
+                "providers_unconfigured",
+                "Configure LLM_BASE_URL and LLM_MODEL for your model provider.",
+            )
+    return None
+
+
+def _portal_profile_problem(
+    app: Any, profile: PortalProfile, problem: tuple[str, str] | None = None
+) -> tuple[str, str] | None:
+    if legacy_portal_admission_stopped():
+        return (
+            "admission_stopped",
+            "Remove the FEATURE_PORTAL_RETAINED_RESEARCH restriction to allow new portal runs.",
+        )
+    if research_admission_stopped():
+        return (
+            "admission_stopped",
+            "Check the research admission settings to allow new runs.",
+        )
+    if research_admission_stopped(profile) or not research_enabled(
+        f"portal_retained_research_{profile}"
+    ):
+        return (
+            "profile_stopped",
+            "Check the profile admission settings to allow new runs.",
+        )
+    if problem is not None:
+        return problem
+    if not _portal_execution_ready(app):
+        return "presentation_unavailable", getattr(
+            app.state,
+            "portal_presentation_detail",
+            "Verify portal presentation storage and settings.",
+        )
+    if not getattr(app.state, "llm_model", None):
+        return "providers_unconfigured", "Configure the research model."
+    return None
 
 
 def _build_event(
@@ -738,7 +859,9 @@ async def _reconcile_authority_locked(record: _RunRecord) -> None:
         _scope_uuid(record.scope_id), UUID(record.run_id)
     )
     if retained is None:
-        if record.task is None and not record.scope_id.startswith(PORTAL_SCOPE_PREFIX):
+        if record.task is None and not record.scope_id.startswith(
+            (PORTAL_SCOPE_PREFIX, BROWSER_SCOPE_PREFIX)
+        ):
             record.task = asyncio.create_task(_execute_run(record))
         return
     try:
@@ -831,6 +954,12 @@ async def _renew_owner(record: _RunRecord, worker: asyncio.Task[Any]) -> None:
 
 
 async def _execute_run(record: _RunRecord) -> None:
+    if (
+        record.execution_mode == "live"
+        and bundled_research()
+        and not getattr(record.app.state, "research_core_ready", False)
+    ):
+        return
     if record.profile is not None and not _portal_execution_ready(record.app):
         return
     if (
@@ -977,7 +1106,7 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                             )
 
                     with portal_stage(record.run_id, "provider"):
-                        if is_enabled(ASK_STREAM_FEATURE):
+                        if research_enabled(ASK_STREAM_FEATURE):
                             if record.ask_stream is None:
                                 record.ask_stream = AskStream(record.run_id)
                             accepted = await execute_ask(
@@ -991,9 +1120,9 @@ async def _execute_bound_run(record: _RunRecord) -> None:
                             accepted = await execute_ask(
                                 claimed, record.app, recorder, progress
                             )
-                    background_save = is_enabled(ASK_STREAM_FEATURE) and is_enabled(
-                        "portal_ask_background_save"
-                    )
+                    background_save = research_enabled(
+                        ASK_STREAM_FEATURE
+                    ) and research_enabled("portal_ask_background_save")
                     result: Any = ask_publication(
                         claimed, accepted, include_evidence=not background_save
                     )
@@ -1180,7 +1309,7 @@ async def recover_research_runs(app: Any, shutdown: asyncio.Event) -> None:
             portal_ready = _portal_execution_ready(app)
             ledgers = (
                 (legacy, _durable_ledger(request, portal=True))
-                if is_enabled(PORTAL_OWNER_FEATURE)
+                if research_enabled(PORTAL_OWNER_FEATURE)
                 else (legacy,)
             )
             for ledger in ledgers:
@@ -1188,7 +1317,11 @@ async def recover_research_runs(app: Any, shutdown: asyncio.Event) -> None:
                 eligible = (
                     run
                     for run in pending
-                    if (run.payload.get("profile") is None or portal_ready)
+                    if (
+                        run.payload.get("execution_mode") != "live"
+                        or getattr(app.state, "research_core_ready", None) is not False
+                    )
+                    and (run.payload.get("profile") is None or portal_ready)
                     and not (
                         run.payload.get("preserve_html")
                         and getattr(app.state, "offline_ready", None) is False
@@ -1368,18 +1501,26 @@ async def _export_published_reports(record: _RunRecord, result: JourneyResult) -
 
 def capability_document() -> dict[str, Any]:
     """Return the honest capability boundary for the current W6 slice."""
-    runs_available = is_enabled("experimental_research_runs")
+    runs_available = research_enabled("experimental_research_runs")
     durable = runs_available and _durable_enabled()
-    fixture_creation = runs_available and is_enabled(
-        "experimental_research_fixture_runs"
+    admission_stopped = research_admission_stopped()
+    fixture_creation = (
+        runs_available
+        and not admission_stopped
+        and research_enabled("experimental_research_fixture_runs")
     )
-    live_creation = durable and _artifact_authority_enabled() and not fixture_creation
+    live_configured = (
+        durable
+        and _artifact_authority_enabled()
+        and not research_enabled("experimental_research_fixture_runs")
+    )
+    live_creation = live_configured and not admission_stopped
     return {
         "protocol_version": "research/1",
         "route_prefix": _ROUTE_PREFIX,
         "live_research_available": live_creation,
         "implementation_stage": "postgres_artifact_authority_live_adapter"
-        if live_creation
+        if live_configured
         else "postgres_artifact_authority_fixture_adapter"
         if durable and _artifact_authority_enabled()
         else "durable_fixture_run_adapter"
@@ -1414,8 +1555,10 @@ def capability_document() -> dict[str, Any]:
                 "create_available": fixture_creation or live_creation,
                 "creation_reason": None
                 if fixture_creation or live_creation
+                else "admission_stopped"
+                if admission_stopped
                 else "durable_artifact_authority_required",
-                "execution_mode": "live" if live_creation else "fixture_only",
+                "execution_mode": "live" if live_configured else "fixture_only",
                 "policy": {
                     "searches": 3,
                     "sources": 8,
@@ -1457,23 +1600,49 @@ def capability_document() -> dict[str, Any]:
 
 @router.get(f"{_ROUTE_PREFIX}/capabilities")
 async def get_experimental_research_capabilities(request: Request) -> dict[str, Any]:
-    """Advertise the opt-in protocol without implying unavailable operations."""
-    if not is_enabled("experimental_research"):
+    """Advertise owned operations backed by verified dependencies."""
+    if not research_enabled("experimental_research"):
         raise HTTPException(status_code=404, detail="Experimental research disabled")
     document = capability_document()
+    operations = document["operations"]
+    runs = operations["runs"]
+    problem = await _bundled_admission_problem(request.app)
+    if bundled_research() and problem is None:
+        try:
+            async with asyncio.timeout(2):
+                available = await asyncio.to_thread(_durable_ledger(request).redis.ping)
+            if not available:
+                raise RedisError("Research ledger ping failed")
+        except (RedisError, TimeoutError, HTTPException):
+            problem = "storage_unavailable", "Restore the research Valkey service."
+    restrictions = legacy_admission_restrictions()
+    if restrictions:
+        runs["admission_restrictions"] = list(restrictions)
+    if research_admission_stopped():
+        runs["detail"] = "Check the research admission settings to allow new runs."
+    elif problem is not None:
+        runs["create_available"] = document["live_research_available"] = False
+        runs["creation_reason"], runs["detail"] = problem
+        policy = runs["policy"]
+        policy["webhook"] = policy["as_of"] = policy["source_scope"]["available"] = (
+            False
+        )
     if portal_scope(request) is not None:
-        document["operations"]["runs"]["profiles"] = {
-            "ask": {
-                "available": _available_portal_profile(request, "ask"),
-                "source_scope_modes": ["open"],
-                "direct_stream": is_enabled(ASK_STREAM_FEATURE)
-                and _available_portal_profile(request, "ask"),
-            },
-            "deep": {
-                "available": _available_portal_profile(request, "deep"),
-                "source_scope_modes": ["open", "seeds_only", "allowlist"],
-            },
-        }
+        profiles: dict[str, Any] = {}
+        for profile, modes in _PORTAL_PROFILE_MODES.items():
+            issue = _portal_profile_problem(request.app, profile, problem)
+            capability: dict[str, Any] = {
+                "available": issue is None,
+                "source_scope_modes": modes,
+            }
+            if issue is not None:
+                capability["reason"], capability["detail"] = issue
+            if profile == "ask":
+                capability["direct_stream"] = issue is None and research_enabled(
+                    ASK_STREAM_FEATURE
+                )
+            profiles[profile] = capability
+        runs["profiles"] = profiles
     from ..exceptions import OfflineSchemaUnavailableError
     from .offline_exports import context, whole_run_available
 
@@ -1481,25 +1650,48 @@ async def get_experimental_research_capabilities(request: Request) -> dict[str, 
         db, _, _ = context(request)
         await db.ensure_offline()
     except OfflineSchemaUnavailableError as exc:
-        document["operations"]["offline_exports"] = {
+        operations["offline_exports"] = {
             "available": False,
             "error_code": exc.error_code,
-            "detail": exc.detail,
+            "reason": "storage_unavailable",
+            "detail": getattr(request.app.state, "offline_detail", exc.detail),
         }
         return document
-    except Exception:
+    except HTTPException as exc:
+        if bundled_research():
+            operations["offline_exports"] = {
+                "available": False,
+                "reason": "exports_stopped"
+                if research_exports_stopped()
+                else "storage_unavailable",
+                "detail": getattr(request.app.state, "offline_detail", exc.detail)
+                if not research_exports_stopped()
+                else exc.detail,
+            }
         return document
-    document["operations"]["offline_exports"] = {
+    except Exception:
+        if bundled_research():
+            operations["offline_exports"] = {
+                "available": False,
+                "reason": "storage_unavailable",
+                "detail": "Verify the private archive database and destination.",
+            }
+        return document
+    whole_run = whole_run_available(request)
+    operations["offline_exports"] = {
         "available": True,
         "formats": ["html", "markdown"],
         "packaging": ["zip"],
-        "scopes": ["evidence", "whole_run"]
-        if whole_run_available(request)
-        else ["evidence"],
+        "scopes": ["evidence", "whole_run"] if whole_run else ["evidence"],
         "preserve_html": document["live_research_available"],
         "max_sources": 64,
         "retrieval": ["authenticated_download"],
     }
+    if bundled_research() and not whole_run:
+        operations["offline_exports"].update(
+            reason="whole_run_stopped",
+            detail="Check whole-run archive settings and portal presentation storage.",
+        )
     return document
 
 
@@ -1519,6 +1711,11 @@ async def admit_research_run(
     """Admit live durable work or an explicitly selected development fixture."""
     admission_started = perf_counter()
     _require_runs()
+    await _require_bundled_owner(request)
+    if research_admission_stopped():
+        raise HTTPException(503, "Research admission is paused by operator settings")
+    if (problem := await _bundled_admission_problem(request.app)) is not None:
+        raise HTTPException(503, problem[1])
     owned_portal = portal_scope(request) is not None
     if owned_portal and not _durable_enabled():
         raise HTTPException(503, "Portal research requires durable execution")
@@ -1549,7 +1746,7 @@ async def admit_research_run(
         raise HTTPException(
             status_code=422, detail="Selected evidence exceeds research context budget"
         )
-    fixture = is_enabled("experimental_research_fixture_runs")
+    fixture = research_enabled("experimental_research_fixture_runs")
     if fixture and payload.source_scope is not None:
         raise HTTPException(
             status_code=422,
@@ -1586,9 +1783,13 @@ async def admit_research_run(
             status_code=503,
             detail="Live research requires durable execution and PostgreSQL artifact authority",
         )
+    profile_problem = (
+        _portal_profile_problem(request.app, payload.profile)
+        if owned_portal and payload.profile is not None
+        else None
+    )
     profile_disabled = owned_portal and (
-        payload.profile is None
-        or not _available_portal_profile(request, payload.profile)
+        payload.profile is None or profile_problem is not None
     )
     model = getattr(request.app.state, "llm_model", None)
     if not fixture and not model:
@@ -1606,8 +1807,8 @@ async def admit_research_run(
     if (
         payload.profile == "ask"
         and not profile_disabled
-        and is_enabled(ASK_STREAM_FEATURE)
-        and is_enabled("portal_ask_background_save")
+        and research_enabled(ASK_STREAM_FEATURE)
+        and research_enabled("portal_ask_background_save")
         and type(authority) is ArtifactAuthority
     ):
         warm = getattr(request.app.state, "portal_ask_storage", None)
@@ -1624,6 +1825,10 @@ async def admit_research_run(
                 status_code=503,
                 detail="Artifact evidence schema 16 required before admission",
             ) from exc
+        except Exception as exc:
+            if not bundled_research():
+                raise
+            raise HTTPException(503, "Research artifact storage unavailable") from exc
     excluded = {"source_scope"} if payload.source_scope is None else set()
     if payload.preserve_html:
         if fixture or not authority:
@@ -1639,7 +1844,7 @@ async def admit_research_run(
         admitted_input += json.dumps(
             [asdict(source) for source in selected_sources], sort_keys=True
         ).encode()
-    output_routing = routing_snapshot() if not fixture else None
+    output_routing = routing_snapshot() if not fixture and not owned_portal else None
     digest = hashlib.sha256(admitted_input).hexdigest()
     existing = _IDEMPOTENCY.get((scope, key)) if durable is None else None
     if durable is not None:
@@ -1706,7 +1911,8 @@ async def admit_research_run(
                 if existing_admission is None:
                     if payload.profile is None:
                         raise HTTPException(422, "Portal research profile is required")
-                    raise HTTPException(503, "Retained research profile unavailable")
+                    assert profile_problem is not None
+                    raise HTTPException(503, profile_problem[1])
                 admitted = existing_admission
             else:
                 admitted = durable.admit(
@@ -1720,6 +1926,8 @@ async def admit_research_run(
             raise HTTPException(
                 status_code=409, detail="Idempotency key conflict"
             ) from exc
+        except RedisError as exc:
+            raise HTTPException(503, "Durable research ledger unavailable") from exc
         research_id = str(admitted.payload.get("research_id", str(uuid4())))
         record = _RUNS.get(admitted.run_id)
         if record is None:
@@ -1849,7 +2057,7 @@ async def stream_experimental_research_events(
 async def stream_portal_ask(run_id: str, request: Request) -> StreamingResponse:
     """Deliver the existing Ask execution without initiating or cancelling work."""
     _require_runs()
-    if not is_enabled(ASK_STREAM_FEATURE) or portal_scope(request) is None:
+    if not research_enabled(ASK_STREAM_FEATURE) or portal_scope(request) is None:
         raise HTTPException(404, "Direct Ask stream unavailable", headers=PRIVATE_CACHE)
     record = await _select_workspace_record(run_id, request)
     if record.profile != "ask" or (
@@ -2202,6 +2410,7 @@ async def get_experimental_evidence(
 ) -> dict[str, Any]:
     """Return exact scoped evidence with its recorded acquisition provenance."""
     _require_runs()
+    await _require_bundled_owner(request)
     scope = _scope_id(request)
     for record in _RUNS.values():
         if record.scope_id != scope or record.research_id != research_id:
@@ -2526,7 +2735,9 @@ async def _workspace_lifetime(record: _RunRecord) -> dict[str, Any]:
 
 
 def _portal_history_enabled(request: Request) -> bool:
-    if portal_scope(request) is None or not is_enabled(PORTAL_PRESENTATION_FEATURE):
+    if portal_scope(request) is None or not research_enabled(
+        PORTAL_PRESENTATION_FEATURE
+    ):
         return False
     if not _artifact_authority_enabled() or not getattr(
         request.app.state, "portal_presentation_ready", False

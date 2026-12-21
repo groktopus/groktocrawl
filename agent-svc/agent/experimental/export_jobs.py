@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 from zipfile import ZipFile
 
-from common.features import is_enabled
+from common.research_config import research_enabled, research_exports_stopped
 
 from ..outputs.artifacts import ArtifactReference, PrivateDownload
 from ..outputs.offline import (
@@ -322,7 +322,9 @@ class Exports(OfflineStorage):
             whole_run = is_whole_run(row["selection"])
             if expected_whole_run is not None and whole_run != expected_whole_run:
                 raise UnavailableError
-            if whole_run and not is_enabled(WHOLE_RUN_FEATURE):
+            if research_exports_stopped() or (
+                whole_run and not research_enabled(WHOLE_RUN_FEATURE)
+            ):
                 raise UnavailableError
             if row["generation"] == "ready":
                 return
@@ -419,7 +421,8 @@ async def process_export(app: Any, job_id: str, payload: dict[str, Any]) -> None
             raise UnavailableError
         target = app.state.output_service.artifact_destination
         if (
-            not auth.AUTH_ENABLED
+            (not auth.AUTH_ENABLED and payload.get("portal_owned") is not True)
+            or research_exports_stopped()
             or not _artifact_authority_enabled()
             or not target
             or payload["media_type"] not in target.accepts

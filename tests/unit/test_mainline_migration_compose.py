@@ -77,15 +77,13 @@ def test_slopsearx_services_are_byte_contract_equivalent_to_mainline_baseline() 
         assert name not in PROTECTED.get("services", {})
 
 
-def test_durable_research_profile_wires_one_password_secret_and_keeps_default_off() -> (
-    None
-):
+def test_durable_research_is_standard_and_preserves_operator_credentials() -> None:
     services = BASE["services"]
     postgres = services["research-postgres"]
     semantic = services["semantic-svc"]
     agent = services["agent-svc"]
 
-    assert postgres["profiles"] == ["durable-research", "pgvector-only"]
+    assert "profiles" not in postgres
     assert postgres["environment"]["POSTGRES_PASSWORD_FILE"] == (
         "/run/secrets/research_postgres_password"
     )
@@ -121,8 +119,23 @@ def test_durable_research_profile_wires_one_password_secret_and_keeps_default_of
     assert _env(agent)["DURABLE_RESEARCH_POSTGRES_DSN"].startswith(
         "${DURABLE_RESEARCH_POSTGRES_DSN:-postgresql://groktocrawl@research-postgres:5432/"
     )
-    assert _env(agent)["FEATURE_EXPERIMENTAL_RESEARCH"].endswith("false}")
-    assert _env(agent)["FEATURE_EXPERIMENTAL_RESEARCH_DURABLE"].endswith("false}")
+    assert _env(agent)["GROKTOCRAWL_BUNDLED_RESEARCH"] == "1"
+    for key in (
+        "FEATURE_EXPERIMENTAL_RESEARCH",
+        "FEATURE_EXPERIMENTAL_RESEARCH_DURABLE",
+        "GROKTOCRAWL_STOP_RESEARCH",
+        "FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS",
+    ):
+        assert key in agent["environment"]  # pass-through, never a forced rollout value
+    portal = services["portal-svc"]
+    assert _env(portal)["GROKTOCRAWL_BUNDLED_RESEARCH"] == "1"
+    assert (
+        _env(portal)["PORTAL_RESEARCH_OWNER_TOKEN_FILE"]
+        == _env(agent)["PORTAL_RESEARCH_OWNER_TOKEN_FILE"]
+    )
+    assert portal["volumes"] == ["portal_credentials:/run/portal-credentials:ro"]
+    assert "portal_credentials:/run/portal-credentials" in agent["volumes"]
+    assert "env_file" not in portal
     assert _env(agent)["FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS"].endswith("false}")
     assert agent["depends_on"]["research-postgres"] == {
         "condition": "service_healthy",

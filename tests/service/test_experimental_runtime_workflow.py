@@ -1013,6 +1013,7 @@ def test_runtime_gate_fails_closed(
         ["bash", "-c", step["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": "false",
             "CLASSIFICATION": classification,
             "RUNTIME_REQUIRED": runtime_required,
             "TWIN_REQUIRED": twin_required,
@@ -1045,6 +1046,7 @@ def test_required_browser_profile_failure_or_skip_fails_runtime_gate(profile_res
         ["bash", "-c", step["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": "false",
             "CLASSIFICATION": "success",
             "RUNTIME_REQUIRED": "true",
             "TWIN_REQUIRED": "false",
@@ -1067,6 +1069,7 @@ def test_required_flare_profile_failure_or_skip_fails_runtime_gate(profile_resul
         ["bash", "-c", gate["steps"][0]["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": "false",
             "CLASSIFICATION": "success",
             "RUNTIME_REQUIRED": "true",
             "TWIN_REQUIRED": "false",
@@ -1084,20 +1087,32 @@ def test_required_flare_profile_failure_or_skip_fails_runtime_gate(profile_resul
     assert result.returncode != 0
 
 
-def test_documentation_only_change_allows_skipped_browser_profile():
+@pytest.mark.parametrize(
+    "candidate,capture,passes",
+    [
+        ("false", "skipped", True),
+        ("true", "skipped", False),
+        ("true", "failure", False),
+        ("true", "success", True),
+    ],
+)
+def test_only_published_candidates_require_capture_on_docs_changes(
+    candidate, capture, passes
+):
     gate = WORKFLOW["jobs"]["runtime-gate"]
     step = gate["steps"][0]
     result = subprocess.run(
         ["bash", "-c", step["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": candidate,
             "CLASSIFICATION": "success",
             "RUNTIME_REQUIRED": "false",
             "TWIN_REQUIRED": "false",
             "RUNTIME_RESULT": "skipped",
             "BROWSER_PROFILE_RESULT": "skipped",
             "PROTECTED_FLARE_RESULT": "skipped",
-            "PROTECTED_CAPTURE_RESULT": "skipped",
+            "PROTECTED_CAPTURE_RESULT": capture,
             "TWIN_RESULT": "skipped",
             "STORAGE_RESULT": "skipped",
         },
@@ -1105,7 +1120,7 @@ def test_documentation_only_change_allows_skipped_browser_profile():
         timeout=5,
         check=False,
     )
-    assert result.returncode == 0
+    assert (result.returncode == 0) is passes
 
 
 @pytest.mark.parametrize("profile_result", ["failure", "cancelled", "skipped"])
@@ -1115,6 +1130,7 @@ def test_required_capture_profile_failure_or_skip_fails_runtime_gate(profile_res
         ["bash", "-c", gate["steps"][0]["run"]],
         env={
             **os.environ,
+            "PUBLISHED_CANDIDATE": "false",
             "CLASSIFICATION": "success",
             "RUNTIME_REQUIRED": "true",
             "TWIN_REQUIRED": "false",
@@ -1150,3 +1166,14 @@ def test_targeted_session_contracts_use_reachable_compose_fixture():
     assert "TEST_SITE_BASE_URL=http://test-site:8000" in step["run"]
     assert "test_session_search_zero_results_val_ses_085" in step["run"]
     assert "test_cross_concurrent_session_isolation_val_cross_018" in step["run"]
+
+
+@pytest.mark.parametrize("workflow", ["docker.yml", "runtime.yml"])
+def test_fresh_ci_database_uses_bundled_migration_defaults(workflow):
+    jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]
+    commands = [step.get("run", "") for step in jobs["integration-tests"]["steps"]]
+    (setup,) = [
+        cmd for cmd in commands if "DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE=" in cmd
+    ]
+    assert "DURABLE_RESEARCH_POSTGRES_DSN=" not in setup
+    assert "GROKTOCRAWL_MIGRATIONS=" not in setup

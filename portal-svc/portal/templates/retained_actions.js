@@ -4,12 +4,13 @@ node.copy.addEventListener('click', async () => {
   const view = selection;
   const markdown = view?.presentation?.copy_markdown ?? view?.copyMarkdown;
   if (typeof markdown !== 'string') return;
+  const attempt = view.copyAttempt = Symbol();
   node.manualCopy.hidden = true;
   try {
     await navigator.clipboard.writeText(markdown);
-    if (selection === view) node.actionStatus.textContent = 'Copied Markdown with sources.';
+    if (selection === view && view.copyAttempt === attempt) node.actionStatus.textContent = 'Copied Markdown with sources.';
   } catch {
-    if (selection !== view) return;
+    if (selection !== view || view.copyAttempt !== attempt) return;
     node.actionStatus.textContent = 'Copy the selected Markdown manually.';
     node.manualCopy.value = markdown;
     node.manualCopy.hidden = false;
@@ -20,7 +21,7 @@ node.copy.addEventListener('click', async () => {
 
 node.download.addEventListener('click', async () => {
   const view = selection;
-  if (!view?.presentation || view.saving || view.downloading) return;
+  if (!view?.presentation || view.saving || view.downloading || view.deleting) return;
   const signal = view.controller.signal;
   let attempt = archiveAttempts.get(view.id);
   if (!attempt) {
@@ -46,16 +47,16 @@ node.download.addEventListener('click', async () => {
       attempt.retry = false;
       attempt.retryKey = undefined;
     }
-    while (selection === view) {
+    while (selection === view && !view.deleting) {
       const archive = await request(path, {signal});
-      if (selection !== view) return;
+      if (selection !== view || view.deleting) return;
       if (archive.delivery === 'available') {
         portalTiming('zip_available', view.id);
         const incomplete = archive.completeness === 'partial' || archive.omissions?.length > 0;
         node.actionStatus.textContent = incomplete
           ? 'Downloading archive. Some captured evidence is unavailable.' : 'Downloading research archive…';
         const {file, completeness} = await request(path + '/download', {signal, format: 'archive'});
-        if (selection === view) {
+        if (selection === view && !view.deleting) {
           saveArchive(file, attempt.id);
           node.actionStatus.textContent = incomplete || completeness === 'partial'
             ? 'Archive downloaded with missing evidence listed inside.' : 'Research archive downloaded.';
@@ -75,7 +76,7 @@ node.download.addEventListener('click', async () => {
       ? 'An archive is unavailable for this run.' : error.message;
   } finally {
     view.downloading = false;
-    if (selection === view) node.download.disabled = false;
+    if (selection === view) node.download.disabled = Boolean(view.deleting);
   }
 });
 

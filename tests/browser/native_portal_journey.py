@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from hashlib import sha256
 from io import BytesIO
@@ -13,7 +14,10 @@ from zipfile import ZipFile
 import pytest
 from agent import auth
 from agent.experimental.offline_startup import start_offline
-from agent.experimental.portal_startup import start_portal_presentation
+from agent.experimental.portal_startup import (
+    start_bundled_research,
+    start_portal_presentation,
+)
 from agent.job_execution import JobExecutionCoordinator
 from agent.outputs.service import OutputService
 from agent.routes import experimental_research, offline_exports
@@ -33,26 +37,27 @@ KEY = "fixture-browser-shared-service-key"
 PROOF = "fixture-browser-ingress-proof-not-a-deployment-secret"
 
 
-def configure_sign_in(monkeypatch, tmp_path):
-    for name, value in {
-        "PORTAL_AGENT_API_KEY_FILE": KEY,
-        "PORTAL_RESEARCH_PROXY_TOKEN_FILE": PROOF,
+def configure_sign_in(monkeypatch, tmp_path, redis_url, identity):
+    credentials = {
         "PORTAL_RESEARCH_OWNER_TOKEN_FILE": "fixture-browser-agent-proof-not-a-deployment-secret",
-    }.items():
+    }
+    if identity == "proxy":
+        credentials.update(
+            PORTAL_AGENT_API_KEY_FILE=KEY, PORTAL_RESEARCH_PROXY_TOKEN_FILE=PROOF
+        )
+    for name, value in credentials.items():
         secret = tmp_path / name
         secret.write_text(value)
         monkeypatch.setenv(name, str(secret))
-    monkeypatch.setattr(auth, "API_KEY", KEY)
-    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
-    for flag in (
-        "PORTAL_RETAINED_RESEARCH",
-        "PORTAL_RETAINED_RESEARCH_OWNERS",
-        "PORTAL_RETAINED_RESEARCH_PRESENTATION",
-        "PORTAL_RETAINED_RESEARCH_ASK",
-        "PORTAL_RETAINED_RESEARCH_DEEP",
-        "PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS",
-    ):
-        monkeypatch.setenv(f"FEATURE_{flag}", "true")
+    monkeypatch.setattr(auth, "API_KEY", KEY if identity == "proxy" else "")
+    monkeypatch.setattr(auth, "AUTH_ENABLED", identity == "proxy")
+    # The legacy durable_apps fixture enables its old activation chain.
+    # Exercise the bundled agent and portal settings without rollout overrides.
+    for name in os.environ.copy():
+        if name.startswith(("FEATURE_EXPERIMENTAL_RESEARCH", "FEATURE_PORTAL_")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GROKTOCRAWL_BUNDLED_RESEARCH", "1")
+    monkeypatch.setenv("PORTAL_RESEARCH_SESSION_VALKEY_URL", redis_url)
     monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "auto")
 
 
@@ -76,6 +81,7 @@ async def configured_agent(app, archive_dir):
     state.task_tracker = tracker = TaskTracker()
     state.job_executor = JobExecutionCoordinator(state.job_store, tracker, app)
     try:
+        await start_bundled_research(app)
         await start_portal_presentation(app)
         await start_offline(app, state.output_service.artifact_destination)
         assert state.portal_presentation_ready
@@ -86,10 +92,12 @@ async def configured_agent(app, archive_dir):
         await tracker.shutdown()
 
 
-async def open_browser_owner(browser, origin, subject):
+async def open_browser_owner(browser, origin, subject=None):
     context = await browser.new_context(
         accept_downloads=True,
-        extra_http_headers={SUBJECT_HEADER: subject, PROXY_TOKEN_HEADER: PROOF},
+        extra_http_headers={SUBJECT_HEADER: subject, PROXY_TOKEN_HEADER: PROOF}
+        if subject
+        else None,
     )
     await context.add_init_script(
         """Object.defineProperty(navigator, 'clipboard', {
@@ -101,11 +109,6 @@ async def open_browser_owner(browser, origin, subject):
     async def local_only(route):
         if route.request.url.startswith(origin + "/"):
             await route.continue_()
-        elif route.request.url.endswith("/marked.min.js"):
-            await route.fulfill(
-                content_type="application/javascript",
-                body="window.marked = {parse: text => '<p>' + text + '</p>'};",
-            )
         else:
             await route.abort()
 
@@ -183,18 +186,17 @@ def provider_counts(twin):
 
 @pytest.mark.parametrize("engine", ["firefox", "chromium"])
 @pytest.mark.parametrize("profile", ["ask", "deep"])
+@pytest.mark.parametrize("identity", ["browser", "proxy"])
 @pytest.mark.asyncio
 async def test_native_portal_reopen_export_repeat_and_delete(
-    engine, profile, durable_apps, provider_twin, monkeypatch, tmp_path
+    engine, profile, identity, durable_apps, provider_twin, monkeypatch, tmp_path
 ):
     apps, _, redis, ledgers, make_app, _, _ = durable_apps
     native = apps[0]
-    configure_sign_in(monkeypatch, tmp_path)
+    configure_sign_in(monkeypatch, tmp_path, native.state.valkey_url, identity)
     provider_twin.portal_ask = profile == "ask"
     release = asyncio.Event()
     if profile == "ask":
-        monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM", "true")
-        monkeypatch.setenv("FEATURE_PORTAL_ASK_BACKGROUND_SAVE", "true")
         publish = experimental_research._publish_run
 
         async def delayed_publish(*args, **kwargs):
@@ -220,8 +222,10 @@ async def test_native_portal_reopen_export_repeat_and_delete(
     ):
         monkeypatch.setenv("PORTAL_PUBLIC_ORIGIN", origin)
         browser = await getattr(playwright, engine).launch()
-        owner, page = await open_browser_owner(browser, origin, "alice-" + actor)
-        foreign, bob = await open_browser_owner(browser, origin, "bob-" + actor)
+        alice_subject = "alice-" + actor if identity == "proxy" else None
+        bob_subject = "bob-" + actor if identity == "proxy" else None
+        owner, page = await open_browser_owner(browser, origin, alice_subject)
+        foreign, bob = await open_browser_owner(browser, origin, bob_subject)
         async with (
             configured_agent(native, tmp_path / "private"),
             live_http.local_http_api(native) as destination,
@@ -332,5 +336,15 @@ async def test_native_portal_reopen_export_repeat_and_delete(
                     )
                 ).status == 404
                 assert provider_counts(provider_twin) == fresh_calls
+                if identity == "browser":
+                    page.once("dialog", lambda dialog: dialog.accept())
+                    await page.get_by_text("Private research and retention").click()
+                    await page.get_by_role("button", name="End browser session").click()
+                    await expect(page.locator("#sessionStatus")).to_contain_text(
+                        "Browser session ended"
+                    )
+                    assert (
+                        await owner.request.get(origin + API + "workspace")
+                    ).status == 401
         finally:
             await browser.close()

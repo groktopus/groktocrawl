@@ -1,0 +1,60 @@
+name: Portal Upgrade Rehearsal
+
+on:
+  workflow_call:
+    inputs:
+      published_candidate:
+        description: Test the exact candidate indexes uploaded by the image build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rehearse:
+    name: Portal upgrade and rollback (${{ matrix.scenario }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [stock, populated]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the locked browser test dependencies
+        run: |
+          uv sync --locked --no-dev --group fast-tests
+          uv run --no-sync playwright install --with-deps chromium firefox
+      - name: Download published candidate indexes
+        if: inputs.published_candidate
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-index-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/portal-candidate-indexes
+      - name: Rehearse from the stock v1.2.1 release
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          PUBLISHED_CANDIDATE: ${{ inputs.published_candidate }}
+        run: |
+          args=()
+          if [[ "$PUBLISHED_CANDIDATE" == "true" ]]; then
+            args+=(--candidate-indexes "$RUNNER_TEMP/portal-candidate-indexes")
+          fi
+          uv run --no-sync python -m scripts.rehearse_portal_upgrade \
+            --scenario "$SCENARIO" --evidence portal-upgrade-report.json "${args[@]}"
+      - name: Upload upgrade and rollback evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portal-upgrade-${{ matrix.scenario }}
+          path: portal-upgrade-report.json
+          if-no-files-found: warn

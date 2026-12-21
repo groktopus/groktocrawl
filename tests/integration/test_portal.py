@@ -76,6 +76,9 @@ def test_index_returns_html():
     assert resp.status_code == 200
     assert "text/html" in resp.headers["content-type"]
     assert "<html" in resp.text.lower()
+    assert resp.headers["cache-control"] == "private, no-store"
+    assert 'id="researchForm"' in resp.text
+    assert client.get("/workspace").text == resp.text
 
 
 # ── /ask — basic ────────────────────────────────────────────────────────────

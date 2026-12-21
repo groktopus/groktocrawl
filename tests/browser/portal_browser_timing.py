@@ -233,7 +233,7 @@ async def test_browser_aa(
     }
     assert len(cases) == 2
     native = durable_apps[0][0]
-    journey.configure_sign_in(monkeypatch, tmp_path)
+    journey.configure_sign_in(monkeypatch, tmp_path, native.state.valkey_url, "proxy")
     monkeypatch.setenv("GROKTOCRAWL_PORTAL_TIMING_FIXTURE", "1")
     capture_stages(monkeypatch, caplog)
     original_forward = retained_proxy._forward

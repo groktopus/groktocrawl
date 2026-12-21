@@ -180,6 +180,34 @@ async def test_transport_requests_strict_schema_when_supplied():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["", "fixture-token"])
+async def test_transport_supports_optional_key_and_configured_gateway_query(key):
+    def handler(request):
+        assert request.url.path == "/v1/chat/completions"
+        assert request.url.params["run_id"] == "local-fixture"
+        assert request.headers.get("Authorization") == (
+            f"Bearer {key}" if key else None
+        )
+        return httpx.Response(
+            200,
+            json={
+                "model": "local",
+                "choices": [{"finish_reason": "stop", "message": {"content": "{}"}}],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        transport = ReviewTransport(
+            client,
+            base_url="http://gateway.invalid/v1?run_id=local-fixture",
+            api_key=key,
+        )
+        assert (
+            await transport(ReviewRequest("review", b"{}", "local", 32))
+        ).content == b"{}"
+
+
+@pytest.mark.asyncio
 async def test_close_during_completion_rejects_late_judgment():
     async def complete(request):
         adapter.close()

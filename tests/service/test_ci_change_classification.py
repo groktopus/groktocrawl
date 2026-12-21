@@ -429,7 +429,7 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         self,
     ) -> None:
         self.assertIn(
-            "Build service images (service-local PR build / tag-push full build)",
+            "Build service images for pull requests",
             self.integration_tests,
         )
         self.assertIn(
@@ -472,17 +472,11 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
             self.integration_tests,
         )
 
-    def test_tag_push_builds_full_stack_from_tagged_source(self) -> None:
-        # P1 (#494 review): tag pushes (v*) must not pull stale :latest; they
-        # rebuild the full runtime stack from the tagged source.
-        self.assertIn(
-            "github.event_name == 'push' && github.ref != 'refs/heads/main'",
-            self.integration_tests,
-        )
-        self.assertIn(
-            "Building the full runtime stack.",
-            self.integration_tests,
-        )
+    def test_release_tags_do_not_rebuild_mainline_images(self) -> None:
+        self.assertIn("Pin mainline images by digest", self.integration_tests)
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertNotIn('tags: ["v*"]', workflow)
+        self.assertNotIn("type=semver", workflow)
 
     def test_start_stack_step_no_longer_uses_build(self) -> None:
         self.assertIn(
@@ -939,7 +933,8 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         )
         self.assertIn("needs.integration-tests.result != 'success'", self.runtime_gate)
         self.assertIn("needs.research-runtime.result != 'success'", self.runtime_gate)
-        self.assertEqual(self.runtime_gate.count("exit 1"), 4)
+        self.assertIn("needs.portal-acceptance.result != 'success'", self.runtime_gate)
+        self.assertEqual(self.runtime_gate.count("exit 1"), 5)
 
 
 class FastTestsWorkflowContractTests(unittest.TestCase):

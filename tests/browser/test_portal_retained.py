@@ -32,12 +32,10 @@ CAPABILITIES = {
 
 
 class ResearchFixture:
-    def __init__(self, page, *, legacy_fallback=False):
+    def __init__(self, page):
         self.page = page
         environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=True)
-        self.html = environment.get_template("retained_home.html").render(
-            legacy_fallback=legacy_fallback
-        )
+        self.html = environment.get_template("index.html").render()
         self.capabilities = deepcopy(CAPABILITIES)
         self.disable_on_admission = None
         self.legacy_submissions = []
@@ -52,6 +50,8 @@ class ResearchFixture:
         self.replay_requests = []
         self.answer_markdown = "A saved answer [1]."
         self.verification = "citation_validated"
+        self.reject_session = False
+        self.historical = False
         page.add_init_script(
             """localStorage.setItem('groktocrawl_recent', JSON.stringify(['Legacy question']));
             Object.defineProperty(navigator, 'clipboard', {
@@ -120,43 +120,41 @@ class ResearchFixture:
     def respond(self, route):
         request = route.request
         url = urlsplit(request.url)
-        if request.url.startswith(BASE) and url.path == "/":
+        if request.url.startswith(BASE) and (
+            url.path in {"/", "/workspace"} or url.path.startswith("/run/")
+        ):
             route.fulfill(content_type="text/html", body=self.html)
             return
         if url.path.endswith("/marked.min.js"):
             route.fulfill(
                 content_type="application/javascript",
-                body="window.marked = {parse: text => '<p>' + text + '</p>'};",
+                path=TEMPLATES.parent / "vendor" / "marked.min.js",
             )
             return
         if url.path in {"/ask", "/ask/deep"}:
             self.legacy_submissions.append(url.path)
-            url = "https://example.org/"
-            answer = "An unsaved fixture response [1]."
-            events = [
-                {
-                    "type": "sources_pending",
-                    "sources": [{"title": "Guide [v2]", "url": url}],
-                },
-                {
-                    "type": "done",
-                    "answer": answer,
-                    "citations": [{"index": 1, "url": url}],
-                }
-                if self.legacy_submissions[-1] == "/ask"
-                else {"type": "done", "result": answer, "sources": [url]},
-            ]
-            route.fulfill(
-                content_type="text/event-stream",
-                body="".join(f"data: {json.dumps(event)}\n\n" for event in events),
-            )
+            route.abort()
+            return
+        if url.path == "/workspace/api/artifacts/obsolete-summary":
+            route.fulfill(content_type="text/markdown", body="A saved native report.")
             return
         if not url.path.startswith(API):
             route.abort()
             return
         path = url.path.removeprefix(API)
         self.requests.append((request.method, path))
-        if path == "capabilities":
+        if path == "session":
+            if request.method == "DELETE":
+                route.fulfill(status=204)
+            elif self.reject_session:
+                self.reject_session = False
+                route.fulfill(
+                    status=401,
+                    json={"detail": "Private browser session expired or was revoked"},
+                )
+            else:
+                route.fulfill(json={"mode": "browser", "expires_in_seconds": 7_776_000})
+        elif path == "capabilities":
             route.fulfill(json=self.capabilities)
         elif path == "workspace":
             route.fulfill(
@@ -166,7 +164,13 @@ class ResearchFixture:
             identity = path.split("/")[1]
             row = self.row(identity)
             if row["state"] == "completed":
-                row["presentation"] = self.presentation(identity)
+                if identity == "saved-1" and self.historical:
+                    row["actions"]["render_summary"] = {
+                        "method": "GET",
+                        "url": "/experimental/research/v1/artifacts/obsolete-summary",
+                    }
+                else:
+                    row["presentation"] = self.presentation(identity)
             route.fulfill(json=row)
         elif path == "runs" and request.method == "POST":
             self.admissions.append(request.headers.get("idempotency-key"))
@@ -397,7 +401,10 @@ def test_notification_reads_saved_result_immediately_and_safely(engine, mode):
         submit = page.get_by_role("button", name=mode, exact=True)
         expect(submit).to_be_enabled()
         start = perf_counter()
-        submit.click()
+        if mode == "Ask":
+            page.get_by_role("textbox", name="Research question").press("Enter")
+        else:
+            submit.click()
         expect(page.locator("#answer em")).to_have_text("with context", timeout=1000)
         assert perf_counter() - start < 1.1
         assert ("GET", "runs/new-1") not in fixture.requests
@@ -413,44 +420,89 @@ def test_notification_reads_saved_result_immediately_and_safely(engine, mode):
 
 
 @pytest.mark.parametrize("engine", ["firefox", "chromium"])
-@pytest.mark.parametrize(
-    ("profile", "label", "path"),
-    [("ask", "Ask", "/ask"), ("deep", "Deep Research", "/ask/deep")],
-)
-def test_operator_can_opt_in_to_per_mode_legacy_fallback(engine, profile, label, path):
+@pytest.mark.parametrize("profile", ["ask", "deep"])
+def test_profile_stop_keeps_saved_reads_and_other_mode_available(engine, profile):
     with sync_playwright() as playwright:
         browser = getattr(playwright, engine).launch()
         page = browser.new_page()
-        fixture = ResearchFixture(page, legacy_fallback=True)
-        fixture.capabilities["operations"]["runs"]["profiles"][profile]["available"] = (
-            False
-        )
+        fixture = ResearchFixture(page)
+        capability = fixture.capabilities["operations"]["runs"]["profiles"][profile]
+        capability.update(available=False, detail="The operator paused this mode.")
         page.goto(BASE + "/?run=saved-1")
         expect(page.locator("#answer")).to_have_text("A saved answer [1].")
-        if profile == "ask":
-            expect(page.get_by_role("button", name="Run again")).to_be_hidden()
-        retained = "Deep Research" if profile == "ask" else "Ask"
-        expect(page.get_by_role("button", name=retained, exact=True)).to_be_enabled()
-        page.get_by_role("textbox", name="Research question").fill("Open discovery")
-        page.get_by_role("button", name=label + " without saving").click()
-        expect(page.locator("#answer")).to_have_text("An unsaved fixture response [1].")
-        expect(page.locator("#resultMetadata")).to_contain_text("Unsaved answer")
-        expect(page.get_by_role("button", name="Run again")).to_be_hidden()
-        page.get_by_role("button", name="Copy Markdown with sources").click()
-        assert page.evaluate("window.copiedMarkdown") == (
-            "An unsaved fixture response [1].\n\n## Sources\n\n"
-            r"1. [Guide \[v2\]][1]" + "\n\n[1]: <https://example.org/>"
-        )
         expect(
-            page.get_by_role("button", name="Download research archive (.zip)")
-        ).to_be_hidden()
-        assert fixture.legacy_submissions == [path]
+            page.get_by_text("The operator paused this mode.", exact=False)
+        ).to_be_visible()
+        stopped = "Ask" if profile == "ask" else "Deep Research"
+        available = "Deep Research" if profile == "ask" else "Ask"
+        expect(page.get_by_role("button", name=stopped, exact=True)).to_be_disabled()
+        expect(page.get_by_role("button", name=available, exact=True)).to_be_enabled()
+        capability["available"] = True
+        page.get_by_role("button", name="Check availability").click()
+        expect(page.get_by_role("button", name=stopped, exact=True)).to_be_enabled()
+        assert fixture.legacy_submissions == []
         assert fixture.admissions == []
-        page.locator("#history").get_by_role(
-            "button", name=QUESTION, exact=False
-        ).first.click()
+        browser.close()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "chromium"])
+def test_session_recovery_is_explicit_and_legacy_links_share_the_home(engine):
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page()
+        fixture = ResearchFixture(page)
+        fixture.reject_session = True
+        fixture.historical = True
+        page.goto(BASE + "/workspace?q=Older+prompt#saved-1")
+        expect(page.get_by_role("textbox", name="Research question")).to_have_value(
+            "Older prompt"
+        )
+        expect(page.get_by_role("button", name="Ask", exact=True)).to_be_disabled()
+        expect(page.locator("#sessionStatus")).to_contain_text("expired or was revoked")
+        assert fixture.requests == [("POST", "session")]
+        page.get_by_role("button", name="Start new browser session").click()
+        expect(page.locator("#answer")).to_have_text("A saved native report.")
+        page.get_by_role("button", name="Copy Markdown with sources").click()
+        assert page.evaluate("window.copiedMarkdown") == "A saved native report."
+        page.goto(BASE + "/run/saved-2")
         expect(page.locator("#answer")).to_have_text("A saved answer [1].")
-        assert fixture.legacy_submissions == [path]
+        assert not fixture.admissions
+        browser.close()
+
+
+@pytest.mark.parametrize("engine", ["firefox", "chromium"])
+def test_late_saved_result_cannot_replace_current_answer_or_copy(engine):
+    with sync_playwright() as playwright:
+        browser = getattr(playwright, engine).launch()
+        page = browser.new_page()
+        fixture = ResearchFixture(page)
+        page.add_init_script(
+            """
+            const fetchOriginal = window.fetch;
+            window.fetch = (path, options) => {
+                if (path.endsWith('/workspace/saved-1')) {
+                    return new Promise(resolve => {
+                        window.resolveOldRead = result => resolve(Response.json(result));
+                    });
+                }
+                return fetchOriginal(path, options);
+            };
+            navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+            """
+        )
+        page.goto(BASE)
+        page.locator('[data-run-id="saved-1"]').click()
+        page.wait_for_function("typeof window.resolveOldRead === 'function'")
+        old = fixture.row("saved-1") | {"presentation": fixture.presentation("saved-1")}
+        old["presentation"]["answer_markdown"] = "Late answer from the previous run."
+        page.locator('[data-run-id="saved-2"]').click()
+        expect(page.locator("#answer")).to_have_text("A saved answer [1].")
+        page.evaluate("old => window.resolveOldRead(old)", old)
+        page.get_by_role("button", name="Copy Markdown with sources").click()
+        expect(page.locator("#manualCopy")).to_have_value(COPY)
+        expect(page.locator("#manualCopy")).to_be_focused()
+        expect(page.locator("#answer")).to_have_text("A saved answer [1].")
+        assert not fixture.admissions
         browser.close()
 
 

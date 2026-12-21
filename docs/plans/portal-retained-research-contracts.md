@@ -105,18 +105,42 @@ the existing Markdown sanitization boundary for stored prose.
 
 ## Owner scope [#855](https://github.com/groktopus/groktocrawl/issues/855)
 
+Bundled Compose establishes a private owner when the browser starts a session.
+`POST /research/api/session` issues an opaque random credential in a host-only
+cookie with HttpOnly and SameSite=Strict. HTTPS uses a Secure cookie with the
+`__Host-` prefix. The session authority retains the credential digest with a
+fixed 90-day expiry in dedicated persistent Valkey. The same credential retains
+its owner across portal restarts and bridge credential rotation. Results keep
+their own retention deadlines. The portal explains the effect of cookie loss,
+expiry and sign-out before saving.
+
+`GET /research/api/session` reports the current session and remaining lifetime.
+`DELETE /research/api/session` revokes the browser credential. Sign-out does
+not delete the retained research. Delete results from the workspace before
+signing out if removal is desired. A new session selects a new owner. A stale
+credential returns a session error and a request to create a session with a
+stale credential clears it without establishing a new one. A session-store
+failure closes owned reads and mutations. Backups of the session authority are
+sensitive because restoring an older copy can restore previously revoked
+sessions.
+
 An opt-in trusted reverse proxy authenticates the user and inserts an opaque,
-stable issuer-qualified subject using a dedicated trusted proxy credential. It
-strips incoming owner and proxy-auth headers. The portal verifies that hop,
-requires configured same origin on mutations, and calls the agent with its
-server API key and a separate internal owner credential and subject. Agent
-middleware validates the internal grant on explicitly supported retained
-routes. A signed-in subject maps to a stable, domain-separated
-`portal-owner:v1:` namespace derived from the subject independently of
-credential rotation. A missing or unverifiable subject, partial header set or
-owner configuration fails closed. The browser never receives the credentials.
-Legacy workspace operations outside the owner-aware surface require their
-own existing caller-key route or stay unavailable from the signed-in portal.
+stable issuer-qualified subject using a dedicated trusted proxy credential.
+It strips incoming owner and proxy-auth headers. With proxy configuration
+present, failed authentication closes the request even when a browser session
+exists. A signed-in subject retains its existing `portal-owner:v1:` mapping
+independently of credential rotation. Proxy sessions sign out through the proxy.
+
+Mutations require the matching Origin and reject conflicting fetch metadata.
+Configure `PORTAL_PUBLIC_ORIGIN` for proxy mode and when TLS terminates before
+the portal. Direct bundled requests use the request origin when the setting is
+absent. For a network deployment, use HTTPS on a dedicated hostname.
+The portal forwards a verified owner and a dedicated server credential only
+to explicitly supported retained routes. The agent's existing general API
+authentication remains applicable to legacy clients. Browser credentials and
+the ingress proxy credential never reach the agent. The service credentials
+never reach the browser. Legacy workspace operations outside the owner-aware
+surface require their own existing caller-key route or stay unavailable.
 
 Use this owner in index pagination, direct reads, artifact/evidence IDs, event
 subscriptions, admission and idempotency, cancellation, deletion and export

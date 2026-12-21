@@ -29,7 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ..metrics import METRICS
 from .adapters import Document
-from .config import Destination, load_configuration
+from .config import Destination, DownloadSettings, load_configuration
 from .queue import Entry, OutputQueue
 
 logger = logging.getLogger(__name__)
@@ -67,9 +67,20 @@ def _count(name: str, state: str) -> None:
 
 
 class OutputService:
-    def __init__(self, redis_url: str, raw_config: str) -> None:
+    def __init__(
+        self, redis_url: str, raw_config: str, *, bundled_archive: bool = False
+    ) -> None:
         self.config, self.destinations = load_configuration(raw_config)
         download = self.config.artifact_destination
+        if (
+            bundled_archive
+            and "artifact_destination" not in self.config.model_fields_set
+        ):
+            download = DownloadSettings(
+                name="groktocrawl-private-archive",
+                type="private_download",
+                directory="/var/lib/groktocrawl/archives",
+            )
         self.artifact_destination = download.adapter() if download else None
         self.redis: Redis = Redis.from_url(
             redis_url, decode_responses=True, socket_timeout=2, socket_connect_timeout=2

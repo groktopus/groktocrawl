@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.28.0",
     "jinja2>=3.1.0",
     "python-multipart>=0.0.20",
+    "redis>=8.0.0",
 ]
 
 [tool.deptry.per_rule_ignores]

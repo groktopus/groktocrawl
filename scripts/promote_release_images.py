@@ -15,11 +15,17 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+if __package__:
+    from .release_candidates import indexes
+else:
+    from release_candidates import indexes
 
 REPOSITORY = "groktopus/groktocrawl"
 SOURCE = f"https://github.com/{REPOSITORY}"
@@ -58,11 +64,21 @@ def digest(body: bytes) -> str:
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
 
-def gh_api(path: str, *, paginate: bool = False):
-    command = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else []) + [path]
+def gh_api(path: str, *, paginate: bool = False, body: dict | None = None):
+    command = ["gh", "api"]
+    if paginate:
+        command += ["--paginate", "--slurp"]
+    if body is not None:
+        command += ["--method", "POST", "--input", "-"]
+    command.append(path)
     try:
         result = subprocess.run(
-            command, capture_output=True, text=True, timeout=60, check=False
+            command,
+            input=json.dumps(body) if body is not None else None,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PromotionError("GitHub metadata query could not complete") from exc
@@ -114,8 +130,11 @@ def published_run(revision: str) -> dict:
             continue
         if run.get("repository", {}).get("full_name") != REPOSITORY:
             continue
+        attempt = run.get("run_attempt")
+        if type(attempt) is not int or attempt < 1:
+            continue
         pages = gh_api(
-            f"repos/{REPOSITORY}/actions/runs/{run['id']}/jobs?per_page=100",
+            f"repos/{REPOSITORY}/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100",
             paginate=True,
         )
         successful = {
@@ -124,13 +143,15 @@ def published_run(revision: str) -> dict:
             for job in page.get("jobs", [])
             if job.get("status") == "completed" and job.get("conclusion") == "success"
         }
-        if not set(IMAGES).issubset(successful):
+        if not (set(IMAGES) | {"Integration Tests", "Runtime Gate"}).issubset(
+            successful
+        ):
             continue
         return {
             "id": run["id"],
             "url": run["html_url"],
             "revision": revision,
-            "attempt": run.get("run_attempt"),
+            "attempt": attempt,
             "image_build_jobs": sorted(IMAGES),
         }
     raise PromotionError(
@@ -335,14 +356,57 @@ def verify_image(
     return VerifiedImage(service, registry, index, evidence)
 
 
-def promote(tag: str, *, publish: bool = False, registry_factory=Registry) -> dict:
-    revision = resolve_release(tag)
+def tested_indexes(run_id: int, attempt: int) -> dict[str, str]:
+    """Read immutable receipts from the exact verified integration attempt."""
+    with tempfile.TemporaryDirectory() as directory:
+        try:
+            subprocess.run(
+                [
+                    "gh",
+                    "run",
+                    "download",
+                    str(run_id),
+                    "--repo",
+                    REPOSITORY,
+                    "--pattern",
+                    f"release-index-{attempt}-*",
+                    "--dir",
+                    directory,
+                ],
+                check=True,
+                timeout=90,
+                capture_output=True,
+            )
+            return {
+                service: indexes(
+                    Path(directory) / f"release-index-{attempt}-{service}",
+                    {service: suffix},
+                )[service]
+                for service, suffix in IMAGES.items()
+            }
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise PromotionError("missing or invalid candidate image receipts") from exc
+
+
+def qualify(
+    revision: str, registry_factory=Registry
+) -> tuple[dict, list[VerifiedImage]]:
     workflow = published_run(revision)
     # Finish every validation before requesting write credentials or writing any tag.
     images = [
         verify_image(service, suffix, revision, registry_factory)
         for service, suffix in IMAGES.items()
     ]
+    tested = tested_indexes(workflow["id"], workflow["attempt"])
+    for image in images:
+        if tested.get(image.service) != image.index.digest:
+            raise PromotionError(f"{image.service} index changed after integration")
+    return workflow, images
+
+
+def promote(tag: str, *, publish: bool = False, registry_factory=Registry) -> dict:
+    revision = resolve_release(tag)
+    workflow, images = qualify(revision, registry_factory)
     match = RELEASE_TAG.fullmatch(tag)
     major, minor, patch = match.groups()
     tags = ["stable", major, f"{major}.{minor}", f"{major}.{minor}.{patch}", tag]

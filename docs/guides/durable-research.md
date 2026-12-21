@@ -1,6 +1,6 @@
 # Live durable research
 
-`POST /experimental/research/v1/runs` uses the server-configured search, scraper and OpenAI-compatible model. Enable the four research flags with isolated Valkey and PostgreSQL artifact authority schema 16; keep `FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS=false`. Setting the fixture flag true selects a scripted development demonstration, which does not accept live time evaluation or callbacks.
+`POST /experimental/research/v1/runs` uses the server-configured search, scraper and OpenAI-compatible model. Standard Compose provisions the durable stores and enables live execution by default. Use an authenticated client for direct API access. Standalone agents still need the four [workspace settings](research-workspace.md) and schema 16. The bundled stack rejects demo admission.
 
 ```bash
 curl "$GROKTOCRAWL_URL/experimental/research/v1/runs" \
@@ -111,12 +111,10 @@ failed call reached its output limit. See [ADR-0075](../adr/0075-retain-known-mo
 
 
 
-## Signed-in portal research profiles
+## Private portal research profiles
 
 New portal admissions require a trusted owner grant and an explicit `ask`
-or `deep` profile. Enable `FEATURE_PORTAL_RETAINED_RESEARCH_ASK` and
-`FEATURE_PORTAL_RETAINED_RESEARCH_DEEP` independently after verifying the
-owner and presentation extensions and the ordinary durable research flags.
+or `deep` profile. Both profiles are available by default on verified bundled stores.
 Discover availability and source restrictions through the authenticated
 capability response. Ask accepts open discovery only. Deep uses its existing
 reviewed execution and source-scope controls.
@@ -139,16 +137,13 @@ run state unchanged; refresh status before deciding it is complete.
 The Ask artifact manifest addresses the accepted answer and original
 retained material directly. Deep supplies audited report layers and a
 versioned portal summary derived from the same reviewed claims. Readiness
-and download availability remain separate. The [qualification
-protocol](../experiments/portal-retained-research.md) records the evidence
-required for rollout.
+and download availability remain separate. The [portal release checks](../experiments/portal-retained-research.md)
+cover these paths with isolated providers.
 
 
 ### Direct delivery for portal Ask
 
-Set `FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM=true` on the agent service
-to test direct delivery for the existing authenticated Ask profile. It
-defaults off. The owner-only capabilities response advertises
+Standard Compose delivers Ask results directly by default. The owner-only capabilities response advertises
 `operations.runs.profiles.ask.direct_stream`. After the normal idempotent
 admission, the browser opens `GET /research/api/runs/{run_id}/ask-stream`.
 The portal forwards this through the existing owner credential boundary.
@@ -169,9 +164,7 @@ Disable the flag to return connected Ask clients to workspace and replay.
 
 ### Background retention for direct portal Ask
 
-Enable `FEATURE_PORTAL_ASK_BACKGROUND_SAVE` together with
-`FEATURE_PORTAL_RETAINED_RESEARCH_ASK_STREAM` on the agent service. Both flags
-default off. A direct stream can show the accepted answer and Copy Markdown in
+Bundled Ask saves in the background by default. A direct stream can show the accepted answer and Copy Markdown in
 the Saving state once the owner-fenced Valkey handoff commits. The handoff is
 limited to 128,000 UTF-8 bytes. It contains the immutable presentation and
 evidence references. Acquisition bytes stay in their original operation

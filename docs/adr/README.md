@@ -129,7 +129,7 @@ See [CONTRIBUTING.md](../../CONTRIBUTING.md) for the full ADR workflow: when to 
 | 0089 | [Render crawl audits from a single versioned model](0089-render-versioned-crawl-audits.md) | proposed |
 | 0090 | [Resume source-grounded synthesis in bounded outline chunks](0090-resumable-chunked-session-synthesis.md) | proposed, source-count rule superseded by ADR-0091 |
 | 0091 | [Require a reason for every workload limit](0091-require-justified-resource-limits.md) | accepted |
-| 0092 | [Retain portal research with explicit execution profiles](0092-retain-portal-research.md) | proposed |
+| 0092 | [Deliver retained research through one portal](0092-retain-portal-research.md) | proposed |
 
 ## Implementation observations (November 16, 2026)
 

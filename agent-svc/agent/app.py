@@ -15,6 +15,11 @@ from common.features import is_enabled
 from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
+from common.research_config import (
+    bundled_research,
+    legacy_admission_restrictions,
+    research_enabled,
+)
 
 from .analytics_exporter import start_analytics_exporter
 from .api import router
@@ -26,7 +31,10 @@ from .auth import (
 )
 from .browser_metrics import BrowserMetricsRelay
 from .exceptions import GroktoCrawlError, RateLimitedError
-from .experimental.portal_startup import start_portal_presentation
+from .experimental.portal_startup import (
+    start_bundled_research,
+    start_portal_presentation,
+)
 from .health import check_all
 from .llm import LLMClient
 from .models import ErrorDetail, ErrorResponse
@@ -203,13 +211,26 @@ def create_app() -> FastAPI:
     output_config = os.environ.get("GROKTOCRAWL_OUTPUTS_JSON", "")
     app.state.offline_ready = False
     app.state.output_service = None
-    if output_config:
+    if output_config or bundled_research():
         from .outputs.service import OutputRoutingMiddleware, OutputService
 
-        output_service = OutputService(redis_url, output_config)
-        if output_service.destinations or output_service.artifact_destination:
-            app.state.output_service = output_service
-            app.add_middleware(OutputRoutingMiddleware, service=output_service)
+        try:
+            output_service = OutputService(
+                redis_url, output_config, bundled_archive=bundled_research()
+            )
+        except ValueError:
+            if not bundled_research():
+                raise
+            app.state.offline_detail = (
+                "Check GROKTOCRAWL_OUTPUTS_JSON and restart to open private archives."
+            )
+            logger.warning(
+                "Output destinations unavailable due to invalid configuration"
+            )
+        else:
+            if output_service.destinations or output_service.artifact_destination:
+                app.state.output_service = output_service
+                app.add_middleware(OutputRoutingMiddleware, service=output_service)
     app.state.job_store = store
     app.state.scraper_client = scraper_client
     app.state.searxng_client = searxng_client
@@ -304,6 +325,21 @@ def create_app() -> FastAPI:
             }
             if not ready and result["status"] == "ok":
                 result["status"] = "degraded"
+        if hasattr(app.state, "research_core_detail"):
+            ready = app.state.research_core_ready
+            result.setdefault("checks", {})["research_core_schema"] = {
+                "status": "ok" if ready else "degraded",
+                "detail": app.state.research_core_detail,
+            }
+            if not ready and result["status"] == "ok":
+                result["status"] = "degraded"
+        restrictions = legacy_admission_restrictions()
+        if restrictions:
+            result.setdefault("checks", {})["research_admission"] = {
+                "status": "disabled",
+                "detail": "New research paused by compatibility settings",
+                "settings": list(restrictions),
+            }
         # Record health check outcomes as metrics
         dh_gauge = METRICS.gauge(
             "dependency_health",
@@ -423,11 +459,11 @@ def create_app() -> FastAPI:
         This runs inside a running event loop (unlike module-level
         ``asyncio.create_task()`` which would fail at import time).
         """
-        from common.features import is_enabled
-
         from .experimental.research_notifications import run_notification_loop
         from .job_execution import recover_legacy_jobs
         from .routes.experimental_research import recover_research_runs
+
+        await start_bundled_research(app)
 
         if app.state.output_service is not None:
             app.state.task_tracker.create_background_task(
@@ -436,13 +472,14 @@ def create_app() -> FastAPI:
 
             target = app.state.output_service.artifact_destination
             if target:
+                # Recovery of admitted preserve_html runs also needs offline storage.
                 from .experimental.offline_startup import start_offline
 
                 await start_offline(app, target)
 
         await start_portal_presentation(app)
 
-        if is_enabled("experimental_research_runs") and is_enabled(
+        if research_enabled("experimental_research_runs") and research_enabled(
             "experimental_research_durable"
         ):
             app.state.task_tracker.create_background_task(

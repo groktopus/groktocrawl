@@ -35,12 +35,6 @@ class BrowserIngress:
         def respond(route):
             request = route.request
             url = urlsplit(request.url)
-            if url.path.endswith("/marked.min.js"):
-                route.fulfill(
-                    content_type="application/javascript",
-                    body="window.marked = {parse: text => '<p>' + text + '</p>'};",
-                )
-                return
             if f"{url.scheme}://{url.netloc}" != ORIGIN:
                 route.abort()
                 return
@@ -83,8 +77,7 @@ def owner_stack(monkeypatch, tmp_path):
         path.write_text(value)
         monkeypatch.setenv(variable, str(path))
     monkeypatch.setenv("PORTAL_PUBLIC_ORIGIN", ORIGIN)
-    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH", "true")
-    monkeypatch.setenv("FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS", "true")
+    monkeypatch.setenv("GROKTOCRAWL_BUNDLED_RESEARCH", "1")
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     monkeypatch.setattr(auth, "API_KEY", secrets["PORTAL_AGENT_API_KEY_FILE"])
     agent = FastAPI(dependencies=[Depends(auth.verify_api_key)])
@@ -167,7 +160,8 @@ def test_browser_owner_can_reopen_and_delete_only_owned_research(engine, owner_s
         bob = browser.new_page()
         alice.route("**/*", ingress.route("alice"))
         bob.route("**/*", ingress.route("bob"))
-        assert ingress.client.get("/").status_code == 403
+        assert ingress.client.get("/").status_code == 200
+        assert ingress.client.get(API + "/workspace").status_code == 403
 
         alice.goto(ORIGIN)
         bob.goto(ORIGIN)

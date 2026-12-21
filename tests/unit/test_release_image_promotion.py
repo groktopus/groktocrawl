@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 from scripts import promote_release_images as promotion
+from scripts import publish_qualified_release as publication
 
 REVISION = "a" * 40
 TAG = "v1.2.3"
@@ -24,7 +26,8 @@ class GitHub:
         self.revision = REVISION
         self.run_revision = REVISION
         self.run_status = "completed"
-        self.jobs = list(promotion.IMAGES)
+        self.run_attempt = 2
+        self.jobs = [*promotion.IMAGES, "Integration Tests", "Runtime Gate"]
         self.annotated = False
         self.prerelease = False
 
@@ -42,6 +45,7 @@ class GitHub:
             return {"object": {"type": "commit", "sha": self.revision}}
         if "/jobs?" in path:
             assert paginate
+            assert f"/attempts/{self.run_attempt}/jobs?" in path
             return [
                 {
                     "jobs": [
@@ -57,6 +61,7 @@ class GitHub:
                         "id": 123,
                         "head_sha": self.run_revision,
                         "head_branch": "main",
+                        "run_attempt": self.run_attempt,
                         "status": self.run_status,
                         "conclusion": "success",
                         "event": "push",
@@ -158,6 +163,16 @@ class FixtureRegistry(promotion.Registry):
 def github(monkeypatch):
     client = GitHub()
     monkeypatch.setattr(promotion, "gh_api", client)
+    monkeypatch.setattr(
+        promotion,
+        "tested_indexes",
+        lambda run_id, attempt: {
+            service: promotion.digest(
+                FixtureRegistry("groktopus/groktocrawl-" + suffix).index
+            )
+            for service, suffix in promotion.IMAGES.items()
+        },
+    )
     monkeypatch.setenv("GITHUB_ACTOR", "release-maintainer")
     monkeypatch.setenv("GH_TOKEN", "fixture-token")
     return client
@@ -184,12 +199,14 @@ def test_nonstable_or_malformed_tags_cannot_write(github, tag):
     assert clients == []
 
 
-@pytest.mark.parametrize("change", ["sha", "unready", "jobs", "prerelease"])
+@pytest.mark.parametrize("change", ["sha", "unready", "attempt", "jobs", "prerelease"])
 def test_release_or_publish_gate_failure_precedes_registry_access(github, change):
     if change == "sha":
         github.run_revision = "b" * 40
     elif change == "unready":
         github.run_status = "in_progress"
+    elif change == "attempt":
+        github.run_attempt = None
     elif change == "jobs":
         github.jobs.pop()
     else:
@@ -289,3 +306,182 @@ def test_workflow_is_manual_mainline_only_and_uses_job_scoped_package_token():
         service: "ghcr.io/groktopus/groktocrawl-" + suffix
         for service, suffix in promotion.IMAGES.items()
     }
+
+
+def test_rebuilt_index_cannot_be_promoted(github, monkeypatch):
+    clients = []
+    monkeypatch.setattr(
+        promotion,
+        "tested_indexes",
+        lambda run_id, attempt: dict.fromkeys(promotion.IMAGES, "sha256:" + "b" * 64),
+    )
+    with pytest.raises(promotion.PromotionError, match="changed after integration"):
+        promotion.promote(TAG, publish=True, registry_factory=factory(clients))
+    assert len(clients) == len(promotion.IMAGES)
+    assert all(not client.writes for client in clients)
+
+
+def test_mainline_overlay_pins_every_default_service_and_requires_all_receipts(
+    tmp_path,
+):
+    from scripts.release_candidates import overlay
+
+    for service in promotion.IMAGES:
+        (tmp_path / service).write_text("sha256:" + "a" * 64)
+    services = overlay(tmp_path, promotion.IMAGES)["services"]
+    assert len(services) == 7
+    for name, item in services.items():
+        assert (
+            item["image"]
+            == f"ghcr.io/groktopus/groktocrawl-{promotion.IMAGES[name]}@sha256:"
+            + "a" * 64
+        )
+    protected = overlay(tmp_path, promotion.IMAGES, protected=True)["services"]
+    for name, suffix in {
+        "candidate-capture-egress": "capture-egress",
+        "candidate-model-egress": "capture-egress",
+        "candidate-flare-renderer": "protected-flare",
+        "candidate-flare-control": "flare-control",
+        "candidate-flare-control-socket-init": "flare-control",
+    }.items():
+        assert protected[name]["image"] == (
+            f"ghcr.io/groktopus/groktocrawl-{suffix}@sha256:" + "a" * 64
+        )
+    (tmp_path / "portal-svc").write_text("latest")
+    with pytest.raises(ValueError, match="portal-svc"):
+        overlay(tmp_path, promotion.IMAGES)
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_receipts_are_bound_to_the_integration_run(monkeypatch, missing):
+    def download(args, **kwargs):
+        assert args[:4] == ["gh", "run", "download", "123"]
+        assert args[args.index("--repo") + 1] == promotion.REPOSITORY
+        assert args[args.index("--pattern") + 1] == "release-index-2-*"
+        assert kwargs["check"]
+        base = Path(args[args.index("--dir") + 1])
+        for service in promotion.IMAGES:
+            attempt = 3 if missing and service == "portal-svc" else 2
+            artifact = base / f"release-index-{attempt}-{service}"
+            artifact.mkdir()
+            (artifact / service).write_text("sha256:" + "f" * 64 + "\n")
+
+    monkeypatch.setattr(promotion.subprocess, "run", download)
+    if missing:
+        with pytest.raises(promotion.PromotionError, match="missing or invalid"):
+            promotion.tested_indexes(123, 2)
+    else:
+        assert promotion.tested_indexes(123, 2) == dict.fromkeys(
+            promotion.IMAGES, "sha256:" + "f" * 64
+        )
+
+
+@pytest.mark.parametrize("blocked", [None, "unmerged", "unqualified", "wrong-tag"])
+def test_source_release_is_published_only_at_qualified_merge_commit(
+    monkeypatch, blocked
+):
+    parent = "b" * 40
+    changes = []
+    checks = []
+
+    def api(path, *, body=None):
+        if path.endswith("/pulls/42"):
+            return {
+                "merged": blocked != "unmerged",
+                "merge_commit_sha": REVISION,
+                "base": {"ref": "main"},
+                "head": {
+                    "ref": "release-please--branches--main",
+                    "repo": {"full_name": publication.REPOSITORY},
+                },
+                "labels": [{"name": "autorelease: pending"}],
+            }
+        if path.endswith(f"/commits/{REVISION}"):
+            return {"parents": [{"sha": parent}]}
+        if "/contents/" in path:
+            if "CHANGELOG" in path:
+                value = "# Changelog\n\n## [1.2.3] (date)\n\nQualified notes\n\n## [1.2.2]\nPrior notes"
+                assert path.endswith(REVISION)
+            else:
+                value = json.dumps({".": "1.2.2" if path.endswith(parent) else "1.2.3"})
+            return {
+                "encoding": "base64",
+                "content": base64.b64encode(value.encode()).decode(),
+            }
+        assert checks == [REVISION]
+        if path.endswith("/git/refs"):
+            assert body == {"ref": f"refs/tags/{TAG}", "sha": REVISION}
+            if blocked == "wrong-tag":
+                raise promotion.PromotionError("Ref already exists")
+            changes.append((path, body))
+            return {"object": {"type": "commit", "sha": REVISION}}
+        if path.endswith(f"/git/ref/tags/{TAG}"):
+            return {"object": {"type": "commit", "sha": parent}}
+        assert path.endswith("/releases")
+        changes.append((path, body))
+
+    def qualify(revision):
+        checks.append(revision)
+        if blocked == "unqualified":
+            raise promotion.PromotionError("Candidate runtime did not qualify")
+        return {"id": 123, "attempt": 2}, []
+
+    monkeypatch.setattr(publication, "gh_api", api)
+    monkeypatch.setattr(publication, "qualify", qualify)
+    monkeypatch.setattr(publication, "resolve_release", lambda tag: REVISION)
+    if blocked:
+        with pytest.raises(promotion.PromotionError):
+            publication.publish_release(42)
+        assert changes == []
+    else:
+        report = publication.publish_release(42)
+        assert report["revision"] == REVISION
+        assert report["workflow"] == {"id": 123, "attempt": 2}
+        assert [body for _, body in changes][1] == {
+            "tag_name": TAG,
+            "target_commitish": REVISION,
+            "name": TAG,
+            "body": "Qualified notes\n",
+            "draft": False,
+            "prerelease": False,
+        }
+
+
+def test_release_workflows_require_attempt_receipts_and_a_publication_dispatch():
+    root = Path(__file__).resolve().parents[2] / ".github/workflows"
+    docker = yaml.safe_load((root / "docker.yml").read_text())
+    assert not docker[True]["push"].get("tags")
+    receipt = next(
+        step["with"]
+        for step in docker["jobs"]["build-and-push"]["steps"]
+        if step.get("uses") == "actions/upload-artifact@v7"
+    )
+    assert (
+        receipt["name"]
+        == "release-index-${{ github.run_attempt }}-${{ matrix.service }}"
+    )
+    assert not receipt.get("overwrite")
+    runtime = yaml.safe_load((root / "runtime.yml").read_text())
+    protected = runtime["jobs"]["protected-capture-composition"]
+    assert "github.event_name == 'push'" in protected["if"]
+    assert any(
+        step.get("with", {}).get("pattern")
+        == "release-index-${{ github.run_attempt }}-*"
+        for step in protected["steps"]
+    )
+    assert any("--no-build" in step.get("run", "") for step in protected["steps"])
+    assert any(
+        step.get("name") == "Verify running protected image identities"
+        for step in protected["steps"]
+    )
+    assert (
+        runtime["jobs"]["runtime-gate"]["steps"][0]["env"]["PUBLISHED_CANDIDATE"]
+        == "${{ github.event_name == 'push' }}"
+    )
+    release = yaml.safe_load((root / "release-please.yml").read_text())["jobs"]
+    assert release["release-please"]["steps"][0]["with"]["skip-github-release"] is True
+    assert "github.event_name == 'workflow_dispatch'" in release["publish"]["if"]
+    assert any(
+        "scripts.publish_qualified_release" in step.get("run", "")
+        for step in release["publish"]["steps"]
+    )

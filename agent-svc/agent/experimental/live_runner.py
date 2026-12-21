@@ -246,6 +246,11 @@ async def run_live(record: Any, app: Any):
                         if portal_deep
                         else {}
                     ),
+                    **(
+                        {"public_seed": True}
+                        if portal_deep and url in scope.seed_urls
+                        else {}
+                    ),
                 )
             retrieved_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             data = result.get("data") or {}

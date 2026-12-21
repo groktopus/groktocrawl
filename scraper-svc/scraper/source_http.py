@@ -13,7 +13,7 @@ import asyncio
 import ipaddress
 import json
 import os
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -237,7 +237,13 @@ def source_httpx_sync_client(**kwargs) -> httpx.Client:
     return httpx.Client(**kwargs)
 
 
-def source_curl_options(*, compatibility_proxy: str | None) -> dict[str, object]:
+class SourceCurlOptions(TypedDict, total=False):
+    proxy: str | None
+    trust_env: bool
+    curl_options: dict[CurlOpt, Any]
+
+
+def source_curl_options(*, compatibility_proxy: str | None) -> SourceCurlOptions:
     """Build curl-cffi options, preserving the old proxy in default mode."""
     proxy_url = capture_egress_proxy_url()
     if proxy_url is not None:
