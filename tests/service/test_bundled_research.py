@@ -32,6 +32,8 @@ PREFIX = "/experimental/research/v1"
 
 @pytest.fixture
 def app(monkeypatch):
+    # Compose exec inherits the empty entrypoint sentinel, unlike uvicorn.
+    monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "verify")
     monkeypatch.setenv("GROKTOCRAWL_BUNDLED_RESEARCH", "1")
     monkeypatch.setattr(auth, "AUTH_ENABLED", False)
     api = FastAPI()
@@ -205,7 +207,6 @@ async def test_bundled_core_verification_is_read_only(app, monkeypatch, verified
     monkeypatch.setattr(
         portal_startup.ArtifactAuthority, "ensure_evidence_schema", verify
     )
-    monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "verify")
     await portal_startup.start_bundled_research(app)
     assert app.state.research_core_ready is verified
     verify.assert_awaited_once_with(verify_runtime=True)
