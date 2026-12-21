@@ -1,6 +1,8 @@
 # Retained Ask and Deep Research for the portal
 
-Proposed delivery plan for [#783](https://github.com/groktopus/groktocrawl/issues/783). This covers research home, source controls, results, history and downloads. Keep #783 open for watches, schedules, tools and administration. #782 does not block this work. No framework replacement is required.
+Historical implementation plan for [#783](https://github.com/groktopus/groktocrawl/issues/783). This covers research home, source controls, results, history and downloads. Keep #783 open for watches, schedules, tools and administration. #782 does not block this work. No framework replacement is required.
+
+The [1.2.2 release plan](release-1.2.2.md) governs activation and rollback. The original work breakdown below records the staged implementation.
 
 ## What people can do
 
@@ -50,7 +52,7 @@ Critical path 1 → 2 → 3 → 5 or 6 → 8 → 9 is 10 working days with paral
 
 ## Release decisions and rollback
 
-- Qualify each mode using the [frozen protocol](../experiments/portal-retained-research.md).
+- Qualify each mode using the [targeted release checks](../experiments/portal-retained-research.md).
   Match the pinned answer evals and test save, disconnect, restart, reopen,
   copy, unzip, repeat and delete. Include stale IDs, expired sessions, lost
   responses, disabled capabilities and old deployments.
@@ -59,9 +61,9 @@ Critical path 1 → 2 → 3 → 5 or 6 → 8 → 9 is 10 working days with paral
   checks at the final head. Run both browsers for portal changes. After a
   normal merge, verify the merged SHA, synchronize local main by fast-forward,
   refresh dependent branches and check issue closure.
-- Ship disabled. Rehearse rollback on a populated clone and document the
+- Verify the standard configuration before release. Rehearse rollback on a populated clone and document the
   operator, configuration, immutable image digests, backup locations, commands
-  and recovery time in PR 9. Roll back new admissions to v2 and drain with
+  and recovery time in PR 9. Pause affected admissions and drain with
   compatible workers. Preserve existing authorized reads unless isolation is
   compromised. Disable ZIP independently on storage failure. The private
   destination must be quota-limited and pass schema, cleanup and authenticated
@@ -71,5 +73,5 @@ Critical path 1 → 2 → 3 → 5 or 6 → 8 → 9 is 10 working days with paral
 ## Implementation references
 
 - [Capability map, flow sketches, and implementation contracts](portal-retained-research-contracts.md)
-- [ADR-0092: Retain portal research with explicit execution profiles](../adr/0092-retain-portal-research.md)
-- [Frozen qualification protocol and incumbent measurements](../experiments/portal-retained-research.md)
+- [ADR-0092: Deliver retained research through one portal](../adr/0092-retain-portal-research.md)
+- [Release checks and incumbent measurements](../experiments/portal-retained-research.md)

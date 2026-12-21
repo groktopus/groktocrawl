@@ -3,17 +3,17 @@
 Use this runbook with the service owner's approval after qualifying the exact
 candidate. It covers the portal-owned Ask, Deep Research, history and whole-run
 ZIP path. The [public durable research API](../guides/durable-research.md)
-and the legacy portal's v2 Ask and Deep Research remain available in compatible
+and v2 Ask and Deep Research client APIs remain available in compatible
 images under their existing controls.
 
 ## Close the affected capability
 
 | Objective | Effective controls |
 |---|---|
-| Pause portal Ask admissions | In `agent-svc`, set `FEATURE_PORTAL_RETAINED_RESEARCH_ASK=false`. |
-| Pause portal Deep Research admissions | In `agent-svc`, set `FEATURE_PORTAL_RETAINED_RESEARCH_DEEP=false`. |
-| Close whole-run ZIP admission and retrieval | In `agent-svc`, set `FEATURE_PORTAL_RETAINED_RESEARCH_WHOLE_RUN_EXPORTS=false`. |
-| Restore the legacy portal home | In `portal-svc`, set `FEATURE_PORTAL_RETAINED_RESEARCH=false`. This also closes the retained browser facade on that instance. |
+| Pause portal Ask admissions | In `agent-svc`, set `GROKTOCRAWL_STOP_RESEARCH_ASK=true`. |
+| Pause portal Deep Research admissions | In `agent-svc`, set `GROKTOCRAWL_STOP_RESEARCH_DEEP=true`. |
+| Close private export admission and retrieval | In `agent-svc`, set `GROKTOCRAWL_STOP_RESEARCH_EXPORTS=true`. |
+| Pause all new durable research | In `agent-svc`, set `GROKTOCRAWL_STOP_RESEARCH=true`. |
 | Contain an owner-isolation incident | Block delegated reads and writes at ingress immediately, including `/workspace`, `/research/api` and the private agent grant path. Set `FEATURE_PORTAL_RETAINED_RESEARCH_OWNERS=false` in both services. |
 
 Keep the owner and presentation controls, native durable research flags, and
@@ -21,10 +21,10 @@ schema readiness enabled while pausing admissions. Existing portal runs then
 retain compatible workers, status, events and history. Keep the ZIP control on
 if users still need downloads. Use the ingress block first during an isolation
 incident. Resume draining with a compatible worker on a private path after
-containment. The legacy v2 portal is available by switching the home flag on a
-compatible instance. Maintain a separate authenticated instance if the browser
-history must remain reachable while the main home serves the legacy flows.
-Use the same stable issuer and subject mapping for a separate retained portal.
+containment. The same home serves all deployments. Restore prior images and
+configuration together if a downgrade is required. Preserve the session,
+delegation and database credential volumes. Keep compatible readers for saved
+results and never substitute a caller key for a browser owner.
 
 ## Capture the baseline and apply the gate
 

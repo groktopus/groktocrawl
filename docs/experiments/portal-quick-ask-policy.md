@@ -48,4 +48,4 @@ evidence with the incumbent v2 stream on grounded, absent and contradictory
 evidence. They also exercise budget limits, stable fallback ordering,
 recorded errors, refused sources, interrupted dispatch and receipt reuse.
 This evidence does not establish deployed throughput or promote the policy.
-Follow the [frozen qualification protocol](portal-retained-research.md).
+Follow the [portal release checks](portal-retained-research.md).

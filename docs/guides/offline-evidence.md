@@ -21,7 +21,7 @@ With the updated Compose file and agent image, enabling private downloads on
 the bundled database installs offline v1 at agent startup. Existing manual
 installations are verified in place. Core schema 16 stays unchanged. A fresh
 bundled database first runs the normal initialization scripts. Keep your
-durable-research profile and credentials enabled during upgrades.
+existing credentials through upgrades. Standard Compose starts the database automatically.
 
 | GROKTOCRAWL_MIGRATIONS | Behavior |
 |---|---|
@@ -61,7 +61,7 @@ tables. See [ADR-0087](../adr/0087-automatic-additive-migrations.md).
 
 ## Configure a private destination
 
-In .env set the following, or add the artifact_destination member to the
+Standard Compose supplies a private 512 MiB destination for portal archives. Explicitly setting `artifact_destination` to null disables it. For a custom destination, set the following in .env, or add the artifact_destination member to the
 existing GROKTOCRAWL_OUTPUTS_JSON object to keep text delivery intact.
 
 ```dotenv

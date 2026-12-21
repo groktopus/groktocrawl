@@ -3,7 +3,7 @@
 The workspace lets you browse retained research, read its sources, and explicitly
 start follow-up work. Browsing never starts a model call or another search.
 
-New research uses the configured search, capture, and model services when
+Standard Compose enables the workspace with private browser or proxy ownership. Direct clients require an authenticated API key. Standalone agents use configured search, capture and model services when
 `FEATURE_EXPERIMENTAL_RESEARCH`, `FEATURE_EXPERIMENTAL_RESEARCH_RUNS`,
 `FEATURE_EXPERIMENTAL_RESEARCH_DURABLE`, and
 `FEATURE_EXPERIMENTAL_RESEARCH_POSTGRES_ARTIFACTS` are enabled and PostgreSQL is
