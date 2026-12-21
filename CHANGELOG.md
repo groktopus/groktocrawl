@@ -2,6 +2,13 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.2](https://github.com/groktopus/groktocrawl/compare/v1.2.1...v1.2.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **portal:** deliver saved research, ZIP and Run Again in the default installation ([#881](https://github.com/groktopus/groktocrawl/issues/881)) ([06eab3c](https://github.com/groktopus/groktocrawl/commit/06eab3ca5344ea229bf980b346a6474461f30b00))
+
 ## [1.2.1](https://github.com/groktopus/groktocrawl/compare/v1.2.0...v1.2.1) (2026-12-20)
 
 
