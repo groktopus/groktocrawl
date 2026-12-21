@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 
 from common.url import extract_domain
 
+from .public_source import PublicSourceClient
 from .settings import load_settings
 from .source_http import source_httpx_client
 from .valkey_control import RESERVE_SLOT_SCRIPT
@@ -146,7 +147,7 @@ class PolitenessManager:
         return f"{_RATE_KEY_PREFIX}{digest}"
 
     async def _fetch_and_parse_robots(
-        self, domain: str, user_agent: str | None = None
+        self, domain: str, user_agent: str | None = None, *, public_seed: bool = False
     ) -> None:
         """Fetch robots.txt for a domain and parse disallowed paths.
 
@@ -173,23 +174,30 @@ class PolitenessManager:
         robots_url = f"https://{domain}/robots.txt"
 
         try:
-            async with source_httpx_client(
-                timeout=ROBOTS_TIMEOUT, follow_redirects=True
-            ) as client:
-                resp = await client.get(robots_url, headers={"User-Agent": ua})
-                if resp.status_code == 200 and resp.text.strip():
-                    self._parse_robots_txt(resp.text, state)
-                    state.robots_cached_at = time.time()
+            if public_seed:
+                public = await PublicSourceClient().get(
+                    robots_url, headers={"User-Agent": ua}, timeout=ROBOTS_TIMEOUT
+                )
+                status, text = public.status_code, public.text
+            else:
+                async with source_httpx_client(
+                    timeout=ROBOTS_TIMEOUT, follow_redirects=True
+                ) as client:
+                    resp = await client.get(robots_url, headers={"User-Agent": ua})
+                    status, text = resp.status_code, resp.text
+            if status == 200 and text.strip():
+                self._parse_robots_txt(text, state)
+                state.robots_cached_at = time.time()
 
-                    # Cache in Valkey for cross-instance persistence
-                    await self._robots_cache_store(domain, resp.text)
-                    logger.info(
-                        "Robots.txt fetched for %s: %d disallowed paths, %d sitemaps",
-                        domain,
-                        len(state.robots_disallowed_paths),
-                        len(state.robots_sitemaps),
-                    )
-                    return
+                # Cache in Valkey for cross-instance persistence
+                await self._robots_cache_store(domain, text)
+                logger.info(
+                    "Robots.txt fetched for %s: %d disallowed paths, %d sitemaps",
+                    domain,
+                    len(state.robots_disallowed_paths),
+                    len(state.robots_sitemaps),
+                )
+                return
         except Exception as e:
             logger.debug("Robots.txt fetch failed for %s: %s", domain, e)
 
@@ -361,6 +369,8 @@ class PolitenessManager:
         ignore_robots_txt: bool = False,
         robots_user_agent: str | None = None,
         rate_limit: bool = True,
+        *,
+        public_seed: bool = False,
     ) -> PolitenessResult:
         """Check whether a URL can be scraped under the current politeness policy.
 
@@ -401,7 +411,11 @@ class PolitenessManager:
 
             # ── Ensure robots.txt is loaded ────────────────────────
             if state.robots_cached_at == 0.0:
-                await self._fetch_and_parse_robots(domain, user_agent=robots_user_agent)
+                await self._fetch_and_parse_robots(
+                    domain,
+                    user_agent=robots_user_agent,
+                    **({"public_seed": True} if public_seed else {}),
+                )
 
             # ── Check robots.txt (skip if ignore_robots_txt) ──────
             if not ignore_robots_txt:

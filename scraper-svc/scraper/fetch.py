@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 import httpx
 from curl_cffi import requests as curl_requests
 
+from common.capture_destination import DestinationError
+
 from .adapters.base import AdapterContext, get_registry
 from .barrier_recovery import (
     attach_recovery,
@@ -45,9 +47,11 @@ from .fetch_tiers import (
     fetch_via_playwright,
 )
 from .proxy import _get_httpx_proxies, _redact_proxy_url
+from .public_source import PublicSourceClient
 from .settings import load_settings
 from .source_http import (
     SourceDestinationPolicyUnavailableError,
+    SourceTransportConfigurationError,
     capture_egress_proxy_url,
     source_curl_options,
 )
@@ -169,6 +173,7 @@ async def _politeness_check_and_delay(
     ignore_robots_txt: bool = False,
     robots_user_agent: str | None = None,
     rate_limit: bool = True,
+    public_seed: bool = False,
 ) -> tuple[bool, dict | None]:
     """Check politeness policy for a URL.
 
@@ -200,6 +205,7 @@ async def _politeness_check_and_delay(
         ignore_robots_txt=ignore_robots_txt,
         robots_user_agent=robots_user_agent,
         rate_limit=rate_limit,
+        **({"public_seed": True} if public_seed else {}),
     )
     if result.action == "blocked":
         logger.info("Politeness blocked %s: %s", url, result.reason)
@@ -501,6 +507,26 @@ async def _head_probe(url: str, client: httpx.AsyncClient) -> dict:
             "status_code": 0,
             "content_type": "",
         }
+
+
+async def scrape_public_seed(url: str) -> dict:
+    """Acquire a caller-supplied public seed through the guarded transport only."""
+    _, blocked = await _politeness_check_and_delay(url, public_seed=True)
+    if blocked:
+        return blocked
+    try:
+        result = await fetch_via_content_negotiation(url, PublicSourceClient())
+    except (DestinationError, SourceTransportConfigurationError, ValueError):
+        result = None
+    if result and not result.get("error") and result.get("markdown"):
+        accepted = await _maybe_degrade(result, "tier2-content-negotiation", [])
+        if accepted:
+            return await _enrich_with_politeness(accepted, url)
+    return {
+        "url": url,
+        "source": "none",
+        "error": "Public seed content could not be acquired safely",
+    }
 
 
 async def smart_scrape(

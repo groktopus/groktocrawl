@@ -97,6 +97,22 @@ class TestScraperClient:
             assert captured["json"] == {"url": "https://example.com/page"}
 
     @pytest.mark.asyncio
+    async def test_public_seed_requires_the_new_scraper_contract(
+        self, client, monkeypatch
+    ):
+        from unittest.mock import AsyncMock, Mock
+
+        post = AsyncMock(return_value=Mock(json=lambda: {"success": True, "data": {}}))
+        monkeypatch.setattr(client._client, "post", post)
+        url = "https://seed.example/article"
+        assert (await client.scrape(url, public_seed=True, require_receipt=True))[
+            "success"
+        ]
+        post.assert_awaited_once_with(
+            "http://scraper.test:8001/scrape", json={"public_seed_url": url}
+        )
+
+    @pytest.mark.asyncio
     async def test_sends_full_page_contents_request(self, client):
         captured = {}
 

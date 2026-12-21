@@ -12,7 +12,7 @@ from enum import StrEnum
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from common.logging import setup_logging
 from common.metrics import METRICS
@@ -30,7 +30,7 @@ from .exceptions import (
     InvalidRequestError,
     UpstreamError,
 )
-from .fetch import _private_destination_error, smart_scrape
+from .fetch import _private_destination_error, scrape_public_seed, smart_scrape
 from .meta import fetch_meta_tags
 from .process_health import process_capacity
 
@@ -219,6 +219,11 @@ class ScrapeRequest(BaseModel):
     preserve_html: bool = False
 
 
+class PublicSeedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    public_seed_url: str
+
+
 class DownloadData(BaseModel):
     """Binary content metadata for non-HTML responses."""
 
@@ -366,8 +371,11 @@ async def metrics():
 
 
 @app.post("/scrape", response_model=ScrapeResponse)
-async def scrape(request: ScrapeRequest):
+async def scrape(request: ScrapeRequest | PublicSeedRequest):
     """Scrape a URL and return its content as clean markdown."""
+    public_seed = isinstance(request, PublicSeedRequest)
+    if isinstance(request, PublicSeedRequest):
+        request = ScrapeRequest(url=request.public_seed_url, lightweight_only=True)
     try:
         # When --format images is requested, force browser (Tier 3) so
         # raw_html is available for image extraction (Tier 1/2 don't capture it).
@@ -381,15 +389,18 @@ async def scrape(request: ScrapeRequest):
         token = preservation.set(captured if request.preserve_html else None)
         scrape_started = time.monotonic()
         try:
-            result = await smart_scrape(
-                request.url,
-                force_browser=(request.force_browser or needs_images)
-                and not request.lightweight_only,
-                lightweight_only=request.lightweight_only,
-                ignore_robots_txt=request.ignore_robots_txt,
-                robots_user_agent=request.robots_user_agent,
-                scrape_options=request.scrape_options,
-            )
+            if public_seed:
+                result = await scrape_public_seed(request.url)
+            else:
+                result = await smart_scrape(
+                    request.url,
+                    force_browser=(request.force_browser or needs_images)
+                    and not request.lightweight_only,
+                    lightweight_only=request.lightweight_only,
+                    ignore_robots_txt=request.ignore_robots_txt,
+                    robots_user_agent=request.robots_user_agent,
+                    scrape_options=request.scrape_options,
+                )
         except Exception:
             # A raise from smart_scrape bypasses the tier telemetry below; record
             # an error outcome (tier unknown) before re-raising so every scrape

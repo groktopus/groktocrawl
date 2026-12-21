@@ -92,6 +92,12 @@ Restrict ingress to trusted users. Use TLS and set `PORTAL_PUBLIC_ORIGIN`
 to the external origin behind a reverse proxy. Session isolation does not
 authenticate people. Use the trusted proxy below for account-based history.
 
+For explicit Deep Research seed URLs, the scraper validates each public
+destination and redirect before connecting or uses the configured capture
+egress gateway. A standalone `SCRAPER_PROXY_URL` cannot enforce that policy,
+so seed requests fail closed with that configuration. Search-discovered
+sources continue to use the existing capture path.
+
 ### Portal with an authenticated agent API
 
 If agent `API_KEY` is set, mount its credential read-only in the portal and

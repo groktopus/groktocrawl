@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import httpx
 
 from common.admission import AdmissionController
+from common.capture_destination import DestinationError
 from common.metrics import METRICS
 from common.stage_metrics import inc_counter, observe_elapsed
 from common.url import extract_domain, is_private_host, is_private_host_literal
@@ -44,6 +45,7 @@ from .process_health import (
     process_capacity,
 )
 from .proxy import _get_playwright_proxy
+from .public_source import PublicSourceClient
 from .settings import load_settings
 from .source_http import (
     SourceDestinationPolicyUnavailableError,
@@ -850,7 +852,7 @@ async def fetch_via_llms_txt(url: str, client: httpx.AsyncClient) -> dict | None
 
 
 async def fetch_via_content_negotiation(
-    url: str, client: httpx.AsyncClient
+    url: str, client: httpx.AsyncClient | PublicSourceClient
 ) -> dict | None:
     """Tier 2: Request with Accept: text/markdown header.
 
@@ -918,6 +920,8 @@ async def fetch_via_content_negotiation(
                     if lm:
                         result["last_modified"] = lm
                     return result
+    except DestinationError:
+        raise
     except Exception as e:
         logger.debug("Tier 2 miss for %s: %s", url, e)
     return None

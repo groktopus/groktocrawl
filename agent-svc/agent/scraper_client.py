@@ -52,6 +52,7 @@ class ScraperClient:
         include_error_details: bool = True,
         preserve_html: bool = False,
         require_receipt: bool = False,
+        public_seed: bool = False,
     ) -> dict:
         """Scrape a URL via the scraper service.
 
@@ -109,6 +110,10 @@ class ScraperClient:
                 body["contents"] = contents
             if contents and export_source:
                 body["include_output_markdown"] = True
+            if public_seed:
+                # With no legacy `url` field, older scrapers reject this
+                # request instead of dispatching with their ordinary policy.
+                body = {"public_seed_url": url}
             resp = await self._client.post(
                 f"{self.base_url}/scrape",
                 json=body,
