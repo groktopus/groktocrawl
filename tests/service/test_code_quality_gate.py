@@ -111,9 +111,13 @@ class CodeQualityGateContractTests(unittest.TestCase):
             self.assertEqual(len(referenced), 1, condition)
             self.assertIn(next(iter(referenced)), SOURCE_JOBS)
 
-    def test_workflow_triggers_unchanged(self) -> None:
+    def test_workflow_triggers_for_main(self) -> None:
         self.assertEqual(self.triggers["push"]["branches"], ["main"])
         self.assertEqual(self.triggers["pull_request"]["branches"], ["main"])
+        self.assertEqual(
+            self.triggers["merge_group"],
+            {"branches": ["main"], "types": ["checks_requested"]},
+        )
 
     def test_source_jobs_still_present(self) -> None:
         for source in SOURCE_JOBS:
