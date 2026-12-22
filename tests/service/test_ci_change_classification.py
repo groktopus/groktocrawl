@@ -306,13 +306,21 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         build_result: str,
         fork: bool,
     ) -> bool:
-        """Evaluate the workflow's integration-test lanes (PR, fork-PR, push)."""
+        """Evaluate the workflow's integration-test lanes."""
         return (
-            event_name == "pull_request"
-            and changes_result == "success"
-            and requires_full_runtime == "true"
-            and not fork
-        ) or (event_name == "push" and build_result == "success")
+            (
+                event_name == "pull_request"
+                and changes_result == "success"
+                and requires_full_runtime == "true"
+                and not fork
+            )
+            or (
+                event_name == "merge_group"
+                and changes_result == "success"
+                and requires_full_runtime == "true"
+            )
+            or (event_name == "push" and build_result == "success")
+        )
 
     def test_docker_build_matrix_is_push_only(self) -> None:
         self.assertIn("if: github.event_name == 'push'", self.build_and_push)
@@ -346,6 +354,8 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
             "needs.changes.result == 'success' && "
             "needs.changes.outputs.requires_full_runtime == 'true' && "
             "format('{0}', github.event.pull_request.head.repo.fork) == 'false') || "
+            "(github.event_name == 'merge_group' && needs.changes.result == 'success' && "
+            "needs.changes.outputs.requires_full_runtime == 'true') || "
             "(github.event_name == 'push' && needs.build-and-push.result == 'success'))",
         )
         self.assertFalse(
@@ -612,7 +622,10 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         self.assertIn("no prior commit exists for this ref", self.integration_tests)
 
     def test_changed_line_gate_uses_the_checked_out_head_sha(self) -> None:
-        self.assertIn("COVERAGE_HEAD_SHA: ${{ github.sha }}", self.integration_tests)
+        self.assertIn(
+            "COVERAGE_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}",
+            self.integration_tests,
+        )
         self.assertNotIn(
             "COVERAGE_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}",
             self.integration_tests,
@@ -877,14 +890,16 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         self.assertIn("ss -ltnp || netstat -tlnp || true", report)
         self.assertIn("docker ps --format '{{.Names}}\\t{{.Ports}}' || true", report)
 
-    def test_runtime_gate_only_bypasses_docs_only_pull_requests(self) -> None:
+    def test_runtime_gate_only_bypasses_integration_for_docs_only_candidates(
+        self,
+    ) -> None:
         self.assertIn("if: always()", self.runtime_gate)
         self.assertIn(
-            "Runtime integration was intentionally not needed for this docs-only pull request.",
+            "Runtime integration was intentionally not needed for this docs-only candidate.",
             self.runtime_gate,
         )
         self.assertIn(
-            "github.event_name == 'pull_request' && needs.changes.result == 'success' &&",
+            "github.event_name != 'push' && needs.changes.result == 'success' &&",
             self.runtime_gate,
         )
         self.assertIn(
@@ -925,7 +940,7 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
             "- name: Fail when change classification fails", self.runtime_gate
         )
         self.assertIn(
-            "github.event_name == 'pull_request' &&\n          needs.changes.result != 'success'",
+            "if: needs.changes.result != 'success'",
             self.runtime_gate,
         )
         self.assertIn(
