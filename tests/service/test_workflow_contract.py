@@ -221,10 +221,16 @@ def test_workflows_have_structured_trusted_and_hosted_contracts():
         "github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'"
     )
     assert docker["jobs"]["twin-contracts"]["runs-on"] == "ubuntu-latest"
-    assert docker["jobs"]["integration-tests"]["runs-on"] == (
+    integration = docker["jobs"]["integration-tests"]
+    assert integration["runs-on"] == (
         "${{ fromJSON(github.event_name == 'merge_group' && "
         """'["ubuntu-latest"]' || '["self-hosted","groktopus","docker"]') }}"""
     )
+    assert integration["concurrency"] == {
+        "group": "groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
     assert "secrets." not in repr(docker["jobs"]["twin-contracts"])
     twin_run = repr(docker["jobs"]["twin-contracts"])
     assert (

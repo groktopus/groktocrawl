@@ -351,6 +351,7 @@ jobs:
     concurrency:
       group: groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}
       cancel-in-progress: false
+      queue: max
     # Host-port deconfliction for the shared self-hosted Docker daemon: co-tenant
     # compose projects (e.g. grokval copies of this stack) publish the same
     # default ports, so four consecutive runs failed with
