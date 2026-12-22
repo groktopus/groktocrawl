@@ -6,7 +6,8 @@ requires-python = '>=3.12'
 dependencies = [
     'mcp==1.30.0',
     'httpx==0.28.1',
-    'pydantic==2.11.4',
+    'pydantic==2.11.4; python_version < "3.14"',
+    'pydantic==2.13.4; python_version >= "3.14"',
     'uvicorn[standard]==0.34.3',
 ]
 
@@ -20,6 +21,6 @@ py-modules = [
 ]
 
 [tool.deptry.per_rule_ignores]
-# Uvicorn is the container entry point. Pydantic is pinned explicitly to satisfy
-# the MCP SDK's pydantic>=2.11.0,<3.0.0 constraint on Python 3.12.
+# Uvicorn is the container entry point. MCP requires Pydantic >=2.12 on
+# Python 3.14+, while the Python 3.12 image still pins 2.11.4.
 DEP002 = ['uvicorn', 'pydantic']
