@@ -21,6 +21,105 @@ def test_docker_workflow_captures_and_uploads_sanitized_fixture_diagnostics():
     assert '"context"' not in workflow
 
 
+@pytest.mark.parametrize("workflow_name", ["docker.yml", "runtime.yml"])
+def test_merge_group_classifies_the_exact_candidate(workflow_name, tmp_path):
+    root = Path(__file__).parents[2]
+    workflow = yaml.safe_load((root / ".github/workflows" / workflow_name).read_text())
+    jobs = workflow["jobs"]
+    if workflow_name == "docker.yml":
+        triggers = workflow.get("on", workflow.get(True))
+        assert triggers["merge_group"] == {
+            "types": ["checks_requested"],
+            "branches": ["main"],
+        }
+        assert jobs["build-and-push"]["if"] == "github.event_name == 'push'"
+        assert jobs["portal-upgrade"]["with"]["published_candidate"] == (
+            "${{ github.event_name == 'push' }}"
+        )
+
+    classify = next(s for s in jobs["changes"]["steps"] if s.get("id") == "classify")
+    assert classify["env"]["MERGE_GROUP_BASE_SHA"] == (
+        "${{ github.event.merge_group.base_sha }}"
+    )
+    assert classify["env"]["MERGE_GROUP_HEAD_SHA"] == (
+        "${{ github.event.merge_group.head_sha }}"
+    )
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    commits = (
+        ("README.md", "base"),
+        ("uv.lock", "runtime dependency"),
+        ("docs/change.md", "last PR is docs-only"),
+    )
+    history = "".join(
+        f"commit refs/heads/main\n"
+        f"committer Fixture <fixture@example.invalid> {i} +0000\n"
+        f"data 0\nM 100644 inline {path}\n"
+        f"data {len(body)}\n{body}\n\n"
+        for i, (path, body) in enumerate(commits, 1)
+    )
+    subprocess.run(
+        ["git", "fast-import", "--quiet"],
+        cwd=tmp_path,
+        input=history,
+        text=True,
+        check=True,
+    )
+    head, previous, base = subprocess.check_output(
+        ["git", "rev-list", "HEAD"], cwd=tmp_path, text=True
+    ).splitlines()
+    (tmp_path / "scripts").symlink_to(root / "scripts", target_is_directory=True)
+    output = tmp_path / "github-output"
+
+    def run(candidate_base, candidate_head, github_sha):
+        output.write_text("")
+        return subprocess.run(
+            [
+                "bash",
+                "-eo",
+                "pipefail",
+                "-c",
+                re.sub(r"\$\{\{ .*? \}\}", "merge_group", classify["run"]),
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "EVENT_NAME": "merge_group",
+                "GITHUB_EVENT_NAME": "merge_group",
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_SHA": github_sha,
+                "MERGE_GROUP_BASE_SHA": candidate_base,
+                "MERGE_GROUP_HEAD_SHA": candidate_head,
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    result = run(base, head, head)
+    assert result.returncode == 0, result.stderr
+    assert 'changed_paths_json=["docs/change.md", "uv.lock"]' in output.read_text()
+    assert "requires_full_runtime=true" in output.read_text()
+    assert "requires_twin_contracts=true" in output.read_text()
+
+    result = run(previous, head, head)
+    assert result.returncode == 0, result.stderr
+    assert 'changed_paths_json=["docs/change.md"]' in output.read_text()
+    assert "requires_full_runtime=false" in output.read_text()
+
+    for invalid in (
+        ("", head, head),
+        (base, "", head),
+        (base, previous, head),
+        (base, previous, previous),
+        (head, head, head),
+    ):
+        result = run(*invalid)
+        assert result.returncode != 0
+        assert "Invalid merge group base, candidate, or checkout" in result.stderr
+        assert output.read_text() == ""
+
+
 def test_hosted_twin_lane_is_bounded_hermetic_and_secret_free():
     workflow = (Path(__file__).parents[2] / ".github/workflows/docker.yml").read_text()
     hosted = workflow.split("  twin-contracts:\n", 1)[1].split(
@@ -122,11 +221,16 @@ def test_workflows_have_structured_trusted_and_hosted_contracts():
         "github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'"
     )
     assert docker["jobs"]["twin-contracts"]["runs-on"] == "ubuntu-latest"
-    assert docker["jobs"]["integration-tests"]["runs-on"] == [
-        "self-hosted",
-        "groktopus",
-        "docker",
-    ]
+    integration = docker["jobs"]["integration-tests"]
+    assert integration["runs-on"] == (
+        "${{ fromJSON(github.event_name == 'merge_group' && "
+        """'["ubuntu-latest"]' || '["self-hosted","groktopus","docker"]') }}"""
+    )
+    assert integration["concurrency"] == {
+        "group": "groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}",
+        "cancel-in-progress": False,
+        "queue": "max",
+    }
     assert "secrets." not in repr(docker["jobs"]["twin-contracts"])
     twin_run = repr(docker["jobs"]["twin-contracts"])
     assert (
@@ -467,14 +571,17 @@ def test_compose_run_id_and_failure_provenance_are_unambiguous():
     workflow = (root / ".github/workflows/docker.yml").read_text()
     docker = yaml.safe_load(workflow)
     runtime_workflow = (root / ".github/workflows/runtime.yml").read_text()
+    twin_head = (
+        "TWIN_EVENT_HEAD_SHA: ${{ github.event.merge_group.head_sha || "
+        "github.event.pull_request.head.sha || github.sha }}"
+    )
+    twin_base = (
+        "TWIN_BASE_SHA: ${{ github.event.merge_group.base_sha || "
+        "github.event.pull_request.base.sha || github.event.before }}"
+    )
     for source in (workflow, runtime_workflow):
         assert source.count("TWIN_EVENT_KIND: ${{ github.event_name }}") == 2
-        assert (
-            source.count(
-                "TWIN_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}"
-            )
-            == 2
-        )
+        assert source.count(twin_head) == source.count(twin_base) == 2
     assert "${LLM_BASE_URL:-http://llm-svc:8011/v1?run_id=${" not in compose
     assert "LLM_BASE_URL=${LLM_BASE_URL:-http://llm-svc:8011/v1}" in compose
     assert "TWIN_RUN_ID=${TWIN_RUN_ID:-local}" in compose
@@ -489,15 +596,9 @@ def test_compose_run_id_and_failure_provenance_are_unambiguous():
     )
     assert "TWIN_TEST_OUTCOME: ${{ job.status }}" in compose_evidence
     assert "uv run --no-sync python scripts/twin_provenance.py" in compose_evidence
-    assert (
-        "TWIN_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}"
-        in compose_evidence
-    )
+    assert twin_base in compose_evidence
     assert "TWIN_EVENT_KIND: ${{ github.event_name }}" in compose_evidence
-    assert (
-        "TWIN_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}"
-        in compose_evidence
-    )
+    assert twin_head in compose_evidence
     assert "TWIN_BUILT_FROM_CHECKOUT: >-" in compose_evidence
     assert "github.ref != 'refs/heads/main'" in compose_evidence
     assert "needs.changes.outputs.affected_services == 'all'" in compose_evidence
