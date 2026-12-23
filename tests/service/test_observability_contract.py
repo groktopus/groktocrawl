@@ -5,8 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[2]
 DASHBOARDS = {
     "agent-svc": ROOT / "docs/grafana/agent-svc-dashboard.json",
@@ -54,38 +52,12 @@ class ObservabilityContractTests(unittest.TestCase):
 
     def test_scrape_fragment_has_only_owned_service_jobs(self) -> None:
         fragment = (ROOT / "docs/prometheus/scrape-config.yml").read_text()
-        jobs = yaml.safe_load(fragment)["scrape_configs"]
-        self.assertEqual(
-            [job["job_name"] for job in jobs],
-            ["agent-svc", "scraper-svc", "semantic-svc"],
-        )
-        for job in jobs:
-            for target in job["static_configs"]:
-                self.assertEqual(target["labels"]["owner"], "groktocrawl-maintainers")
-                self.assertEqual(target["labels"]["service"], job["job_name"])
-
-    def test_internal_scrape_jobs_use_distinct_service_credentials(self) -> None:
-        fragment = (ROOT / "docs/prometheus/scrape-config.yml").read_text()
-        jobs = {
-            job["job_name"]: job for job in yaml.safe_load(fragment)["scrape_configs"]
-        }
-        self.assertNotIn("http_headers", jobs["agent-svc"])
-        for service, port in (("scraper", 8001), ("semantic", 8003)):
+        _, *jobs = re.split(r"(?m)^  - job_name: ([\w-]+)$", fragment)
+        self.assertEqual(jobs[::2], ["agent-svc", "scraper-svc", "semantic-svc"])
+        for service, block in zip(jobs[::2], jobs[1::2], strict=True):
             with self.subTest(service=service):
-                job = jobs[f"{service}-svc"]
-                self.assertEqual(
-                    job["static_configs"][0]["targets"], [f"{service}-svc:{port}"]
-                )
-                self.assertEqual(
-                    job["http_headers"],
-                    {
-                        "X-GroktoCrawl-Service-Token": {
-                            "files": [f"/run/service-auth/{service}/token"]
-                        }
-                    },
-                )
-                self.assertIs(job["follow_redirects"], False)
-                self.assertNotIn("authorization", job)
+                self.assertIn("owner: groktocrawl-maintainers", block)
+                self.assertIn(f"service: {service}", block)
 
     def test_alerts_have_owner_and_existing_runbooks(self) -> None:
         alerts = (ROOT / "docs/prometheus/alerts.yml").read_text()
@@ -102,6 +74,36 @@ class ObservabilityContractTests(unittest.TestCase):
                 self.assertTrue(match.group(1).startswith(RUNBOOK_URL))
                 runbook_path = match.group(1).removeprefix(RUNBOOK_URL)
                 self.assertTrue((ROOT / runbook_path).is_file())
+
+
+def test_scrape_configuration_structure_and_credentials() -> None:
+    # Pytest collects this test in the fast suite, which installs PyYAML.
+    import yaml
+
+    fragment = (ROOT / "docs/prometheus/scrape-config.yml").read_text()
+    jobs = yaml.safe_load(fragment)["scrape_configs"]
+    assert [job["job_name"] for job in jobs] == [
+        "agent-svc",
+        "scraper-svc",
+        "semantic-svc",
+    ]
+    for job in jobs:
+        for target in job["static_configs"]:
+            assert target["labels"]["owner"] == "groktocrawl-maintainers"
+            assert target["labels"]["service"] == job["job_name"]
+
+    jobs_by_name = {job["job_name"]: job for job in jobs}
+    assert "http_headers" not in jobs_by_name["agent-svc"]
+    for service, port in (("scraper", 8001), ("semantic", 8003)):
+        job = jobs_by_name[f"{service}-svc"]
+        assert job["static_configs"][0]["targets"] == [f"{service}-svc:{port}"]
+        assert job["http_headers"] == {
+            "X-GroktoCrawl-Service-Token": {
+                "files": [f"/run/service-auth/{service}/token"]
+            }
+        }
+        assert job["follow_redirects"] is False
+        assert "authorization" not in job
 
 
 if __name__ == "__main__":
