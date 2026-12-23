@@ -8,6 +8,7 @@ services:
   scraper-svc:
     build: !reset null
     image: python:3.12-alpine
+    working_dir: /fixture
     command: [python, /fixture/server.py]
     volumes:
       - ./common:/fixture/common:ro

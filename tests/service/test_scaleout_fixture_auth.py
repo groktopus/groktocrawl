@@ -1,9 +1,12 @@
 """Verify the isolated scale-out benchmark shares the scraper credential."""
 
+import subprocess
+import sys
 from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 from benchmarks import scraper_scaleout
 from common.service_auth import SERVICE_AUTH_HEADER
@@ -35,9 +38,33 @@ def test_scaleout_fixture_authenticates_before_acquisition(
         assert handler.respond.call_args.kwargs["status"] == 401
 
 
-def test_scaleout_host_probe_authenticates_with_compose_fixture_credential(monkeypatch):
+def test_scaleout_host_probe_authenticates_with_compose_fixture_credential(
+    monkeypatch, tmp_path
+):
     token = "a" * 64
-    run_compose = Mock(return_value=f"{token}\n")
+    token_file = tmp_path / "token"
+    token_file.write_text(token)
+    root = scraper_scaleout.ROOT
+    overlay = (root / "tests/fixtures/compose.scaleout.yml").read_text()
+    fixture = yaml.safe_load(overlay.replace("!reset null", "null"))["services"][
+        "scraper-svc"
+    ]
+    for mount in fixture["volumes"]:
+        source, target, _mode = mount.split(":")
+        path = tmp_path / target.lstrip("/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(root / source)
+
+    def exec_in_fixture(*args):
+        return subprocess.check_output(
+            [sys.executable, "-S", *args[6:]],
+            cwd=tmp_path / fixture.get("working_dir", "/").lstrip("/"),
+            env={"SCRAPER_SERVICE_TOKEN_FILE": str(token_file)},
+            text=True,
+            timeout=5,
+        )
+
+    run_compose = Mock(side_effect=exec_in_fixture)
     monkeypatch.setattr(scraper_scaleout, "compose", run_compose)
     connection = Mock()
     body = BytesIO(b'{"backend":"fixture-scraper"}')
@@ -51,12 +78,13 @@ def test_scaleout_host_probe_authenticates_with_compose_fixture_credential(monke
     _, backend = scraper_scaleout.request(credential)
 
     assert backend == "fixture-scraper"
-    assert run_compose.call_args.args[:5] == (
+    assert run_compose.call_args.args[:6] == (
         "exec",
         "-T",
         "--index",
         "1",
         "scraper-svc",
+        "python",
     )
     fake_http.assert_called_once_with("127.0.0.1", 18091, timeout=30)
     assert connection.request.call_args.kwargs["headers"][SERVICE_AUTH_HEADER] == token
