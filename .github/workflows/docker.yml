@@ -702,12 +702,16 @@ jobs:
           docker compose exec -T capture-egress-svc python - \
             < tests/integration/capture_egress_image_probe.py
 
-      - name: Start test fixtures
+      - name: Build test fixture images
         run: |
-          # Kill any stale llm-svc container, build fresh image, recreate
+          # An uncached dependency install on a shared runner can take over five minutes.
           docker compose --profile fixture rm -sf llm-svc || true
           docker compose --profile fixture build --no-cache llm-svc
           docker compose --profile fixture build test-site tier3-fixture slopsearx-fixture agent-svc-fixture
+        timeout-minutes: 15
+
+      - name: Start test fixtures
+        run: |
           docker compose --profile fixture up -d --force-recreate llm-svc tier3-fixture test-site slopsearx-fixture agent-svc-fixture
           bash scripts/start-ci-browser-fixture.sh
           fixture=$(docker compose --profile fixture ps -q test-site)

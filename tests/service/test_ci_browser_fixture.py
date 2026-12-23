@@ -83,6 +83,22 @@ def test_workflow_qualifies_production_before_enabling_fixture_routing(
 
     start = (ROOT / "scripts/start-ci-browser-fixture.sh").read_text()
     if workflow_name == "docker.yml":
+        build_step = "Build test fixture images"
+        build = steps[positions[build_step]]
+        assert (
+            positions[production_probe]
+            < positions[build_step]
+            < positions[fixture_step]
+        )
+        assert build["timeout-minutes"] == 15
+        assert (
+            "docker compose --profile fixture build --no-cache llm-svc" in build["run"]
+        )
+        assert "docker compose --profile fixture up" not in build["run"]
+        assert "docker compose --profile fixture build" not in fixture
+        assert steps[positions[fixture_step]]["timeout-minutes"] == (
+            "${{ github.event_name == 'merge_group' && 15 || 5 }}"
+        )
         allocation = "Allocate project networks on the shared Docker daemon"
         assert (
             steps[positions[allocation]]["if"] == "runner.environment == 'self-hosted'"
