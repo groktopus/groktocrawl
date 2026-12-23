@@ -10,13 +10,18 @@ renderer_image=$(docker inspect --format '{{.Image}}' "$renderer_container")
 export CAPTURE_FIXTURE_GATEWAY_IMAGE="groktocrawl-ci/capture-fixture-gateway:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 docker image tag "$gateway_image" "$CAPTURE_FIXTURE_GATEWAY_IMAGE"
 export COMPOSE_FILE="${COMPOSE_FILE}:${GITHUB_WORKSPACE}/compose.ci-browser-fixture.yml"
+if [[ "${CI_EXPLICIT_COMPOSE_IPAM:-}" == 1 ]]; then
+  overlay="${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-fixture-ipam.json"
+  python3 scripts/allocate-ci-network-subnets.py "$overlay" --network ci_browser_fixture
+  export COMPOSE_FILE="${COMPOSE_FILE}:${overlay}"
+fi
 {
   printf 'COMPOSE_FILE=%s\n' "$COMPOSE_FILE"
   printf 'CAPTURE_FIXTURE_GATEWAY_IMAGE=%s\n' "$CAPTURE_FIXTURE_GATEWAY_IMAGE"
 } >> "$GITHUB_ENV"
 
-# Let Docker allocate the fixture subnet. Fixed IPAM pools collide on a shared
-# runner when another stack uses the same fixture at the same time.
+# Hosted runners use Docker's default pool. Shared runners allocate the fixture
+# subnet from a fresh inventory after the base stack's networks exist.
 docker compose --profile fixture up -d --wait --no-build --pull never test-site tier3-fixture
 fixture_ip() {
   local service="$1" container

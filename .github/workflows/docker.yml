@@ -651,6 +651,16 @@ jobs:
           test "$(docker inspect -f '{{.State.ExitCode}}' "$seed_container")" = 0
         timeout-minutes: 5
 
+      - name: Allocate project networks on the shared Docker daemon
+        if: runner.environment == 'self-hosted'
+        run: |
+          overlay="${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-network-ipam.json"
+          python3 scripts/allocate-ci-network-subnets.py "$overlay"
+          {
+            printf 'COMPOSE_FILE=%s:%s\n' "$COMPOSE_FILE" "$overlay"
+            printf 'CI_EXPLICIT_COMPOSE_IPAM=1\n'
+          } >> "$GITHUB_ENV"
+
       - name: Start the Docker stack
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
@@ -1334,7 +1344,13 @@ jobs:
         if: always()
         run: |
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" "groktocrawl-ci/capture-fixture-gateway:${run_tag}" >/dev/null 2>&1 || true; rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"' EXIT
+          cleanup_run_files() {
+            docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" "groktocrawl-ci/capture-fixture-gateway:${run_tag}" >/dev/null 2>&1 || true
+            rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password" \
+              "${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-network-ipam.json" \
+              "${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-fixture-ipam.json"
+          }
+          trap cleanup_run_files EXIT
           docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
           # Include every profile started by this job. Omitting fixture (or
           # indexing) leaves those services outside the Compose teardown set;
