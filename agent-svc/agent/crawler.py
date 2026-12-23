@@ -501,20 +501,30 @@ class CrawlEngine:
         self._audit: CrawlObservations | None = None
         self.options = options or CrawlOptions()
         self.crawl_cache = crawl_cache
-        self._image_cache_prefix = ""
+        self._cache_variant: str | None = None
         opts = self.options.scrape_options or {}
-        if "images" in opts.get("formats", []) and any(
-            opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
-        ):
-            # Queued recovery stores snake_case and live requests use camelCase.
-            # Hash the same projection for both, independently of the age policy.
-            projection = ScrapeOptions.model_validate(opts).model_dump(
-                mode="json", exclude={"max_age", "min_age"}
+        if any(opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")):
+            # Live and recovered crawls spell aliases differently. Keep the
+            # same identity for equivalent options and leave age out of it.
+            scrape_variant = ScrapeOptions.model_validate(opts).model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_defaults=True,
+                exclude={"max_age", "min_age"},
             )
-            digest = hashlib.sha256(
-                json.dumps(projection, sort_keys=True).encode()
-            ).hexdigest()
-            self._image_cache_prefix = f"images-v1:{digest}:"
+            if (
+                scrape_variant
+                or self.options.ignore_robots_txt
+                or self.options.robots_user_agent is not None
+            ):
+                variant = {
+                    "scrape_options": scrape_variant,
+                    "ignore_robots_txt": self.options.ignore_robots_txt,
+                    "robots_user_agent": self.options.robots_user_agent,
+                }
+                self._cache_variant = hashlib.sha256(
+                    json.dumps(variant, sort_keys=True).encode()
+                ).hexdigest()
 
         # Resolve effective concurrency: delay forces sequential
         self._effective_concurrency = self._resolve_concurrency()
@@ -992,20 +1002,17 @@ class CrawlEngine:
             cache_max_age_ms = opts.get("maxAge", opts.get("max_age"))
             cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
             wants_images = "images" in opts.get("formats", [])
-            cache_url = self._image_cache_prefix + url
-
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (
                 cache_max_age_ms is not None or cache_min_age_ms is not None
             ):
                 use_cached, cached_data, cache_err = self.crawl_cache.check_cache(
-                    cache_url,
+                    url,
                     max_age_ms=cache_max_age_ms,
                     min_age_ms=cache_min_age_ms,
+                    variant=self._cache_variant,
                 )
                 if cache_err:
-                    # Keep internal cache namespaces out of public error messages.
-                    cache_err = cache_err.replace(cache_url, url)
                     # minAge cache miss → record error, skip scrape
                     self._errors.append(
                         {
@@ -1135,7 +1142,12 @@ class CrawlEngine:
                     and cache_max_age_ms > 0
                     and result.get("success")
                 ):
-                    self.crawl_cache.set(cache_url, result, ttl_ms=cache_max_age_ms)
+                    self.crawl_cache.set(
+                        url,
+                        result,
+                        ttl_ms=cache_max_age_ms,
+                        variant=self._cache_variant,
+                    )
 
             if not result.get("success"):
                 error_msg = result.get("error", "Unknown scrape error")

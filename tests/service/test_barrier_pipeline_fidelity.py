@@ -722,14 +722,14 @@ class _FakeCrawlCache:
     """In-memory stand-in matching CrawlCache.check_cache()'s tuple shape."""
 
     def __init__(self) -> None:
-        self.store: dict[str, dict] = {}
+        self.store: dict[tuple[str, str | None], dict] = {}
 
-    def check_cache(self, url, max_age_ms=None, min_age_ms=None):
-        entry = self.store.get(url)
+    def check_cache(self, url, max_age_ms=None, min_age_ms=None, *, variant=None):
+        entry = self.store.get((url, variant))
         return (entry is not None), entry, None
 
-    def set(self, url, result, ttl_ms=None):
-        self.store[url] = result
+    def set(self, url, result, ttl_ms=None, *, variant=None):
+        self.store[(url, variant)] = result
 
 
 class TestCrawlCacheHitRefusalThroughRun:
@@ -767,7 +767,10 @@ class TestCrawlCacheHitRefusalThroughRun:
             ),
             crawl_cache=cache,  # type: ignore[arg-type]
         )
-        with patch.object(engine, "_get_html", return_value=None):
+        with (
+            patch("agent.crawler.validate_cached_source", return_value=None),
+            patch.object(engine, "_get_html", return_value=None),
+        ):
             result = await engine.run("https://example.com/")
 
         assert calls == [], "poisoned cache hit must short-circuit the scrape"

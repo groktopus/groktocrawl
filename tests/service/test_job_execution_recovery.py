@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -200,6 +202,194 @@ def test_queued_payloads_rebuild_all_supported_worker_families(valkey_url: str) 
         )
         assert inspect.iscoroutine(coroutine)
         coroutine.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "kind,payload,expected_callback",
+    [
+        ("unsupported_fixture", {}, True),
+        ("crawl", {"url": []}, True),
+        ("crawl", ["invalid stored payload"], False),
+    ],
+)
+async def test_malformed_v1_queued_job_fails_without_dispatch(
+    valkey_url, monkeypatch, caplog, kind, payload, expected_callback
+):
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    store = JobStore(valkey_url)
+    job_id = store.create_job(kind)
+    key = f"job:{job_id}:meta"
+    record = store.get_job(job_id)
+    callback = {"url": "https://example.test/callback", "events": ["failed"]}
+    record["payload"] = (
+        {**payload, "webhook": callback} if expected_callback else payload
+    )
+    store.redis.set(key, json.dumps(record), keepttl=True)
+
+    coordinator = JobExecutionCoordinator(
+        store, TaskTracker(), SimpleNamespace(state=SimpleNamespace())
+    )
+    submit = Mock()
+    monkeypatch.setattr(coordinator, "submit", submit)
+    await coordinator.recover_queued_jobs()
+
+    submit.assert_not_called()
+    terminal = store.get_job(job_id)
+    assert terminal["status"] == "failed"
+    assert terminal["error_code"] == "OUTCOME_UNKNOWN"
+    assert terminal["execution"]["state"] == "outcome_unknown"
+    assert terminal["execution"]["fence"] == record["execution"]["fence"]
+    assert terminal["payload"] == record["payload"]
+    assert 0 < store.redis.ttl(key) <= 86400
+    assert job_id not in caplog.text and "example.test" not in caplog.text
+
+    pending = store.list_pending_webhooks()
+    if expected_callback:
+        assert len(pending) == 1
+        assert pending[0]["url"] == callback["url"]
+        body = json.loads(pending[0]["body"])
+        assert body["type"] == "failed" and body["success"] is False
+        assert body["data"]["error_code"] == "OUTCOME_UNKNOWN"
+        assert body["webhookId"] == pending[0]["webhookId"]
+    else:
+        assert pending == []
+    await coordinator.recover_queued_jobs()
+    assert store.list_pending_webhooks() == pending
+
+
+@pytest.mark.asyncio
+async def test_recovery_preserves_unrecognized_markers_and_closes_true_legacy(
+    valkey_url, monkeypatch, caplog
+):
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    store = JobStore(valkey_url)
+    incoming = {
+        "webhook": {"url": "https://example.test/callback", "events": ["failed"]}
+    }
+    future_job, malformed_job, unreadable_job, legacy_job = [
+        store.create_job("agent", incoming) for _ in range(4)
+    ]
+    future = store.get_job(future_job)
+    future["execution"]["version"] = 2
+    malformed = store.get_job(malformed_job)
+    malformed["execution"] = None
+    raw_records = {
+        future_job: json.dumps(future),
+        malformed_job: json.dumps(malformed),
+        unreadable_job: "broken serialized job",
+    }
+    for job, raw in raw_records.items():
+        store.redis.set(f"job:{job}:meta", raw, keepttl=True)
+    legacy = store.get_job(legacy_job)
+    del legacy["execution"]
+    store.redis.set(f"job:{legacy_job}:meta", json.dumps(legacy), keepttl=True)
+
+    coordinator = JobExecutionCoordinator(
+        store, TaskTracker(), SimpleNamespace(state=SimpleNamespace())
+    )
+    rebuild = Mock()
+    monkeypatch.setattr(coordinator, "_rebuild", rebuild)
+    await coordinator.recover_queued_jobs()
+
+    rebuild.assert_not_called()
+    for job, raw in raw_records.items():
+        assert store.redis.get(f"job:{job}:meta") == raw
+        assert job not in caplog.text
+    assert (
+        "Skipped 2 processing job records with unrecognized execution metadata"
+        in caplog.text
+    )
+    assert "Skipped unreadable job metadata during recovery (count=1)" in caplog.text
+    assert store.get_job(legacy_job)["error_code"] == "OUTCOME_UNKNOWN"
+    assert "execution" not in store.get_job(legacy_job)
+    assert [entry["job_id"] for entry in store.list_pending_webhooks()] == [legacy_job]
+
+
+@pytest.mark.asyncio
+async def test_wrong_type_metadata_does_not_abort_recovery_batch(
+    valkey_url, monkeypatch, caplog
+):
+    from agent import worker
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    store = JobStore(valkey_url)
+    tracker = TaskTracker()
+    url = "https://example.test/fixture"
+    healthy_job = store.create_job("batch_scrape", {"urls": [url]})
+    wrong_type = "job:fixture-wrong-type:meta"
+    stored_hash = {"fixture": "kept"}
+    store.redis.hset(wrong_type, mapping=stored_hash)
+    cursor, keys = store.redis.scan(match="job:*:meta", count=100)
+    assert cursor == 0 and set(keys) == {wrong_type, f"job:{healthy_job}:meta"}
+
+    async def complete(job_id, **_kwargs):
+        assert store.complete_job(job_id, {"result": "recovered"})
+
+    scrape = AsyncMock(side_effect=complete)
+    monkeypatch.setattr(worker, "_process_batch_scrape_async", scrape)
+    app = SimpleNamespace(state=SimpleNamespace(scraper_url="http://scraper.invalid"))
+    coordinator = JobExecutionCoordinator(store, tracker, app)
+
+    await coordinator.recover_queued_jobs()
+    await tracker.shutdown()
+
+    scrape.assert_awaited_once()
+    assert scrape.await_args.kwargs["urls"] == [url]
+    assert store.get_job(healthy_job)["status"] == "completed"
+    assert store.redis.hgetall(wrong_type) == stored_hash
+    assert "Skipped unreadable job metadata during recovery (count=1)" in caplog.text
+    assert wrong_type not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transition", ["claim", "new_fence"])
+async def test_malformed_queued_failure_yields_to_concurrent_owner_change(
+    valkey_url, monkeypatch, transition
+):
+    from agent.job_execution import _FAIL_UNKNOWN_SCRIPT, JobExecutionCoordinator
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    store = JobStore(valkey_url)
+    other_store = JobStore(valkey_url)
+    app = SimpleNamespace(state=SimpleNamespace())
+    coordinator = JobExecutionCoordinator(store, TaskTracker(), app)
+    claimant = JobExecutionCoordinator(other_store, TaskTracker(), app)
+    job_id = store.create_job(
+        "unsupported_fixture", {"webhook": {"url": "https://example.test/callback"}}
+    )
+    key = f"job:{job_id}:meta"
+    evaluate = store.redis.eval
+
+    def race(script, *args):
+        if script == _FAIL_UNKNOWN_SCRIPT:
+            if transition == "claim":
+                assert claimant.claim(job_id) is not None
+            else:
+                record = other_store.get_job(job_id)
+                record["execution"]["fence"] += 1
+                other_store.redis.set(key, json.dumps(record), keepttl=True)
+        return evaluate(script, *args)
+
+    monkeypatch.setattr(store.redis, "eval", race)
+    await coordinator.recover_queued_jobs()
+
+    record = store.get_job(job_id)
+    assert record["status"] == "processing"
+    assert record["execution"]["state"] == (
+        "running" if transition == "claim" else "queued"
+    )
+    assert record["execution"]["fence"] == 1
+    assert store.list_pending_webhooks() == []
 
 
 def test_fresh_process_dispatches_never_started_jobs_once(valkey_url: str) -> None:

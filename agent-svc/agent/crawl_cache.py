@@ -1,11 +1,11 @@
 """Valkey-backed response cache for crawled pages with maxAge/minAge semantics.
 
-Cache keys are SHA-256 hashes of the URL. Each entry stores the full page
-data dict (the raw scrape response from ``ScraperClient``) along with a
+Cache keys hash the URL and, for nondefault crawl options, a response variant.
+Each entry stores the raw scrape response from ``ScraperClient`` along with a
 ``cached_at`` timestamp and the ``ttl_ms`` value that was set when the entry
 was created.
 
-Key format: ``crawl:cache:v2:{sha256(url)}``
+Key format: ``crawl:cache:v3:{sha256(identity)}``
 
 Value format (JSON)::
 
@@ -42,15 +42,15 @@ _CACHE_LOOKUP_SECONDS_HELP = "Crawl scrape-cache lookup latency"
 _CACHE_LOOKUP_TOTAL = "groktocrawl_scrape_cache_lookup_total"
 _CACHE_LOOKUP_TOTAL_HELP = "Crawl scrape-cache lookups by outcome"
 
-# Let entries written before source destination enforcement expire in place.
-_CACHE_KEY_PREFIX = "crawl:cache:v2:"
+# Older entries do not reliably identify the options used to capture a page.
+_CACHE_KEY_PREFIX = "crawl:cache:v3:"
 
 
 class CrawlCache:
     """Valkey-backed response cache for crawled pages.
 
-    Each entry is stored as JSON under ``crawl:cache:v2:{sha256(url)}`` with a
-    TTL equal to the ``maxAge`` value in seconds (minimum 1 second).
+    Each entry has a TTL derived from the ``maxAge`` value in seconds
+    (minimum 1 second).
 
     Usage::
 
@@ -79,16 +79,12 @@ class CrawlCache:
     def __init__(self, redis_url: str = "redis://localhost:6379/0"):
         self.redis = Redis.from_url(redis_url, decode_responses=True)
 
-    def _cache_key(self, url: str) -> str:
-        """Generate a Valkey key for a URL using its SHA-256 hash.
+    def _cache_key(self, url: str, variant: str | None = None) -> str:
+        identity = url if variant is None else json.dumps([url, variant])
+        digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
+        return f"{_CACHE_KEY_PREFIX}{digest}"
 
-        Returns:
-            A string like ``crawl:cache:v2:{hex_sha256}``.
-        """
-        url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
-        return f"{_CACHE_KEY_PREFIX}{url_hash}"
-
-    def get(self, url: str) -> dict | None:
+    def get(self, url: str, *, variant: str | None = None) -> dict | None:
         """Get the cached entry for a URL.
 
         Returns the full cached entry dict (with ``url``, ``data``,
@@ -98,7 +94,7 @@ class CrawlCache:
         The caller is responsible for checking maxAge/minAge constraints
         using ``check_cache()`` or by inspecting the entry directly.
         """
-        key = self._cache_key(url)
+        key = self._cache_key(url, variant)
         raw = self.redis.get(key)
         if raw is None:
             return None
@@ -108,7 +104,9 @@ class CrawlCache:
             logger.warning("Failed to decode cache entry for %s: %s", url, exc)
             return None
 
-    def set(self, url: str, data: dict, ttl_ms: int) -> None:
+    def set(
+        self, url: str, data: dict, ttl_ms: int, *, variant: str | None = None
+    ) -> None:
         """Store page data in the cache.
 
         The entry's TTL is derived from ``ttl_ms`` (converted to seconds,
@@ -121,8 +119,9 @@ class CrawlCache:
                 response dict from ``ScraperClient``).
             ttl_ms: Time-to-live in milliseconds for this cache entry.
                 This should typically be the ``maxAge`` value.
+            variant: Identity of the response-affecting options, if nondefault.
         """
-        key = self._cache_key(url)
+        key = self._cache_key(url, variant)
         entry = {
             "url": url,
             "data": data,
@@ -130,18 +129,20 @@ class CrawlCache:
             "ttl_ms": ttl_ms,
         }
         # Valkey TTL is in seconds. Ensure at least 1 second.
-        ttl_seconds = max(1, int(ttl_ms / 1000))
+        ttl_seconds = max(1, ttl_ms // 1000)
         self.redis.set(key, json.dumps(entry), ex=ttl_seconds)
 
-    def get_age_ms(self, url: str) -> int | None:
+    def get_age_ms(self, url: str, *, variant: str | None = None) -> int | None:
         """Get the age of a cached entry in milliseconds.
 
         Returns the age in milliseconds (time elapsed since ``cached_at``),
         or ``None`` if the URL is not cached or the timestamp is invalid.
         """
-        entry = self.get(url)
-        if entry is None:
-            return None
+        entry = self.get(url, variant=variant)
+        return self._entry_age_ms(url, entry) if entry is not None else None
+
+    @staticmethod
+    def _entry_age_ms(url: str, entry: dict) -> int | None:
         cached_at_raw = entry.get("cached_at")
         if cached_at_raw is None:
             return None
@@ -156,12 +157,12 @@ class CrawlCache:
             )
             return None
 
-    def delete(self, url: str) -> None:
+    def delete(self, url: str, *, variant: str | None = None) -> None:
         """Delete a cache entry for a URL.
 
         Removes the key from Valkey immediately.
         """
-        key = self._cache_key(url)
+        key = self._cache_key(url, variant)
         self.redis.delete(key)
 
     def check_cache(
@@ -169,6 +170,8 @@ class CrawlCache:
         url: str,
         max_age_ms: int | None = None,
         min_age_ms: int | None = None,
+        *,
+        variant: str | None = None,
     ) -> tuple[bool, dict | None, str | None]:
         """Check the cache and determine whether to use cached data.
 
@@ -194,6 +197,7 @@ class CrawlCache:
                 bypass cache (always scrape fresh).
             min_age_ms: ``minAge`` in milliseconds. When set and the URL
                 is not cached, an error is returned.
+            variant: Identity of the response-affecting options, if nondefault.
 
         Returns:
             A tuple ``(use_cached, cached_data, error_message)``:
@@ -221,7 +225,7 @@ class CrawlCache:
                 )
                 return False, None, None
 
-            entry = self.get(url)
+            entry = self.get(url, variant=variant)
 
             # ── No cached entry ──────────────────────────────────────
             if entry is None:
@@ -239,7 +243,7 @@ class CrawlCache:
                 return False, None, None
 
             cached_data = entry.get("data")
-            age_ms = self.get_age_ms(url)
+            age_ms = self._entry_age_ms(url, entry)
 
             # ── minAge mode — serve cached (with freshness check against maxAge) ─
             if min_age_ms is not None and min_age_ms > 0:

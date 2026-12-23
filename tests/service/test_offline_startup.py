@@ -128,7 +128,12 @@ async def test_queued_exports_wait_without_stalling_other_jobs(app, monkeypatch)
     app.state.output_service = None
     store = Mock()
     store.list_processing_jobs.return_value = [
-        {"id": kind, "kind": kind, "execution": {"version": 1, "state": "queued"}}
+        {
+            "id": kind,
+            "kind": kind,
+            "status": "processing",
+            "execution": {"version": 1, "state": "queued", "fence": 0},
+        }
         for kind in ("offline_export", "agent")
     ]
     coordinator = JobExecutionCoordinator(store, app.state.task_tracker, app)

@@ -5124,7 +5124,6 @@ class TestCrawlEngineCache:
     @pytest.mark.asyncio
     async def test_cache_hit_skips_scraper_call(self, mock_scraper, monkeypatch):
         """When cache has fresh content, scraper is NOT called."""
-        import hashlib
         import json
         from datetime import UTC, datetime
 
@@ -5158,7 +5157,7 @@ class TestCrawlEngineCache:
             "cached_at": _now_iso,
             "ttl_ms": 60000,
         }
-        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = cache._cache_key(url)
         store[cache_key] = json.dumps(cached_entry)
 
         # Set up a counter to track scraper calls
@@ -5239,7 +5238,6 @@ class TestCrawlEngineCache:
     @pytest.mark.asyncio
     async def test_cache_stores_result_after_fresh_scrape(self, mock_scraper):
         """After a fresh scrape with maxAge set, the result is stored in cache."""
-        import hashlib
         import json
 
         from agent.crawl_cache import CrawlCache
@@ -5273,7 +5271,7 @@ class TestCrawlEngineCache:
 
         assert result.completed == 1
         # Verify cache was populated
-        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = cache._cache_key(url)
         assert cache_key in store_dict, "Cache should have been populated after scrape"
         cached = json.loads(store_dict[cache_key])
         assert cached["url"] == url
@@ -5282,7 +5280,6 @@ class TestCrawlEngineCache:
     @pytest.mark.asyncio
     async def test_max_age_zero_bypasses_cache(self, mock_scraper):
         """maxAge=0 bypasses cache entirely — always fresh scrape."""
-        import hashlib
         import json
 
         from agent.crawl_cache import CrawlCache
@@ -5298,7 +5295,7 @@ class TestCrawlEngineCache:
         cache.redis = mock_redis
 
         # Pre-populate cache with stale content
-        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = cache._cache_key(url)
         stale_entry = {
             "url": url,
             "data": MockPage.success(url, "# Stale Cached Content"),

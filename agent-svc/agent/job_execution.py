@@ -20,9 +20,12 @@ import logging
 import time
 from collections.abc import AsyncGenerator, Coroutine
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from redis import Redis
+
+from common.capture_destination import DestinationError
+from common.source_http import parse_source_url
 
 from .store import _EXECUTION_CONTEXT, _WEBHOOK_STORE_CONTEXT, JobStore
 from .tasks import TaskTracker
@@ -76,28 +79,43 @@ return 1
 _FAIL_UNKNOWN_SCRIPT = """
 local raw = redis.call('GET', KEYS[1])
 if not raw then return 0 end
-local meta = cjson.decode(raw)
+local decoded, meta = pcall(cjson.decode, raw)
+if not decoded or type(meta) ~= 'table' then return 0 end
 if meta.status ~= 'processing' and meta.status ~= 'retry_scheduled' then return 0 end
 local e = meta.execution
-if ARGV[1] == 'stale' then
-  if type(e) ~= 'table' or e.state ~= 'running' or tonumber(e.lease_expires_at or 0) > tonumber(ARGV[2]) then return 0 end
-elseif ARGV[1] == 'owner' then
-  if type(e) ~= 'table' or e.lease_owner ~= ARGV[3] or tonumber(e.fence) ~= tonumber(ARGV[4]) then return 0 end
+if ARGV[1] == 'legacy' then
+  if e ~= nil then return 0 end
 else
-  if type(e) == 'table' then return 0 end
+  if type(e) ~= 'table' or e.version ~= 1 then return 0 end
+  if ARGV[1] == 'queued' then
+    if meta.status ~= 'processing' or e.state ~= 'queued'
+      or e.fence ~= tonumber(ARGV[4]) or raw ~= ARGV[11]
+      or (e.lease_owner ~= nil and e.lease_owner ~= cjson.null) then return 0 end
+  elseif ARGV[1] == 'stale' then
+    local expires = e.lease_expires_at
+    if expires == nil or expires == cjson.null then expires = 0 end
+    if e.state ~= 'running' or type(expires) ~= 'number' or expires > tonumber(ARGV[2]) then return 0 end
+  elseif e.lease_owner ~= ARGV[3] or tonumber(e.fence) ~= tonumber(ARGV[4]) then
+    return 0
+  end
 end
-meta.status = 'failed'
-meta.error = ARGV[5]
-meta.error_code = 'OUTCOME_UNKNOWN'
-meta.completed_at = ARGV[6]
-if type(e) == 'table' then
-  e.state = 'outcome_unknown'
-  e.pending_operation = nil
-  e.lease_owner = nil
-  e.lease_expires_at = 0
-  e.failure_code = 'OUTCOME_UNKNOWN'
+if ARGV[1] == 'queued' then
+  -- Keep the queued payload's JSON shapes, including empty arrays.
+  redis.call('SET', KEYS[1], ARGV[12], 'KEEPTTL')
+else
+  meta.status = 'failed'
+  meta.error = ARGV[5]
+  meta.error_code = 'OUTCOME_UNKNOWN'
+  meta.completed_at = ARGV[6]
+  if type(e) == 'table' then
+    e.state = 'outcome_unknown'
+    e.pending_operation = nil
+    e.lease_owner = nil
+    e.lease_expires_at = 0
+    e.failure_code = 'OUTCOME_UNKNOWN'
+  end
+  redis.call('SET', KEYS[1], cjson.encode(meta), 'KEEPTTL')
 end
-redis.call('SET', KEYS[1], cjson.encode(meta), 'KEEPTTL')
 if ARGV[8] ~= '' and not redis.call('GET', KEYS[3]) then
   redis.call('HSET', KEYS[2], ARGV[9], ARGV[10])
   redis.call('SET', KEYS[3], ARGV[9], 'EX', ARGV[7])
@@ -122,6 +140,7 @@ class JobExecutionCoordinator:
         self.task_tracker = task_tracker
         self.app = app
         self.lease_seconds = lease_seconds
+        self._unrecognized_execution_count = 0
 
     @staticmethod
     def _key(job_id: str) -> str:
@@ -164,8 +183,51 @@ class JobExecutionCoordinator:
         stale: bool = False,
         owner: str | None = None,
         fence: int | None = None,
+        queued_fence: int | None = None,
     ) -> bool:
-        record = self.store.get_job(job_id) or {}
+        raw = self.redis.get(self._key(job_id))
+        if raw is None:
+            return False
+        try:
+            record = json.loads(raw)
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(record, dict) or record.get("id") != job_id:
+            return False
+        completed_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        queued_update = ""
+        if queued_fence is not None:
+            mode = "queued"
+            fence = queued_fence
+            execution = record.get("execution")
+            if not isinstance(execution, dict) or execution.get("version") != 1:
+                return False
+            record.update(
+                status="failed",
+                error=reason,
+                error_code="OUTCOME_UNKNOWN",
+                completed_at=completed_at,
+            )
+            execution.update(
+                state="outcome_unknown",
+                lease_expires_at=0,
+                failure_code="OUTCOME_UNKNOWN",
+            )
+            execution.pop("lease_owner", None)
+            execution.pop("pending_operation", None)
+            queued_update = json.dumps(record)
+        else:
+            mode = "stale" if stale else "owner" if owner is not None else "legacy"
+
+        payload = record.get("payload")
+        callback = payload.get("webhook") if isinstance(payload, dict) else None
+        if not isinstance(callback, dict) or not isinstance(callback.get("url"), str):
+            callback = None
+        elif mode == "queued":
+            try:
+                parse_source_url(callback["url"])
+            except DestinationError:
+                callback = None
         reason_event = {
             "error": reason,
             "error_code": "OUTCOME_UNKNOWN",
@@ -173,14 +235,13 @@ class JobExecutionCoordinator:
         from .webhook import build_webhook_intent
 
         webhook_event = build_webhook_intent(
-            (record.get("payload") or {}).get("webhook"),
+            callback,
             "failed",
             job_id,
             reason_event,
             success=False,
             error=reason,
         )
-        mode = "stale" if stale else "owner" if owner is not None else "legacy"
         result = self.redis.eval(
             _FAIL_UNKNOWN_SCRIPT,
             3,
@@ -194,11 +255,13 @@ class JobExecutionCoordinator:
             owner or "",
             fence or 0,
             reason,
-            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            completed_at,
             86400,
             webhook_event["fingerprint"] if webhook_event else "",
             webhook_event["event"]["webhookId"] if webhook_event else "",
             json.dumps(webhook_event["event"]) if webhook_event else "",
+            raw if mode == "queued" else "",
+            queued_update,
         )
         return result == 1
 
@@ -296,115 +359,176 @@ class JobExecutionCoordinator:
 
     async def recover_queued_jobs(self) -> None:
         """Dispatch never-started records and fail closed on interrupted work."""
+        unrecognized = 0
         for record in await asyncio.to_thread(self.store.list_processing_jobs):
             execution = record.get("execution")
-            job_id = str(record.get("id", ""))
-            if not job_id:
+            job_id = record.get("id")
+            if not isinstance(job_id, str) or not job_id:
+                unrecognized += 1
                 continue
-            if not isinstance(execution, dict) or execution.get("version") != 1:
+            if "execution" not in record:
                 changed = await asyncio.to_thread(
                     self.mark_outcome_unknown,
                     job_id,
                     "Job predates durable ownership; its external outcome is unknown and it was not replayed.",
                 )
                 if changed:
-                    logger.error(
-                        "Marked legacy interrupted job %s outcome unknown", job_id
-                    )
+                    logger.error("Marked a legacy interrupted job outcome unknown")
                 continue
-            if record.get("status") == "retry_scheduled":
-                await asyncio.to_thread(
-                    self.mark_outcome_unknown,
-                    job_id,
-                    "Job was interrupted between attempts; retry was not replayed because the prior external outcome cannot be proven.",
-                    stale=True,
-                )
+            if (
+                not isinstance(execution, dict)
+                or type(execution.get("version")) is not int
+                or execution["version"] != 1
+            ):
+                unrecognized += 1
                 continue
-            if execution.get("state") == "queued":
+            if (
+                execution.get("state") == "queued"
+                and record.get("status") == "processing"
+            ):
+                fence = execution.get("fence")
+                if (
+                    type(fence) is not int
+                    or fence < 0
+                    or execution.get("lease_owner") is not None
+                ):
+                    unrecognized += 1
+                    continue
                 if record.get("kind") == "offline_export" and not getattr(
                     self.app.state, "offline_ready", False
                 ):
                     # The ordinary recovery scan revisits this unclaimed job.
                     continue
-                try:
-                    coro = self._rebuild(record)
-                except (KeyError, TypeError, ValueError) as exc:
-                    await asyncio.to_thread(
-                        self.mark_outcome_unknown,
-                        job_id,
-                        f"Queued job cannot be reconstructed safely ({type(exc).__name__}); submit it again explicitly.",
-                    )
-                    continue
                 output_service = getattr(self.app.state, "output_service", None)
-                if output_service is None:
-                    self.submit(job_id, coro)
-                else:
-                    payload = record.get("payload") or {}
-                    with output_service.bind(
-                        output_service.restore(payload.get("output_routing"))
-                    ):
-                        self.submit(job_id, coro)
-                continue
-            if execution.get("state") == "running":
-                expires = execution.get("lease_expires_at") or 0
-                if float(expires) <= time.time():
+                try:
+                    routing = None
+                    if output_service is not None:
+                        payload = record.get("payload")
+                        snapshot = (
+                            payload.get("output_routing")
+                            if isinstance(payload, dict)
+                            else None
+                        )
+                        if snapshot is not None and (
+                            not isinstance(snapshot, dict)
+                            or not isinstance(snapshot.get("destinations"), dict)
+                        ):
+                            raise ValueError("Invalid stored output routing")
+                        routing = output_service.restore(snapshot)
+                    coro = self._rebuild(record)
+                except (KeyError, TypeError, ValueError):
                     changed = await asyncio.to_thread(
                         self.mark_outcome_unknown,
                         job_id,
-                        "Worker lease expired after an external operation began; outcome is unknown and the operation was not replayed.",
-                        stale=True,
+                        "Queued job could not be reconstructed safely and was not replayed.",
+                        queued_fence=fence,
                     )
                     if changed:
                         logger.error(
-                            "Marked interrupted job %s outcome unknown", job_id
+                            "Marked an unreconstructable queued job outcome unknown"
                         )
+                    continue
+                if output_service is None:
+                    self.submit(job_id, coro)
+                else:
+                    with output_service.bind(routing):
+                        self.submit(job_id, coro)
+                continue
+            if execution.get("state") == "running":
+                expires = execution.get("lease_expires_at")
+                if expires is not None and type(expires) not in (int, float):
+                    unrecognized += 1
+                    continue
+                if expires is None or expires <= time.time():
+                    reason = (
+                        "Job was interrupted between attempts; retry was not replayed because the prior external outcome cannot be proven."
+                        if record.get("status") == "retry_scheduled"
+                        else "Worker lease expired after an external operation began; outcome is unknown and the operation was not replayed."
+                    )
+                    changed = await asyncio.to_thread(
+                        self.mark_outcome_unknown,
+                        job_id,
+                        reason,
+                        stale=True,
+                    )
+                    if changed:
+                        logger.error("Marked an interrupted job outcome unknown")
+            else:
+                unrecognized += 1
+
+        if unrecognized and unrecognized != self._unrecognized_execution_count:
+            logger.warning(
+                "Skipped %d processing job records with unrecognized execution metadata",
+                unrecognized,
+            )
+        self._unrecognized_execution_count = unrecognized
 
     def _rebuild(self, record: dict[str, Any]) -> Coroutine[Any, Any, Any]:
         """Reconstruct a worker only when its durable state proves it never ran."""
         from . import worker
+        from .models import (
+            AgentRequest,
+            BatchScrapeRequest,
+            CrawlRequest,
+            ExtractRequest,
+            LLMsTextRequest,
+        )
 
         job_id = str(record["id"])
         kind = record.get("kind")
-        payload = record.get("payload") or {}
+        payload = record.get("payload")
+        if not isinstance(payload, dict):
+            raise ValueError("Missing or invalid stored job payload")
         webhook = payload.get("webhook")
+        # Legacy webhook filters must not prevent reconstruction of valid work.
+        # The original configuration still goes through defensive delivery.
+        request_data = {**payload, "webhook": None}
         if kind == "offline_export":
             from .experimental.export_jobs import process_export
 
+            for key in ("scope", "export_id"):
+                identity = payload.get(key)
+                if not isinstance(identity, str):
+                    raise ValueError("Invalid stored export identity")
+                UUID(identity)
             return process_export(self.app, job_id, payload)
         if kind == "crawl":
+            crawl = CrawlRequest.model_validate(request_data)
+            max_pages = payload.get("effective_max_pages", crawl.max_pages)
+            if type(max_pages) is not int or max_pages < 0:
+                raise ValueError("Invalid stored crawl page limit")
             return worker._process_crawl_async(
                 job_id=job_id,
-                url=payload["url"],
-                max_pages=payload.get(
-                    "effective_max_pages", payload.get("max_pages", 0)
-                ),
-                max_depth=payload.get("max_depth", 2),
+                url=crawl.url,
+                max_pages=max_pages,
+                max_depth=crawl.max_depth,
                 scraper_url=self.app.state.scraper_url,
                 webhook_config=webhook,
                 task_tracker=self.task_tracker,
-                ignore_query_parameters=payload.get("ignore_query_parameters", False),
-                include_paths=payload.get("include_paths"),
-                exclude_paths=payload.get("exclude_paths"),
-                regex_on_full_url=payload.get("regex_on_full_url", False),
-                audit=payload.get("audit", False),
-                verbose=payload.get("verbose", False),
-                sitemap_mode=payload.get("sitemap", "include"),
-                crawl_entire_domain=payload.get("crawl_entire_domain", False),
-                allow_subdomains=payload.get("allow_subdomains", False),
-                allow_external_links=payload.get("allow_external_links", False),
-                max_concurrency=payload.get("max_concurrency", 3),
-                delay=payload.get("delay"),
-                ignore_robots_txt=payload.get("ignore_robots_txt", False),
-                robots_user_agent=payload.get("robots_user_agent"),
-                scrape_options=payload.get("scrape_options"),
+                ignore_query_parameters=crawl.ignore_query_parameters,
+                include_paths=crawl.include_paths,
+                exclude_paths=crawl.exclude_paths,
+                regex_on_full_url=crawl.regex_on_full_url,
+                audit=crawl.audit,
+                verbose=crawl.verbose,
+                sitemap_mode=crawl.sitemap,
+                crawl_entire_domain=crawl.crawl_entire_domain,
+                allow_subdomains=crawl.allow_subdomains,
+                allow_external_links=crawl.allow_external_links,
+                max_concurrency=crawl.max_concurrency,
+                delay=crawl.delay,
+                ignore_robots_txt=crawl.ignore_robots_txt,
+                robots_user_agent=crawl.robots_user_agent,
+                scrape_options=crawl.scrape_options.model_dump(
+                    mode="json", by_alias=True
+                )
+                if crawl.scrape_options
+                else None,
             )
         if kind == "agent":
-            from .models import AgentRequest
             from .routes.agent import fingerprint_from_agent_request
 
-            # Parse the work parameters independently of legacy webhook filters.
-            # The original configuration still goes through defensive delivery.
-            body = AgentRequest.model_validate({**payload, "webhook": None})
+            body = AgentRequest.model_validate(request_data)
             return worker._process_agent_async(
                 job_id=job_id,
                 prompt=body.prompt,
@@ -433,20 +557,22 @@ class JobExecutionCoordinator:
                 evidence_budget_chars=body.evidence_budget_chars,
             )
         if kind == "batch_scrape":
+            batch = BatchScrapeRequest.model_validate(request_data)
             return worker._process_batch_scrape_async(
                 job_id=job_id,
-                urls=payload["urls"],
+                urls=batch.urls,
                 scraper_url=self.app.state.scraper_url,
                 webhook_config=webhook,
                 task_tracker=self.task_tracker,
-                max_concurrency=payload.get("max_concurrency", 3),
+                max_concurrency=batch.max_concurrency,
             )
         if kind == "extract":
+            extract = ExtractRequest.model_validate(request_data)
             return worker._process_extract_async(
                 job_id=job_id,
-                urls=payload["urls"],
-                prompt=payload.get("prompt"),
-                schema_=payload.get("schema"),
+                urls=extract.urls,
+                prompt=extract.prompt,
+                schema_=extract.schema_,
                 llm_base_url=self.app.state.llm_base_url,
                 llm_api_key=self.app.state.llm_api_key,
                 llm_model=self.app.state.llm_model,
@@ -454,19 +580,32 @@ class JobExecutionCoordinator:
                 webhook_config=webhook,
             )
         if kind == "llmstxt":
+            llmstxt = LLMsTextRequest.model_validate({"max_pages": 10, **request_data})
             return worker._process_llmstxt_async(
                 job_id=job_id,
-                url=payload["url"],
-                max_pages=payload.get("max_pages", 10),
+                url=llmstxt.url,
+                max_pages=llmstxt.max_pages,
                 scraper_url=self.app.state.scraper_url,
                 webhook_config=webhook,
             )
         if kind == "plan_execute":
+            prompt = payload["prompt"]
+            plan = payload["plan"]
+            mods = payload.get("modifications")
+            if not isinstance(prompt, str) or not isinstance(plan, dict):
+                raise ValueError("Invalid stored plan")
+            phases = plan.get("phases", [])
+            if not isinstance(phases, list) or any(
+                not isinstance(phase, dict) for phase in phases
+            ):
+                raise ValueError("Invalid stored plan phases")
+            if mods is not None and not isinstance(mods, dict):
+                raise ValueError("Invalid stored plan modifications")
             return worker._process_plan_execution_async(
                 job_id=job_id,
-                prompt=payload["prompt"],
-                plan=payload["plan"],
-                modifications=payload.get("modifications"),
+                prompt=prompt,
+                plan=plan,
+                modifications=mods,
                 llm_base_url=self.app.state.llm_base_url,
                 llm_api_key=self.app.state.llm_api_key,
                 llm_model=self.app.state.llm_model,

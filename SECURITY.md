@@ -80,20 +80,35 @@ We thank the following individuals for their responsible disclosures:
 
 - **Bertie** — Reported the unauthenticated browser pivot and private
   network SSRF vector that led to the v0.5.0 security release.
-- **Ahmad Hidayat** — Reported private-network access through scraper
-  redirects, browser sessions, llms.txt generation and sitemap discovery.
-- **An independent researcher** — Reported unauthenticated host access to
-  the scraper and semantic services.
-- **Rizhan** — Reported overlapping service exposure and SSRF issues and
-  highlighted destination validation and diagnostic data concerns.
-- **Nyxrowen** — Reported excessive batch worker allocation, redirect
-  handling, unauthenticated service exposure, semantic migration target
-  selection, sitemap request amplification, webhook event validation and
-  implicit download overwrites.
-- **Putri Laila** reported unbounded sitemap decompression and independently
-  reported redirect and sitemap destination issues.
-- **Flavaflap** independently reported scraper redirect handling and browser
-  navigation risks. Flavaflap also reported disclosure of page metadata
-  through crawl audits after redirects.
-- **Alfa Haedar Ali** independently reported redirects on the scraper and
-  metadata endpoints and direct exposure of the scraper service.
+
+The GroktoCrawl maintainers developed the patches for these reports.
+
+First report means the earliest
+actionable report we received for that issue. Independent reports and local
+validation are credited even when they concern the same fix. Validation here
+refers to evidence about the original behavior. It does not imply that a
+researcher tested the release candidate.
+
+- **Ahmad Hidayat** discovered and first reported the scraper redirect,
+  browser script, llms.txt and sitemap discovery issues. He supplied local
+  reproductions, including a simulated sitemap response.
+- **An independent researcher** first reported unauthenticated scraper and
+  semantic service exposure and supplied configuration and code evidence.
+- **Rizhan** independently reported and locally reproduced redirect and
+  discovery issues. Rizhan also reported service exposure, destination
+  policy inconsistencies and diagnostic data exposure.
+- **Nyxrowen** independently reported service exposure and redirects and
+  supplied local validation of excessive batch worker allocation. Nyxrowen
+  also reported semantic migration target selection, sitemap request growth,
+  webhook filters, download overwrites, cache identity, job recovery, GitHub
+  request scope, Substack responsiveness and enrichment scheduling.
+- **Putri Laila** identified the sitemap decompression concern and supplied
+  local evidence for redirects, nested sitemap requests and direct scraper
+  access. She also reported semantic service exposure.
+- **Flavaflap** independently discovered and reported scraper redirects,
+  browser navigation risks and direct llms.txt fetching. Flavaflap identified
+  the crawl audit disclosure and supplied local evidence for scraper redirects,
+  audit metadata and links in generated output.
+- **Alfa Haedar Ali** independently discovered and reported scraper redirects,
+  including the metadata endpoint, and reported direct scraper exposure.
+  He supplied local redirect test results.
