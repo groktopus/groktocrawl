@@ -14,7 +14,9 @@ import json
 import os
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -50,6 +52,77 @@ def client():
     """Create a Client instance with dry_run=False for testing."""
     client_cls = _cli_ns["Client"]
     return client_cls(server="http://test-server:8080", dry_run=False)
+
+
+class TestDownload:
+    @pytest.fixture
+    def download(self, client, monkeypatch, tmp_path):
+        monkeypatch.chdir(tmp_path)
+        response = MagicMock(
+            content=b"downloaded PDF", headers={"content-type": "application/pdf"}
+        )
+        request = MagicMock(return_value=response)
+        monkeypatch.setattr("requests.get", request)
+
+        def run(*, output=None, extract_text=False, dry_run=False):
+            client.dry_run = dry_run
+            _cli_ns["cmd_download"](
+                client,
+                Namespace(
+                    url="https://example.com/report",
+                    output=output,
+                    extract_text=extract_text,
+                ),
+            )
+
+        return run, request
+
+    def test_creates_new_inferred_file(self, download):
+        run, _ = download
+        run()
+        assert Path("report.pdf").read_bytes() == b"downloaded PDF"
+
+    @pytest.mark.parametrize("symlink", [False, True])
+    def test_existing_inferred_path_is_preserved(self, download, symlink, capsys):
+        run, _ = download
+        existing = Path("existing.pdf") if symlink else Path("report.pdf")
+        existing.write_bytes(b"original PDF")
+        if symlink:
+            Path("report.pdf").symlink_to(existing)
+
+        with pytest.raises(SystemExit) as error:
+            run()
+
+        assert error.value.code == 1
+        assert "Output already exists" in capsys.readouterr().err
+        assert existing.read_bytes() == b"original PDF"
+
+    def test_explicit_output_can_replace_existing_file(self, download):
+        run, _ = download
+        output = Path("chosen.pdf")
+        output.write_bytes(b"original PDF")
+        run(output=str(output))
+        assert output.read_bytes() == b"downloaded PDF"
+
+    def test_dry_run_leaves_files_and_network_untouched(self, download):
+        run, request = download
+        run(dry_run=True)
+        assert list(Path.cwd().iterdir()) == []
+        request.assert_not_called()
+
+    def test_derived_text_output_preserves_existing_file(self, download, monkeypatch):
+        run, _ = download
+        text_output = Path("report.txt")
+        text_output.write_text("original text")
+        page = SimpleNamespace(get_text=lambda: "extracted text")
+        monkeypatch.setitem(
+            sys.modules, "fitz", SimpleNamespace(open=lambda **_: [page])
+        )
+
+        run(extract_text=True)
+
+        assert Path("report.pdf").read_bytes() == b"downloaded PDF"
+        assert text_output.read_text() == "original text"
 
 
 class TestPyramidSourceExport:
@@ -140,12 +213,12 @@ class TestPyramidSourceExport:
         def assert_checkpoint_then_transform(**kwargs):
             checkpoint = output_dir / "00-terminal-response.json"
             assert checkpoint.is_file()
-            assert json.loads(checkpoint.read_text())["result"] == "Completed synthesis."
+            assert (
+                json.loads(checkpoint.read_text())["result"] == "Completed synthesis."
+            )
             return str(output_dir)
 
-        monkeypatch.setitem(
-            _cli_ns, "_write_pyramid", assert_checkpoint_then_transform
-        )
+        monkeypatch.setitem(_cli_ns, "_write_pyramid", assert_checkpoint_then_transform)
         args = type(
             "Args",
             (),
@@ -237,9 +310,7 @@ class TestPyramidSourceExport:
         index = (Path(output) / "03-dossiers/00-index.md").read_text()
         assert index.count("`acquired-") == 2
 
-    def test_stream_failure_exports_sources_captured_before_synthesis(
-        self, tmp_path
-    ):
+    def test_stream_failure_exports_sources_captured_before_synthesis(self, tmp_path):
         cmd_agent = _cli_ns["cmd_agent"]
         output_dir = tmp_path / "failed-pyramid"
         events = [
@@ -312,10 +383,13 @@ class TestPyramidSourceExport:
         assert checkpoint["acquired_source_count"] == 1
         assert checkpoint["acquired_sources_capture"] == "00-acquired-sources.jsonl"
         assert "source_contents" not in checkpoint
-        assert (output_dir / "00-acquired-sources.jsonl").stat().st_mode & 0o777 == 0o600
-        assert "Captured evidence" in next(
-            (output_dir / "03-dossiers").glob("acquired-*.md")
-        ).read_text()
+        assert (
+            output_dir / "00-acquired-sources.jsonl"
+        ).stat().st_mode & 0o777 == 0o600
+        assert (
+            "Captured evidence"
+            in next((output_dir / "03-dossiers").glob("acquired-*.md")).read_text()
+        )
 
     def test_client_requests_source_export_only_when_opted_in(self, client):
         calls = []

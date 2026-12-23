@@ -1,10 +1,11 @@
 """Pydantic models matching the Firecrawl v2 agent API contract."""
 
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     ConfigDict,
@@ -17,6 +18,23 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from .search_metadata import METADATA_FIELDS, media_metadata
+
+
+def valid_webhook_events(events: object) -> bool:
+    """Check the shape of an optional exact-match event filter."""
+    return events is None or (
+        isinstance(events, list) and all(isinstance(event, str) for event in events)
+    )
+
+
+def _validate_webhook_config(config: dict[str, Any]) -> dict[str, Any]:
+    if not valid_webhook_events(config.get("events")):
+        raise ValueError("webhook.events must be an array of event names or null")
+    return config
+
+
+WebhookConfig = Annotated[dict[str, Any], AfterValidator(_validate_webhook_config)]
+
 
 # ── Valid scrape format values ──────────────────────────────────
 VALID_SCRAPE_FORMATS: frozenset[str] = frozenset(
@@ -522,7 +540,7 @@ class AgentRequest(BaseModel):
             "still consume budget — credits are not success-guaranteed)."
         ),
     )
-    webhook: dict[str, Any] | None = None
+    webhook: WebhookConfig | None = None
     strict_constrain_to_urls: bool = False
     stream: bool = Field(default=False, description="SSE streaming response")
     include_images: bool = Field(
@@ -671,7 +689,7 @@ class CrawlRequest(BaseModel):
         description="Capture crawl observations for audit reports",
     )
     verbose: bool = False
-    webhook: dict[str, Any] | None = None
+    webhook: WebhookConfig | None = None
     crawl_entire_domain: bool = False
     allow_subdomains: bool = False
     allow_external_links: bool = False
@@ -939,7 +957,7 @@ class BatchScrapeRequest(BaseModel):
         validation_alias=AliasChoices("max_concurrency", "maxConcurrency"),
         description="Requested concurrency. At most 50 workers can run.",
     )
-    webhook: dict[str, Any] | None = None
+    webhook: WebhookConfig | None = None
 
 
 class SearchRequest(BaseModel):
@@ -1166,7 +1184,7 @@ class ExtractRequest(BaseModel):
         None, alias="schema", description="JSON Schema for structured output"
     )
     model: str = Field(default="default", description="Model hint")
-    webhook: dict[str, Any] | None = None
+    webhook: WebhookConfig | None = None
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -1303,7 +1321,7 @@ class ParseUploadUrlResponse(BaseModel):
 class LLMsTextRequest(BaseModel):
     url: str = Field(..., description="Site URL to generate llms.txt for")
     max_pages: int = Field(default=50, ge=1, le=500, description="Max pages to scan")
-    webhook: dict[str, Any] | None = None
+    webhook: WebhookConfig | None = None
 
 
 class LLMsTextCreateResponse(BaseModel):
@@ -2059,7 +2077,7 @@ class ExecutePlanRequest(BaseModel):
         default=False,
         description="When True, stream execution results via SSE events",
     )
-    webhook: dict[str, Any] | None = Field(
+    webhook: WebhookConfig | None = Field(
         default=None,
         description="Optional webhook URL and configuration for completion/failure notifications",
     )

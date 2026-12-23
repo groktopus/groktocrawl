@@ -3350,6 +3350,7 @@ def cmd_download(client: Client, args: argparse.Namespace) -> None:
 
     url = args.url
     output = args.output
+    inferred_output = not output
     extract_text = getattr(args, "extract_text", False)
 
     if client.dry_run:
@@ -3384,7 +3385,7 @@ def cmd_download(client: Client, args: argparse.Namespace) -> None:
     )
 
     # Derive filename if not provided
-    if not output:
+    if inferred_output:
         parsed = urlparse(url)
         path = parsed.path.rstrip("/")
         basename = path.split("/")[-1] if path else "download"
@@ -3406,8 +3407,13 @@ def cmd_download(client: Client, args: argparse.Namespace) -> None:
 
     # Write content to disk
     content = resp.content
-    with open(output, "wb") as f:
-        f.write(content)
+    try:
+        with open(output, "xb" if inferred_output else "wb") as f:
+            f.write(content)
+    except FileExistsError:
+        die(
+            f"Output already exists at {output!r}. Choose an output path with --output."
+        )
 
     log(f"Saved {len(content)} bytes to {output} (type: {content_type})")
 
@@ -3447,9 +3453,13 @@ def cmd_download(client: Client, args: argparse.Namespace) -> None:
 
         if text:
             text_path = output.rsplit(".", 1)[0] + ".txt"
-            with open(text_path, "w") as f:
-                f.write(text)
-            log(f"Extracted text ({len(text)} chars) to {text_path}")
+            try:
+                with open(text_path, "x") as f:
+                    f.write(text)
+            except FileExistsError:
+                warn(f"Skipped text extraction output because {text_path!r} exists.")
+            else:
+                log(f"Extracted text ({len(text)} chars) to {text_path}")
 
     # JSON output
     if JSON_OUTPUT:
@@ -4543,12 +4553,14 @@ def make_parser() -> argparse.ArgumentParser:
     )
     p_download.add_argument("url", help="URL to download")
     p_download.add_argument(
-        "-o", "--output", help="Save path (default: auto-derived from URL)"
+        "-o",
+        "--output",
+        help="Save path (default: derive from URL without overwriting)",
     )
     p_download.add_argument(
         "--extract-text",
         action="store_true",
-        help="Also extract text for supported types (PDF, EPUB)",
+        help="Also extract text for PDF or EPUB if the derived text path is free",
     )
 
     p_extract = subparsers.add_parser(

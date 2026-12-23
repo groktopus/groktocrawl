@@ -402,7 +402,9 @@ class JobExecutionCoordinator:
             from .models import AgentRequest
             from .routes.agent import fingerprint_from_agent_request
 
-            body = AgentRequest.model_validate(payload)
+            # Parse the work parameters independently of legacy webhook filters.
+            # The original configuration still goes through defensive delivery.
+            body = AgentRequest.model_validate({**payload, "webhook": None})
             return worker._process_agent_async(
                 job_id=job_id,
                 prompt=body.prompt,

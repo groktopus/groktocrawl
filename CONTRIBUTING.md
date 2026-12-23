@@ -108,9 +108,37 @@ PYTHONPATH=agent-svc:scraper-svc:llm-svc:parse-svc:portal-svc:browser-svc:semant
 # Preserve an existing .env; never run acceptance against production stores.
 test -f .env || cp .env.sample .env
 docker compose --profile fixture up --build -d
-uv run --no-sync pytest tests/integration/test_stack.py::test_services_health \
-  tests/integration/test_stack.py::test_scraper_health_reports_playwright \
-  -n 0 --no-cov
+docker compose exec -T agent-svc python - <<'PY'
+import time
+
+import httpx
+from common.service_auth import service_auth_headers
+
+headers = service_auth_headers("scraper")
+assert headers, "Scraper service credential is unavailable"
+deadline = time.monotonic() + 120
+last_status = "Waiting for service responses"
+with httpx.Client(trust_env=False, timeout=2) as client:
+    while time.monotonic() < deadline:
+        try:
+            agent = client.get("http://127.0.0.1:8080/health").raise_for_status().json()
+            scraper = client.get("http://scraper-svc:8001/health", headers=headers)
+            checks = scraper.raise_for_status().json().get("checks", {})
+            playwright = checks.get("playwright", {})
+            last_status = f"agent={agent.get('status')}, playwright={playwright.get('status')}"
+            if (
+                agent.get("status") == "ok"
+                and playwright.get("status") == "available"
+                and playwright.get("available") is True
+            ):
+                print("Agent and scraper browser health checks passed")
+                break
+        except httpx.HTTPError as error:
+            last_status = str(error)
+        time.sleep(2)
+    else:
+        raise SystemExit(f"Services did not become ready within 120 seconds ({last_status})")
+PY
 
 # Fast checks that do not require the stack:
 python3 scripts/check-cli-coverage.py
@@ -125,7 +153,7 @@ dependencies. The full integration setup is defined in
 [runtime workflow](.github/workflows/runtime.yml), including isolated search/model
 twins and PostgreSQL/Valkey acceptance. Use those environments for the full suite;
 starting the basic fixture profile alone does not reproduce every CI prerequisite.
-For non-default published ports, set `AGENT_BASE_URL` and `SCRAPER_BASE_URL`.
+Use `AGENT_BASE_URL` for host-side tests against a non-default published agent port.
 
 All tests must pass before a PR is merged.
 

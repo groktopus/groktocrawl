@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from agent import llmstxt, monitor, webhook
-from agent.crawler import CrawlEngine, CrawlOptions
+from agent.crawler import CrawlEngine, CrawlOptions, fetch_html
 from agent.discovery import DiscoveryClient
 from agent.scraper_client import ScraperClient
 from agent.semantic_client import SemanticClient
@@ -192,9 +192,19 @@ async def test_crawl_sitemap_preserves_http_port_and_unlimited_mode(network):
     ]
 
 
-async def test_warm_crawl_cache_rechecks_destination(network):
+@pytest.mark.parametrize(
+    "unavailable,error_code",
+    [
+        (False, "PRIVATE_URL_BLOCKED"),
+        (True, "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE"),
+    ],
+)
+async def test_warm_crawl_cache_rechecks_destination(network, unavailable, error_code):
     dns, send = network
-    dns.return_value = dns_records(PUBLIC, "fd00::1")
+    if unavailable:
+        dns.side_effect = socket.gaierror("fixture DNS failure")
+    else:
+        dns.return_value = dns_records(PUBLIC, "fd00::1")
     scraper = AsyncMock()
     cache = Mock()
     cache.check_cache.return_value = (
@@ -204,14 +214,112 @@ async def test_warm_crawl_cache_rechecks_destination(network):
     )
     engine = CrawlEngine(
         scraper,
-        options=CrawlOptions(sitemap_mode="skip", scrape_options={"maxAge": 1000}),
+        options=CrawlOptions(
+            audit=True, sitemap_mode="skip", scrape_options={"maxAge": 1000}
+        ),
         crawl_cache=cache,
     )
     result = await engine.run("https://site.test")
     assert result.pages == []
-    assert [error["error_code"] for error in result.errors] == ["PRIVATE_URL_BLOCKED"]
+    assert [error["error_code"] for error in result.errors] == [error_code]
+    assert result.audit is not None
+    assert "WITHHELD_FIXTURE" not in result.audit
     scraper.scrape.assert_not_called()
     send.assert_not_called()
+
+
+async def test_standalone_html_discovery_does_not_return_unsuccessful_response(network):
+    _, send = network
+    send.return_value = httpx.Response(404, text="Not present")
+    assert await fetch_html("https://site.test/missing") is None
+    send.assert_awaited_once()
+
+
+async def test_crawl_preserves_scraped_page_when_discovery_is_denied(network):
+    dns, send = network
+    dns.side_effect = [dns_records(PUBLIC), dns_records("fd00::1")]
+    send.return_value = httpx.Response(302, headers={"location": "https://denied.test"})
+    scraper = AsyncMock()
+    scraper.scrape.return_value = {"success": True, "data": {"markdown": "Captured"}}
+    engine = CrawlEngine(scraper, options=CrawlOptions(sitemap_mode="skip"))
+
+    result = await engine.run("https://site.test/")
+
+    assert [page["markdown"] for page in result.pages] == ["Captured"]
+    scraper.scrape.assert_awaited_once()
+    send.assert_awaited_once()
+    assert [call.args[0] for call in dns.await_args_list] == [
+        "site.test",
+        "denied.test",
+    ]
+
+
+async def test_cancelled_sitemap_discovery_closes_client(network):
+    _, send = network
+    started = asyncio.Event()
+
+    async def blocked(_request):
+        started.set()
+        await asyncio.Future()
+
+    send.side_effect = blocked
+    scraper = AsyncMock()
+    engine = CrawlEngine(scraper)
+    discovery = DiscoveryClient()
+    engine._html_client = discovery
+
+    async with asyncio.timeout(2):
+        running = asyncio.create_task(engine.run("https://site.test/"))
+        await started.wait()
+        running.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await running
+
+    assert discovery.is_closed
+    scraper.scrape.assert_not_called()
+
+
+async def test_sitemap_failure_retains_html_discovery(monkeypatch, network):
+    _, send = network
+    send.return_value = httpx.Response(200, text="<title>Fixture</title>")
+    scraper = AsyncMock()
+    scraper.scrape.return_value = {"success": True, "data": {"markdown": "Captured"}}
+    engine = CrawlEngine(scraper, options=CrawlOptions(audit=True))
+    sitemap = AsyncMock(side_effect=RuntimeError("fixture sitemap failure"))
+    monkeypatch.setattr(engine, "_fetch_sitemap_urls", sitemap)
+
+    result = await engine.run("https://site.test/")
+
+    assert [page["markdown"] for page in result.pages] == ["Captured"]
+    assert result.outcome_summary["sitemap_omissions"] == ["sitemap_discovery_failed"]
+    send.assert_awaited_once()
+
+
+async def test_crawl_skips_terminal_sitemap_entry_without_retry(monkeypatch, network):
+    _, send = network
+    send.return_value = httpx.Response(200, text="<title>Fixture</title>")
+    root, child = "https://site.test/", "https://site.test/denied"
+    scraper = AsyncMock()
+
+    async def scrape(url, **_kwargs):
+        if url == child:
+            return {
+                "success": False,
+                "error_code": "PRIVATE_URL_BLOCKED",
+                "error": "Denied",
+            }
+        return {"success": True, "data": {"markdown": "Captured"}}
+
+    scraper.scrape.side_effect = scrape
+    engine = CrawlEngine(scraper, options=CrawlOptions(audit=True, max_concurrency=1))
+    monkeypatch.setattr(engine, "_fetch_sitemap_urls", AsyncMock(return_value=[child]))
+
+    result = await engine.run(root)
+
+    assert [call.args[0] for call in scraper.scrape.await_args_list] == [child, root]
+    assert [page["url"] for page in result.pages] == [root]
+    assert [error["url"] for error in result.errors] == [child]
+    send.assert_awaited_once()
 
 
 async def test_recorded_webhook_rechecks_at_dispatch(monkeypatch, network):
@@ -252,19 +360,25 @@ async def test_monitor_keeps_scraper_rpc_separate_from_notification(
     send.return_value = httpx.Response(
         200, json={"success": True, "data": {"markdown": "new"}}
     )
-    result = await monitor.check_monitor(
-        "monitor-fixture",
-        {
-            "url": "https://site.test",
-            "last_content": "old",
-            "webhook": "https://hook.test",
-            "scraper_url": "http://stale-config.test",
-        },
+    monkeypatch.setattr(
+        monitor,
+        "get_monitor",
+        Mock(
+            return_value={
+                "url": "https://site.test",
+                "last_content": "old",
+                "webhook": "https://hook.test",
+                "scraper_url": "http://stale-config.test",
+            }
+        ),
+    )
+    result = await monitor.run_monitor(
+        "monitor-fixture", scraper_url="http://trusted-scraper.test:8001"
     )
     assert result["changed"] is True
     send.assert_awaited_once()
     request = send.call_args.args[0]
-    assert request.url.host == "scraper-svc"
+    assert request.url.host == "trusted-scraper.test"
     assert request.headers[SERVICE_AUTH_HEADER] == "a" * 64
 
 

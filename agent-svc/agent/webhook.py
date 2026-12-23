@@ -34,6 +34,7 @@ from common.url import (
     validate_outbound_webhook_url,
 )
 
+from .models import valid_webhook_events
 from .settings import load_settings
 from .store import _WEBHOOK_STORE_CONTEXT
 
@@ -151,9 +152,12 @@ def build_webhook_intent(
     error: str | None = None,
 ) -> dict | None:
     """Build a persistable webhook record without sending it."""
-    if not webhook_config or not webhook_config.get("url"):
+    if not isinstance(webhook_config, dict) or not webhook_config.get("url"):
         return None
     events_filter = webhook_config.get("events")
+    # A malformed legacy filter must not prevent committing the job status.
+    if not valid_webhook_events(events_filter):
+        return None
     if events_filter and event not in events_filter:
         return None
     url = webhook_config["url"]
@@ -240,20 +244,13 @@ async def deliver_webhook(
         success: Whether the event indicates success (default ``True``).
         error: Error message for failure events (default ``None``).
     """
-    if not webhook_config:
-        return
-
-    url = webhook_config.get("url")
-    if not url:
-        return
-
-    store = _WEBHOOK_STORE_CONTEXT.get()
     intent = build_webhook_intent(
         webhook_config, event, job_id, data, success=success, error=error
     )
     if intent is None:
         return
     outbox_event = intent["event"]
+    store = _WEBHOOK_STORE_CONTEXT.get()
     if store is not None:
         outbox_event = await asyncio.to_thread(
             store.enqueue_webhook, job_id, intent["fingerprint"], outbox_event

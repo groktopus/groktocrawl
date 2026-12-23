@@ -84,7 +84,13 @@ def test_fresh_process_fails_interrupted_jobs_without_replaying(
     families = ("crawl", "agent", "extract", "batch_scrape", "llmstxt", "plan_execute")
     job_ids = []
     for family in families:
-        job_id = store.create_job(family, {"recovery_test": True})
+        job_id = store.create_job(
+            family,
+            {
+                "recovery_test": True,
+                "webhook": {"url": "https://example.org/hook", "events": True},
+            },
+        )
         record = store.get_job(job_id)
         assert record is not None
         record["execution"].update(
@@ -148,6 +154,7 @@ asyncio.run(main())
         assert record["data"]["pages"] == [
             {"url": f"https://example.test/{family}", "markdown": "partial"}
         ]
+    assert store.list_pending_webhooks() == []
     store.redis.close()
 
 
@@ -173,7 +180,10 @@ def test_queued_payloads_rebuild_all_supported_worker_families(valkey_url: str) 
         JobStore(valkey_url), tracker, SimpleNamespace(state=state)
     )
     common = {
-        "agent": {"prompt": "question"},
+        "agent": {
+            "prompt": "question",
+            "webhook": {"url": "https://example.org/hook", "events": 12},
+        },
         "crawl": {
             "url": "https://example.org",
             "effective_max_pages": 2,

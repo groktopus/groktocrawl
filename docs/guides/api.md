@@ -49,6 +49,8 @@ Operators: the [deployment guide](deployment.md#job-durability-and-recovery) doc
 
 Every asynchronous creation request accepts webhook configuration. Async-job events are persisted in a per-job Valkey outbox before delivery; completion and failure intents are committed with the terminal job status and pending events are retried after process loss with the same `webhookId`. Delivery is at-least-once, so receivers should deduplicate by that ID. Other webhook callers may retain best-effort delivery. Verify the endpoint’s OpenAPI model for the exact field shape and sign requests with `WEBHOOK_SECRET` where configured.
 
+For job requests that accept a webhook object, `webhook.events` filters delivery by exact event name. Set it to an array of strings such as `["crawl.completed"]` for a crawl or `["completed", "failed"]` for an agent job. An omitted filter, `null`, or an empty array subscribes to all of that job’s events.
+
 Webhook destinations are validated before delivery: only `http`/`https` URLs resolving to public hosts are accepted, and private, loopback, link-local, multicast, metadata, and other restricted destinations are skipped with a warning in the service log. Redirects are not followed during delivery, so a validated destination cannot be redirected to a restricted host. Monitor webhooks follow the same policy.
 
 ## Common workflows

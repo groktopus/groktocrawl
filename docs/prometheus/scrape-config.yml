@@ -10,12 +10,20 @@ scrape_configs:
           owner: groktocrawl-maintainers
           service: agent-svc
   - job_name: scraper-svc
+    follow_redirects: false
+    http_headers:
+      X-GroktoCrawl-Service-Token:
+        files: [/run/service-auth/scraper/token]
     static_configs:
       - targets: ["scraper-svc:8001"]
         labels:
           owner: groktocrawl-maintainers
           service: scraper-svc
   - job_name: semantic-svc
+    follow_redirects: false
+    http_headers:
+      X-GroktoCrawl-Service-Token:
+        files: [/run/service-auth/semantic/token]
     static_configs:
       - targets: ["semantic-svc:8003"]
         labels:

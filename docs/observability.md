@@ -25,6 +25,21 @@ Environment-specific target addresses and contact-point secrets are deployment o
 
 Set the agent scrape job's `authorization.credentials_file` to a file containing the agent API key when `API_KEY` is configured. The same key enables dependency diagnostics on `/health`. Request latency metrics use route templates and a shared `<unmatched>` label for requests without a resolved route.
 
+The scraper and semantic jobs in [the scrape configuration](prometheus/scrape-config.yml)
+each send their own `X-GroktoCrawl-Service-Token` using
+[Prometheus HTTP headers](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_config).
+These credentials also authorize service operations. Give them only to a trusted
+collector on the internal network. Omit jobs for services you do not monitor.
+
+For a collector in the same Compose project, add supplementary group `20000`
+and mount the corresponding named volumes read-only. Mount
+`scraper_service_auth` at `/run/service-auth/scraper` and
+`semantic_service_auth` at `/run/service-auth/semantic`. Each directory
+contains a file named `token`. Wait for `service-auth-init` to finish before
+checking the targets. Verify that each configured job reports `up == 1`.
+If a target returns HTTP 401, check the job's token path and file permissions
+without printing the credential.
+
 `scraper-svc` exports `captcha_attempts_total{provider,strategy,outcome}`. All
 labels are bounded provider and strategy constants; URLs, challenge content,
 tokens, and screenshots are never metric labels.
