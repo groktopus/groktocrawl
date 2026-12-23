@@ -99,28 +99,6 @@ def test_workflow_qualifies_production_before_enabling_fixture_routing(
         assert steps[positions[fixture_step]]["timeout-minutes"] == (
             "${{ github.event_name == 'merge_group' && 15 || 5 }}"
         )
-        allocation = "Allocate project networks on the shared Docker daemon"
-        assert (
-            steps[positions[allocation]]["if"] == "runner.environment == 'self-hosted'"
-        )
-        assert (
-            positions[allocation]
-            < positions["Start the Docker stack"]
-            < positions[fixture_step]
-        )
-        assert "CI_EXPLICIT_COMPOSE_IPAM=1" in steps[positions[allocation]]["run"]
-        teardown = steps[positions["Tear down stack"]]["run"]
-        assert "-network-ipam.json" in teardown
-        assert "-fixture-ipam.json" in teardown
-    else:
-        assert all(
-            "CI_EXPLICIT_COMPOSE_IPAM" not in step.get("run", "") for step in steps
-        )
-    assert (
-        start.index('[[ "${CI_EXPLICIT_COMPOSE_IPAM:-}" == 1 ]]')
-        < start.index("--network ci_browser_fixture")
-        < start.index("docker compose --profile fixture up")
-    )
     assert (
         start.index("docker compose --profile fixture create")
         < start.index("docker cp tests/fixtures/browser_capture_gateway.py")

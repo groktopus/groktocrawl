@@ -315,28 +315,9 @@ jobs:
   integration-tests:
     name: Integration Tests
     needs: [changes, build-and-push]
-    # The fork guard (mirroring droid-review.yml) keeps untrusted fork PR code off the
-    # self-hosted runner. This is a best-effort in-workflow control: on `pull_request`
-    # events GitHub runs the workflow from the PR merge ref, so a fork that edits this
-    # file could bypass the guard. The authoritative, non-bypassable control is
-    # platform-level (deny fork PRs to the runner group / require workflow approval for
-    # outside collaborators), which is outside this repo and must be configured there.
-    # See docs/runbooks/self-hosted-runner-fork-protection.md for the exact org-level
-    # remediation steps (currently DEFERRED by maintainer decision; residual risk
-    # accepted) and the `Detect fork PR modifying GitHub workflows` step in the
-    # `changes` job above for the in-repo detection paper trail (#562).
-    #
-    # Null-guard note (corrected 2026-08-24, scrutiny round 1 on #562): loose
-    # equality coerces Null->0 and Boolean false->0, so a plain
-    # `head.repo.fork == false` was TRUE for deleted forks (null) — admitting
-    # exactly the PRs this guard exists to stop onto the self-hosted lane.
-    # Direct expression arithmetic cannot separate null from false (both are 0),
-    # so admission requires the STRING rendering to equal 'false'
-    # (format('{0}', ...) yields 'true'/'false'/'' for null; a missing
-    # head.repo property also renders ''). Deleted forks are therefore
-    # fail-closed OFF the lane.
-    # A merge group has no single PR fork flag. Test it on an ephemeral hosted
-    # runner rather than treating the queue's repository ref as trusted code.
+    # Keep the same-repository PR restriction on the hosted job. Compare the
+    # rendered fork flag because loose equality treats both null and false as
+    # zero. Merge-group candidates are qualified independently of that flag.
     if: >-
       always() && ((github.event_name == 'pull_request' && needs.changes.result == 'success' &&
       needs.changes.outputs.requires_full_runtime == 'true' &&
@@ -344,7 +325,7 @@ jobs:
       (github.event_name == 'merge_group' && needs.changes.result == 'success' &&
       needs.changes.outputs.requires_full_runtime == 'true') ||
       (github.event_name == 'push' && needs.build-and-push.result == 'success'))
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest"]' || '["self-hosted","groktopus","docker"]') }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
@@ -352,21 +333,7 @@ jobs:
       group: groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}
       cancel-in-progress: false
       queue: max
-    # Host-port deconfliction for the shared self-hosted Docker daemon: co-tenant
-    # compose projects (e.g. grokval copies of this stack) publish the same
-    # default ports, so four consecutive runs failed with
-    # "Bind for 0.0.0.0:8080 failed: port is already allocated". The 18xxx
-    # range is reserved for CI; operator defaults in docker-compose.yml are
-    # unchanged, so every other workflow keeps today's behavior.
-    #
-    # These fixed 18xxx pins are a FALLBACK ONLY: the "Allocate deconflicted host
-    # ports" preflight step below bind-probes candidate /100 blocks at run time
-    # and exports the winning assignments via $GITHUB_ENV, which overrides these
-    # values for every subsequent step (commit 1b26623's static scheme still lost
-    # a run when an unknown co-tenant squatted exactly 18081 while its neighbors
-    # stayed free — any fixed range loses that race on a shared daemon). They are
-    # kept so the job env documents the port map and the stack still starts with
-    # sane defaults if the preflight step is ever removed or bypassed.
+    # The port preflight overrides these CI defaults with an available block.
     env:
       COMPOSE_PROJECT_NAME: groktocrawl-ci-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_FILE: docker-compose.yml:compose.ci-research-inputs.yml
@@ -385,7 +352,6 @@ jobs:
           persist-credentials: false
 
       - name: Configure hosted-runner Docker Hub cache
-        if: github.event_name == 'merge_group'
         run: python3 scripts/configure_ci_dockerhub_mirror.py
 
       - uses: actions/setup-python@v7
@@ -506,12 +472,8 @@ jobs:
           fi
         timeout-minutes: 10
 
-      # The self-hosted Docker daemon is shared by concurrent workflows. Both
-      # API services historically used the same mutable agent image tag, so a
-      # fixture rebuild could reassign that tag between the API build and
-      # container creation. Existing containers retain their image ID, but a
-      # later-created service can otherwise pick up the replacement. Give
-      # each run distinct local tags before checkout builds or stack startup.
+      # Use distinct image tags for the main and fixture agent so fixture
+      # builds cannot replace the image selected for the main service.
       - name: Isolate agent CI image tags
         env:
           AFFECTED_SERVICES: ${{ needs.changes.outputs.affected_services }}
@@ -524,7 +486,7 @@ jobs:
               image: groktocrawl-ci/agent:${run_tag}
             agent-svc-fixture:
               image: groktocrawl-ci/agent-fixture:${run_tag}
-            # Tests reach MCP through the Compose network, not the shared host.
+            # Tests reach MCP through the Compose network.
             mcp-svc:
               ports: !reset []
           EOF
@@ -564,15 +526,8 @@ jobs:
           docker compose --profile indexing --profile durable-research build
         timeout-minutes: 30
 
-      # Dynamic host-port allocation for the shared self-hosted Docker daemon.
-      # A fixed range cannot win the race against unknown co-tenants (1b26623's
-      # static 18xxx pins failed when a squatter held exactly 18081 while its
-      # neighbors stayed free), so this step bind-probes candidate blocks at run
-      # time and exports the winning block via $GITHUB_ENV. GITHUB_ENV values
-      # override the job-level env pins above for every subsequent step; compose
-      # interpolates ${VAR:-default} from them and all later steps read the same
-      # names. Fail-closed: if no free /100 block exists in 18000-19900, fail
-      # loudly instead of starting a half-bound stack.
+      # Bind-probe a free port block before starting the stack. Both Compose
+      # and the test steps receive the same assignments via GITHUB_ENV.
       - name: Allocate deconflicted host ports
         run: |
           python3 - <<'PY'
@@ -611,8 +566,7 @@ jobs:
           else:
               raise SystemExit(
                   "No free /100 host-port block found in 18000-19900 on the "
-                  "shared Docker host; refusing to start a partially bound "
-                  "stack. Free or identify the co-tenant holding these ranges."
+                  "Docker runner; refusing to start a partially bound stack."
               )
 
           with open(env_file, "a") as handle:
@@ -650,16 +604,6 @@ jobs:
           docker start --attach "$seed_container"
           test "$(docker inspect -f '{{.State.ExitCode}}' "$seed_container")" = 0
         timeout-minutes: 5
-
-      - name: Allocate project networks on the shared Docker daemon
-        if: runner.environment == 'self-hosted'
-        run: |
-          overlay="${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-network-ipam.json"
-          python3 scripts/allocate-ci-network-subnets.py "$overlay"
-          {
-            printf 'COMPOSE_FILE=%s:%s\n' "$COMPOSE_FILE" "$overlay"
-            printf 'CI_EXPLICIT_COMPOSE_IPAM=1\n'
-          } >> "$GITHUB_ENV"
 
       - name: Start the Docker stack
         run: |
@@ -704,7 +648,7 @@ jobs:
 
       - name: Build test fixture images
         run: |
-          # An uncached dependency install on a shared runner can take over five minutes.
+          # Keep the uncached dependency install separate from the startup budget.
           docker compose --profile fixture rm -sf llm-svc || true
           docker compose --profile fixture build --no-cache llm-svc
           docker compose --profile fixture build test-site tier3-fixture slopsearx-fixture agent-svc-fixture
@@ -1350,9 +1294,7 @@ jobs:
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup_run_files() {
             docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" "groktocrawl-ci/capture-fixture-gateway:${run_tag}" >/dev/null 2>&1 || true
-            rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password" \
-              "${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-network-ipam.json" \
-              "${RUNNER_TEMP}/${COMPOSE_PROJECT_NAME}-fixture-ipam.json"
+            rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"
           }
           trap cleanup_run_files EXIT
           docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
@@ -1421,7 +1363,7 @@ jobs:
           format('{0}', github.event.pull_request.head.repo.fork) != 'false' &&
           needs.changes.result == 'success'
         run: |-
-          echo "Fork pull request: self-hosted integration skipped for security."
+          echo "Fork pull request: Docker integration skipped for security."
           echo "(Includes deleted forks whose head.repo.fork renders null.)"
 
       - name: Summarize successful runtime validation

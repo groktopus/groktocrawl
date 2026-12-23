@@ -230,7 +230,8 @@ published agent port. Keep these checks and acceptance fixtures in development.
 ## Pull Requests, Review, and Merging
 
 **CI on every PR:** Fast Tests, Code Quality (vulture/deptry/mypy/ruff/jscpd/gitleaks),
-Docker/Integration Tests (self-hosted runner, runs when runtime code changes), and Architecture CI.
+and Architecture CI. Docker/Integration Tests run on GitHub-hosted runners for
+eligible runtime changes and release qualification.
 The `main required checks` ruleset requires `Code Quality Gate` and `Runtime Gate`.
 
 **AI review loop (do not chase):** the `Droid Auto Review` workflow (`droid-review.yml`) publishes

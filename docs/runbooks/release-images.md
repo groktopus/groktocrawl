@@ -11,8 +11,9 @@ After verifying the GitHub release, a maintainer can dispatch **Promote
 Release Images** from `main` with the release tag, such as `v1.2.2`.
 
 Tag pushes do not build images. The successful mainline run must include
-Integration Tests and Runtime Gate. Keep the ten immutable release-index
-artifacts from the successful attempt until promotion. The mainline stack
+Integration Tests on GitHub-hosted `ubuntu-latest` and Runtime Gate. Keep the
+ten immutable release-index artifacts from the successful attempt until
+promotion. The mainline stack
 pulls the standard images by digest. The protected capture composition pins
 the three protected images from the same attempt, and the upgrade rehearsal
 uses its agent and portal indexes. Rerun all jobs if a retry lacks this

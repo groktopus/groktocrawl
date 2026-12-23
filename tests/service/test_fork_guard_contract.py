@@ -360,9 +360,9 @@ class WorkflowWiringTests(unittest.TestCase):
             }
             return bool(gha_eval(condition, ctx))
 
-        # Same-repo runtime PRs still run on the self-hosted lane...
+        # Same-repo runtime PRs exercise the hosted integration job.
         self.assertTrue(runs_for(fork=False, requires_full_runtime="true"))
-        # ...and pushes still run after a successful build.
+        # Pushes still run after a successful build.
         self.assertTrue(
             runs_for(
                 fork=None,
