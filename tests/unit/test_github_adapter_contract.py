@@ -3,6 +3,7 @@
 import base64
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -31,6 +32,7 @@ def _fixture_json(name: str) -> dict | list:
 
 
 def _install_transport(monkeypatch, handler):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     transport = httpx.MockTransport(handler)
     async_client = httpx.AsyncClient
 
@@ -112,6 +114,64 @@ async def test_tree_url_contract_formats_directory_metadata(monkeypatch):
     assert result.markdown == (
         "# src\n\n*2 items*\n\n📁 **adapters/**\n📄 README.md  _(123 bytes)_\n"
     )
+
+
+@pytest.mark.asyncio
+async def test_contents_path_and_ref_are_encoded_independently(monkeypatch):
+    path = "docs/na%C3%AFve%20%2B%2050%25%20%23notes.md"
+    url = f"https://github.com/fixture/Repo_Name/tree/feature%2Fdocs/{path}?tab=readme#section"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.github.com"
+        assert request.url.raw_path.partition(b"?")[0] == (
+            f"/repos/fixture/Repo_Name/contents/{path}".encode()
+        )
+        assert dict(request.url.params) == {"ref": "feature/docs"}
+        return _json_response(request, [{"name": "guide.md", "type": "file"}])
+
+    _install_transport(monkeypatch, handler)
+    result = await github.GitHubAdapter().scrape(url, AdapterContext())
+    assert result.source == "github-contents-api"
+    assert "guide.md" in result.markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "path", ["docs/./draft.md", "docs/%2E/draft.md", "docs//draft.md"]
+)
+async def test_noncanonical_contents_path_is_refused_before_headers(monkeypatch, path):
+    _install_transport(
+        monkeypatch, Mock(side_effect=AssertionError("unexpected request"))
+    )
+    build_headers = Mock()
+    monkeypatch.setattr(github, "_api_headers", build_headers)
+
+    with pytest.raises(AdapterError):
+        await github.GitHubAdapter().scrape(
+            f"https://github.com/fixture/repo/tree/main/{path}", AdapterContext()
+        )
+
+    build_headers.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "location", ["/repos/fixture/other/contents/src", "https://fixture.test/src"]
+)
+async def test_contents_request_does_not_follow_redirects(monkeypatch, location):
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url)
+        return httpx.Response(302, headers={"Location": location})
+
+    _install_transport(monkeypatch, handler)
+    with pytest.raises(AdapterError):
+        await github.GitHubAdapter().scrape(TREE_URL, AdapterContext())
+
+    assert calls == [
+        httpx.URL("https://api.github.com/repos/fixture/repo/contents/src?ref=main")
+    ]
 
 
 @pytest.mark.asyncio

@@ -10,9 +10,13 @@ Tests cover:
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
+import httpx
 import pytest
+from scraper.adapters import substack
 from scraper.adapters.substack import (
     _SUBSTACK_URL_PATTERNS,
     _find_item_by_link,
@@ -81,6 +85,50 @@ async def test_www_substack_com_domain():
     # detected as a Substack origin (it serves Substack content)
     assert await _is_substack_origin("https://www.substack.com") is True
     # Note: www.substack.com is not a publication, just the main site
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generator", ["Substack", "Other Publisher"])
+async def test_vanity_probe_yields_and_caches_fingerprint(monkeypatch, generator):
+    origin = "https://newsletter.example"
+    monkeypatch.setattr(substack, "_VANITY_CACHE", {})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    event_loop_thread = threading.get_ident()
+    requests = []
+
+    class FeedResponse(httpx.Response):
+        @property
+        def text(self) -> str:
+            assert threading.get_ident() != event_loop_thread
+            return super().text
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url)
+        entered.set()
+        await release.wait()
+        return FeedResponse(200, text=f"<generator>{generator}</generator>")
+
+    monkeypatch.setattr(
+        substack,
+        "source_httpx_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), **kwargs
+        ),
+    )
+    adapter = substack.SubstackAdapter()
+    probe = asyncio.create_task(adapter.can_handle(f"{origin}/p/first"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert await adapter.can_handle("https://fixture.substack.com/p/article")
+        assert not probe.done()
+    finally:
+        release.set()
+        detected = await probe
+
+    assert detected is (generator == "Substack")
+    assert await adapter.can_handle(f"{origin}/p/second") is detected
+    assert requests == [httpx.URL(f"{origin}/feed")]
 
 
 # ── RSS item matching ────────────────────────────────────────────

@@ -22,11 +22,14 @@ URL patterns:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
+
+import httpx
 
 from common.capture_destination import DestinationError
 
@@ -59,6 +62,21 @@ _VANITY_CACHE: dict[str, tuple[float, bool]] = {}
 _VANITY_CACHE_TTL = 3600  # 1 hour
 
 
+def _has_substack_generator(response: httpx.Response) -> bool:
+    text = response.text
+    if "Substack" not in text:
+        return False
+    position = 0
+    while (start := text.find("<generator", position)) != -1:
+        end = text.find(">", start)
+        if end == -1:
+            break
+        if text.startswith("Substack<", end + 1):
+            return True
+        position = end + 1
+    return False
+
+
 async def _is_substack_origin(origin: str) -> bool:
     """Check whether *origin* hosts a Substack publication.
 
@@ -82,11 +100,11 @@ async def _is_substack_origin(origin: str) -> bool:
     try:
         async with source_httpx_client(timeout=8) as client:
             resp = await source_get(client, feed_url)
-        if resp.status_code == 200 and "Substack" in resp.text:
-            # Quick check: look for <generator>Substack</generator>
-            if re.search(r"<generator[^>]*>Substack<", resp.text):
-                _VANITY_CACHE[origin] = (now + _VANITY_CACHE_TTL, True)
-                return True
+        if resp.status_code == 200 and await asyncio.to_thread(
+            _has_substack_generator, resp
+        ):
+            _VANITY_CACHE[origin] = (now + _VANITY_CACHE_TTL, True)
+            return True
     except (DestinationError, SourceTransportConfigurationError):
         raise
     except Exception:

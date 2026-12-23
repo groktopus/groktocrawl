@@ -214,6 +214,8 @@ async def get_source(
                         await response.aclose()
                 return response
             await response.aclose()
+            if hop == max_redirects:
+                break
             target = redirect_source_url(
                 str(response.url), response.headers["location"]
             )

@@ -41,12 +41,14 @@ import logging
 import os
 import re
 import time
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 # Keep this module alias as the established adapter test patch seam. Production
 # requests still go through source_httpx_client().
 import httpx  # noqa: F401
 
 from common.capture_destination import DestinationError
+from common.source_http import get_source
 
 from ..source_http import (
     SourceTransportConfigurationError,
@@ -251,6 +253,18 @@ _PULL_URL_PATTERN = re.compile(
     r"^https?://(?:www\.)?github\.com/" r"(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/\d+"
 )
 
+_OWNER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_AMBIGUOUS_PATH_SEGMENT = re.compile(r"[/\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}")
+
+
+def _valid_repository(owner: str, repo: str) -> bool:
+    return bool(
+        _OWNER_NAME.fullmatch(owner)
+        and _REPO_NAME.fullmatch(repo)
+        and repo not in {".", ".."}
+    )
+
 
 # ── Rate limit tracking ──────────────────────────────────────────
 
@@ -359,29 +373,24 @@ def _classify_url(url: str) -> tuple[str, dict[str, str] | None]:
     Returns (UrlType, {owner, repo, ref, path} or None).
     Returns UrlType.UNKNOWN if no pattern matches.
     """
-    m = _RAW_URL_PATTERN.match(url)
-    if m:
-        return UrlType.RAW, m.groupdict()
-
-    m = _BLOB_URL_PATTERN.match(url)
-    if m:
-        return UrlType.BLOB, m.groupdict()
-
-    m = _TREE_URL_PATTERN.match(url)
-    if m:
-        return UrlType.TREE, m.groupdict()
-
-    m = _REPO_URL_PATTERN.match(url)
-    if m:
-        return UrlType.REPO_ROOT, m.groupdict()
-
-    m = _ISSUE_URL_PATTERN.match(url)
-    if m:
-        return UrlType.ISSUE, m.groupdict()
-
-    m = _PULL_URL_PATTERN.match(url)
-    if m:
-        return UrlType.PULL, m.groupdict()
+    parsed = urlsplit(url)
+    path_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    for pattern, url_type in (
+        (_RAW_URL_PATTERN, UrlType.RAW),
+        (_BLOB_URL_PATTERN, UrlType.BLOB),
+        (_TREE_URL_PATTERN, UrlType.TREE),
+        (_REPO_URL_PATTERN, UrlType.REPO_ROOT),
+        (_ISSUE_URL_PATTERN, UrlType.ISSUE),
+        (_PULL_URL_PATTERN, UrlType.PULL),
+    ):
+        match = pattern.match(path_url)
+        if match:
+            parts = match.groupdict()
+            parts["owner"] = unquote(parts["owner"])
+            parts["repo"] = unquote(parts["repo"])
+            if _valid_repository(parts["owner"], parts["repo"]):
+                return url_type, parts
+            break
 
     return UrlType.UNKNOWN, None
 
@@ -451,16 +460,31 @@ async def _fetch_via_contents_api(
     """
     import base64
 
-    url = f"{API_BASE}/repos/{owner}/{repo}/contents/{path}"
-    params: dict[str, str] = {}
-    if ref:
-        params["ref"] = ref
-
-    headers = _api_headers()
+    if not _valid_repository(owner, repo):
+        return None
+    try:
+        segments = [
+            unquote(part, errors="strict") for part in path.removesuffix("/").split("/")
+        ]
+        decoded_ref = unquote(ref, errors="strict") if ref else None
+    except UnicodeError:
+        return None
+    # Refuse navigation and segments with ambiguous secondary decoding before
+    # either the client or the API can interpret them as part of a route.
+    if any(
+        part in {"", ".", ".."} or _AMBIGUOUS_PATH_SEGMENT.search(part)
+        for part in segments
+    ):
+        return None
+    contents_path = "/".join(quote(part, safe="") for part in segments)
+    url = f"{API_BASE}/repos/{owner}/{repo}/contents/{contents_path}"
+    params = {"ref": decoded_ref} if decoded_ref is not None else None
 
     try:
         async with source_httpx_client(timeout=15) as client:
-            resp = await source_get(client, url, params=params, headers=headers)
+            resp = await get_source(
+                client, url, params=params, headers=_api_headers(), max_redirects=0
+            )
             if resp.status_code != 200:
                 logger.debug(
                     "Contents API returned %d for %s/%s/%s",
