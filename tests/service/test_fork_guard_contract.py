@@ -377,6 +377,20 @@ class WorkflowWiringTests(unittest.TestCase):
         self.assertFalse(runs_for(fork=True, requires_full_runtime="true"))
         # Missing head.repo deref also renders null -> excluded.
         self.assertFalse(runs_for(fork=None, requires_full_runtime="true"))
+        for runtime, changes, expected in (
+            ("true", "success", True),
+            ("false", "success", False),
+            ("true", "failure", False),
+        ):
+            self.assertEqual(
+                runs_for(
+                    fork=None,
+                    requires_full_runtime=runtime,
+                    changes_result=changes,
+                    event_name="merge_group",
+                ),
+                expected,
+            )
 
     def test_runtime_gate_fork_handling_covers_deleted_forks(self) -> None:
         """Summarize/exclude steps treat every untrusted fork state alike.
@@ -434,6 +448,22 @@ class WorkflowWiringTests(unittest.TestCase):
             eval_step(fail_required, False, integration="failure"),
             "same-repo runtime failure must fail the gate",
         )
+        for integration, runtime, expected in (
+            ("skipped", "true", True),
+            ("failure", "true", True),
+            ("success", "true", False),
+            ("skipped", "false", False),
+        ):
+            self.assertEqual(
+                eval_step(
+                    fail_required,
+                    None,
+                    event_name="merge_group",
+                    integration=integration,
+                    rt=runtime,
+                ),
+                expected,
+            )
 
 
 class GuardMessagingTests(unittest.TestCase):

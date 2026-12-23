@@ -31,9 +31,13 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            bash scripts/ci_merge_group_diff.sh > changed-paths.txt
+          elif [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             git diff-tree --root --no-commit-id --name-only -r "$HEAD_SHA" > changed-paths.txt
           elif [ "$EVENT_NAME" = "pull_request" ]; then
             base=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
@@ -102,9 +106,9 @@ jobs:
           TWIN_TEST_OUTCOME: ${{ steps.twin_tests.outcome }}
           TWIN_RESULT: ${{ steps.twin_tests.outcome == 'success' && 'success' || 'failure' }}
           TWIN_FAILURE_SOURCE: ${{ steps.twin_tests.outcome == 'success' && 'none' || 'twin' }}
-          TWIN_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TWIN_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           TWIN_EVENT_KIND: ${{ github.event_name }}
-          TWIN_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TWIN_EVENT_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
           TWIN_EXECUTION_MODE: hosted
         run: |
           uv run --no-sync python scripts/twin_provenance.py --output twin-out --changed-paths-from-event
@@ -665,8 +669,8 @@ jobs:
       - name: Check changed-line coverage
         id: coverage_gate
         env:
-          COVERAGE_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-          COVERAGE_HEAD_SHA: ${{ github.sha }}
+          COVERAGE_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+          COVERAGE_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.sha }}
         run: |
           if [ "$COVERAGE_BASE_SHA" = "0000000000000000000000000000000000000000" ]; then
             echo "Changed-line coverage skipped: no prior commit exists for this ref."
@@ -730,9 +734,9 @@ jobs:
           TWIN_RESULT: ${{ job.status }}
           TWIN_FAILURE_SOURCE: ${{ job.status == 'success' && 'none' || 'implementation' }}
           TWIN_TEST_OUTCOME: ${{ job.status }}
-          TWIN_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TWIN_BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
           TWIN_EVENT_KIND: ${{ github.event_name }}
-          TWIN_EVENT_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          TWIN_EVENT_HEAD_SHA: ${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.sha }}
           TWIN_EXECUTION_MODE: compose
           TWIN_REQUIRE_IMAGES: "1"
           TWIN_RECORD_IMAGES: "1"

@@ -38,7 +38,7 @@ PR (a short comment is enough).
 
 | Disposition | When to use | Action |
 |-------------|-------------|--------|
-| **merge** | CI is green (`Code Quality Gate` + `Runtime Gate`) and the change is wanted as-is. | Merge via `gh pr merge <PR> --merge --delete-branch --admin` (maintainer path), or let the bot merge once the required checks pass. |
+| **merge** | CI is green (`Code Quality Gate` + `Runtime Gate`) and the change is wanted as-is. | Use the normal protected merge path. If `main` requires its merge queue, add the approved head to the queue without bypassing checks. |
 | **rebase-fix** | The PR is stale or failing because it is behind `main`, or its lockfile drifted. | Rebase onto `main`, regenerate `uv.lock` (`uv lock` / `uv sync --locked`), push, then re-triage. |
 | **supersede** | A newer change makes this PR redundant — a later bump already covers the same dependency, or the update was reverted/replaced. | Close it with a pointer to the superseding PR/commit. |
 | **close** | The update is unwanted (a breaking or incompatible version, a range the project intentionally pins away from) or the PR is abandoned. | Close with a reason. |
