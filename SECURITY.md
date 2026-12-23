@@ -83,10 +83,9 @@ We thank the following individuals for their responsible disclosures:
 
 The GroktoCrawl maintainers developed the patches for these reports.
 
-First report means the earliest
-actionable report we received for that issue. Independent reports and local
-validation are credited even when they concern the same fix. Validation here
-refers to evidence about the original behavior. It does not imply that a
+“First report” means the earliest actionable report we received.
+We credit independent reports and local validation of the same issue.
+Validation refers to the original behavior. It does not imply that a
 researcher tested the release candidate.
 
 - **Ahmad Hidayat** discovered and first reported the scraper redirect,
@@ -102,6 +101,8 @@ researcher tested the release candidate.
   also reported semantic migration target selection, sitemap request growth,
   webhook filters, download overwrites, cache identity, job recovery, GitHub
   request scope, Substack responsiveness and enrichment scheduling.
+  Nyxrowen also supplied local evidence on MCP export handling, request
+  logging, portal capacity, credential scope, redaction and eval isolation.
 - **Putri Laila** identified the sitemap decompression concern and supplied
   local evidence for redirects, nested sitemap requests and direct scraper
   access. She also reported semantic service exposure.
