@@ -1,6 +1,9 @@
 # Merge this fragment into the deployment-specific Prometheus configuration.
 scrape_configs:
   - job_name: agent-svc
+    # Enable for deployments with API_KEY. Mount its value as a private file.
+    # authorization:
+    #   credentials_file: /run/secrets/groktocrawl-agent-api-key
     static_configs:
       - targets: ["agent-svc:8080"]
         labels:

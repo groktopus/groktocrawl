@@ -19,6 +19,9 @@ from typing import Any
 import httpx
 from redis import Redis
 
+from common.service_auth import service_auth_headers
+from common.source_http import SourceHTTPTransport, parse_source_url
+
 from .webhook import ensure_deliverable_webhook_destination
 
 logger = logging.getLogger(__name__)
@@ -94,10 +97,14 @@ def _store_check(monitor_id: str, result: dict) -> None:
     r.ltrim(key, 0, 49)  # keep last 50 checks
 
 
-async def check_monitor(monitor_id: str, config: dict) -> dict:
+async def check_monitor(
+    monitor_id: str, config: dict, *, scraper_url: str | None = None
+) -> dict:
     """Run a single monitor check: scrape → diff → notify."""
     url = config["url"]
-    scraper_url = config.get("scraper_url", "http://scraper-svc:8001")
+    scraper_url = scraper_url or os.environ.get(
+        "SCRAPER_URL", "http://scraper-svc:8001"
+    )
     webhook_url = config.get("webhook")
     previous_content = config.get("last_content", "")
 
@@ -111,8 +118,12 @@ async def check_monitor(monitor_id: str, config: dict) -> dict:
 
     # Scrape
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            resp = await client.post(f"{scraper_url}/scrape", json={"url": url})
+        async with httpx.AsyncClient(
+            timeout=60, trust_env=False, headers=service_auth_headers("scraper")
+        ) as client:
+            resp = await client.post(
+                f"{scraper_url.rstrip('/')}/scrape", json={"url": url}
+            )
             if resp.status_code != 200:
                 result["error"] = f"Scrape returned {resp.status_code}"
                 _store_check(monitor_id, result)
@@ -150,10 +161,14 @@ async def check_monitor(monitor_id: str, config: dict) -> dict:
             webhook_url, context=f"monitor {monitor_id}"
         ):
             try:
+                parse_source_url(webhook_url)
                 # Redirects disabled so a validated public destination
                 # cannot be redirected to a restricted host.
                 async with httpx.AsyncClient(
-                    timeout=10, follow_redirects=False
+                    timeout=10,
+                    follow_redirects=False,
+                    transport=SourceHTTPTransport(),
+                    trust_env=False,
                 ) as client:
                     await client.post(
                         webhook_url,
@@ -259,10 +274,14 @@ async def run_search_monitor(monitor_id: str, config: dict) -> dict:
             webhook_url, context=f"search monitor {monitor_id}"
         ):
             try:
+                parse_source_url(webhook_url)
                 # Redirects disabled so a validated public destination
                 # cannot be redirected to a restricted host.
                 async with httpx.AsyncClient(
-                    timeout=10, follow_redirects=False
+                    timeout=10,
+                    follow_redirects=False,
+                    transport=SourceHTTPTransport(),
+                    trust_env=False,
                 ) as client:
                     await client.post(
                         webhook_url,
@@ -296,11 +315,10 @@ async def run_monitor(
     if config is None:
         raise ValueError(f"Monitor {monitor_id} not found")
 
-    config["scraper_url"] = scraper_url
     mt = config.get("monitor_type", "scrape")
     if mt == "search":
         return await run_search_monitor(monitor_id, config)
-    return await check_monitor(monitor_id, config)
+    return await check_monitor(monitor_id, config, scraper_url=scraper_url)
 
 
 async def check_all_async() -> list[dict]:

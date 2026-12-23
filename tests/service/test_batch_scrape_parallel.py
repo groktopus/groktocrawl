@@ -1,8 +1,10 @@
 """Tests for parallel batch scrape scheduling (ADR-0051)."""
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 
 
@@ -11,6 +13,7 @@ async def _run_batch(
     scrape_side_effect,
     *,
     max_concurrency: int = 3,
+    fetch_budget: int = 0,
     job_id: str = "batch-parallel",
 ):
     from agent.worker import _process_batch_scrape_async
@@ -29,6 +32,10 @@ async def _run_batch(
     with (
         patch("agent.worker.JobStore", return_value=mock_store),
         patch("agent.worker.ScraperClient", return_value=mock_scraper),
+        patch(
+            "agent.worker.get_admission",
+            return_value=SimpleNamespace(budget_for=lambda _tier: fetch_budget),
+        ),
         patch("agent.worker.deliver_webhook", mock_deliver_webhook),
         patch("agent.worker.METRICS", mock_metrics),
         patch(
@@ -137,10 +144,14 @@ async def test_partial_results_still_complete_job():
 
 
 @pytest.mark.asyncio
-async def test_large_batch_creates_bounded_tasks_not_per_url():
-    """A large batch creates a bounded worker pool, not one task per URL."""
-    urls = [f"https://x.com/{i}" for i in range(40)]
-    max_concurrency = 3
+@pytest.mark.parametrize(
+    ("url_count", "requested", "fetch_budget", "workers"),
+    [(0, 50, 0, 0), (1, 50, 0, 1), (4, 3, 2, 2), (40, 3, 0, 3), (51, 51, 0, 50)],
+)
+async def test_batch_bounds_number_of_workers(
+    url_count, requested, fetch_budget, workers
+):
+    urls = [f"https://fixture.test/{index}" for index in range(url_count)]
 
     async def _scrape(url: str, **kwargs) -> dict:
         raise ConnectionError("boom")
@@ -154,17 +165,111 @@ async def test_large_batch_creates_bounded_tasks_not_per_url():
         return real_create_task(coro, **kwargs)
 
     with patch("asyncio.create_task", side_effect=_spy):
-        store, _scraper = await _run_batch(
-            urls, _scrape, max_concurrency=max_concurrency
+        store, scraper = await _run_batch(
+            urls, _scrape, max_concurrency=requested, fetch_budget=fetch_budget
         )
 
-    # 3 workers (and no background index task, since every scrape errored).
-    assert created == max_concurrency
-
-    # Every URL is still processed through the bounded workers.
+    # The fixture errors on each URL, leaving no background indexing tasks.
+    assert created == workers
     payload = store.complete_job.call_args[0][1]
     assert payload["total"] == len(urls)
     assert len(payload["errors"]) == len(urls)
+    scraper.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_batch_waits_for_workers_to_finish():
+    started = asyncio.Event()
+    released = asyncio.Event()
+
+    async def _scrape(_url):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            released.set()
+
+    task = asyncio.create_task(_run_batch(["https://fixture.test/"], _scrape))
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert released.is_set()
+
+
+@pytest.mark.asyncio
+async def test_batch_completes_all_pages_above_requested_worker_ceiling():
+    urls = [f"https://fixture.test/{index}" for index in range(53)]
+    active = peak = 0
+
+    async def _scrape(url):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0)
+            return _success(url)
+        finally:
+            active -= 1
+
+    store, scraper = await _run_batch(urls, _scrape, max_concurrency=53)
+    result = store.complete_job.call_args.args[1]
+    assert result["errors"] == []
+    assert [page["url"] for page in result["pages"]] == urls
+    assert result["completed"] == len(urls)
+    assert peak == 50
+    scraper.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ({}, 3),
+        ({"max_concurrency": 1}, 1),
+        ({"maxConcurrency": 50}, 50),
+        ({"max_concurrency": 0}, None),
+        ({"max_concurrency": -1}, None),
+        ({"maxConcurrency": 51}, 51),
+        ({"max_concurrency": 1.5}, None),
+        ({"max_concurrency": "3"}, 3),
+    ],
+)
+async def test_batch_request_validates_concurrency_before_creating_job(
+    monkeypatch, options, expected
+):
+    from agent import auth
+    from agent.app import create_app
+
+    monkeypatch.setattr(auth, "AUTH_ENABLED", False)
+    app = create_app()
+    store = MagicMock()
+    store.create_job.return_value = "batch-fixture"
+    app.state.job_store = store
+
+    def close_job(_request, _job_id, job):
+        job.close()
+
+    with patch("agent.job_execution.submit_job", side_effect=close_job) as submit:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://api.test"
+        ) as client:
+            response = await client.post(
+                "/v2/batch/scrape", json={"urls": ["https://fixture.test/"], **options}
+            )
+
+    if expected is None:
+        assert response.status_code == 422
+        assert response.json()["error_code"] == "INVALID_REQUEST"
+        store.create_job.assert_not_called()
+        submit.assert_not_called()
+    else:
+        assert response.status_code == 200
+        assert response.json()["id"] == "batch-fixture"
+        assert (
+            store.create_job.call_args.kwargs["payload"]["max_concurrency"] == expected
+        )
+        submit.assert_called_once()
 
 
 @pytest.mark.asyncio

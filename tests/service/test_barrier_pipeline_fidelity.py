@@ -141,9 +141,12 @@ async def _scraper_loopback_settings(monkeypatch):
     from scraper import cache as cache_mod
     from scraper import fetch as fetch_mod
 
+    from tests.fixtures.scraper_source import allow_loopback_fixture_peer
+
     monkeypatch.setattr(
         fetch_mod._settings, "scraper_private_url_allowlist", "127.0.0.1"
     )
+    allow_loopback_fixture_peer(monkeypatch)
     monkeypatch.setattr(cache_mod._settings, "valkey_host", "127.0.0.1")
 
     # Fresh cache-client singleton per test; connection to the dead port
@@ -467,7 +470,7 @@ class TestSmartScrapeOverServedFixture:
                 "content_type": "text/html",
             }
 
-        async def no_cache(_url):
+        async def no_cache(_url, **_kwargs):
             return None
 
         async def no_set_cache(_url, _result, prior_entry=None):
@@ -554,7 +557,7 @@ class TestSmartScrapeOverServedFixture:
                 "content_type": "text/html",
             }
 
-        async def no_cache(_url):
+        async def no_cache(_url, **_kwargs):
             return None
 
         with (
@@ -615,7 +618,7 @@ class TestSmartScrapeOverServedFixture:
                 "content_type": "text/html",
             }
 
-        async def no_cache(_url):
+        async def no_cache(_url, **_kwargs):
             return None
 
         with (

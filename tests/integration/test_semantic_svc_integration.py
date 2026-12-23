@@ -18,9 +18,11 @@ import time
 import httpx
 import pytest
 
+from common.service_auth import service_auth_headers
 from tests.outcome_governance import governed_skip
 
 SEMANTIC = os.getenv("SEMANTIC_BASE_URL", "http://localhost:8003")
+SEMANTIC_HTTP = httpx.Client(headers=service_auth_headers("semantic"), trust_env=False)
 
 
 # ── Helpers ──────────────────────────────────────────────────────────
@@ -50,7 +52,7 @@ def wait_for_svc(url: str, timeout_s: int = 120):
 def skip_if_not_running():
     """Skip tests if semantic-svc is not reachable."""
     try:
-        r = httpx.get(f"{SEMANTIC}/health", timeout=5)
+        r = SEMANTIC_HTTP.get(f"{SEMANTIC}/health", timeout=5)
         if r.status_code != 200:
             governed_skip(
                 f"semantic-svc not ready: {r.status_code}",
@@ -79,7 +81,7 @@ class TestEmbed:
 
     def test_embed_batch_of_two(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/embed",
             json={"input": ["hello world", "test sentence"]},
             timeout=120,
@@ -104,7 +106,7 @@ class TestEmbed:
         # This test is best-effort — if models are loaded, we verify
         # the endpoint works; the 503 path is tested via unit tests.
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/embed",
             json={"input": ["test"]},
             timeout=120,
@@ -120,7 +122,7 @@ class TestRerank:
 
     def test_rerank_top_k_with_score_ordering(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/rerank",
             json={
                 "query": "machine learning algorithms",
@@ -149,7 +151,7 @@ class TestRerank:
 
     def test_rerank_503_when_models_not_loaded(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/rerank",
             json={"query": "test", "documents": ["doc1", "doc2"], "top_k": 1},
             timeout=120,
@@ -170,7 +172,7 @@ class TestIndex:
 
     def test_index_stores_page_and_returns_url_hash(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": "https://fixture.test/integration-test-page",
@@ -191,7 +193,7 @@ class TestIndex:
 
     def test_index_503_when_models_not_loaded(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": "https://fixture.test/503-test",
@@ -210,7 +212,7 @@ class TestIndex:
         url = "https://fixture.test/reindex-integration"
 
         # Index twice
-        httpx.post(
+        SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": url,
@@ -219,7 +221,7 @@ class TestIndex:
             },
             timeout=120,
         )
-        httpx.post(
+        SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": url,
@@ -230,7 +232,7 @@ class TestIndex:
         )
 
         # Search — should find the page but not duplicated
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "graph theory and networks", "limit": 10},
             timeout=120,
@@ -256,7 +258,7 @@ class TestIndexBatch:
             }
             for i in range(3)
         ]
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index/batch",
             json={"pages": pages},
             timeout=120,
@@ -268,7 +270,7 @@ class TestIndexBatch:
 
     def test_index_batch_empty_returns_count_zero(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index/batch",
             json={"pages": []},
             timeout=120,
@@ -279,7 +281,7 @@ class TestIndexBatch:
 
     def test_index_batch_503_when_models_not_loaded(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index/batch",
             json={"pages": [{"url": "https://test.com", "title": "T", "content": "C"}]},
             timeout=120,
@@ -297,7 +299,7 @@ class TestVectorSearch:
         skip_if_not_running()
         # First ensure we have indexed content to search
         test_url = "https://fixture.test/search-target-integration"
-        httpx.post(
+        SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": test_url,
@@ -310,7 +312,7 @@ class TestVectorSearch:
             timeout=120,
         )
 
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "vector database semantic search", "limit": 3},
             timeout=120,
@@ -327,7 +329,7 @@ class TestVectorSearch:
 
     def test_search_503_when_models_not_loaded(self):
         skip_if_not_running()
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "test", "limit": 1},
             timeout=120,
@@ -342,7 +344,7 @@ class TestVectorSearch:
         skip_if_not_running()
         url = "https://fixture.test/access-track-integration"
         content = "Access tracking integration test content for semantic search."
-        httpx.post(
+        SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={"url": url, "title": "Access Track", "content": content},
             timeout=120,
@@ -350,7 +352,7 @@ class TestVectorSearch:
 
         # Search for it multiple times
         for _ in range(2):
-            httpx.post(
+            SEMANTIC_HTTP.post(
                 f"{SEMANTIC}/search/vector",
                 json={"query": "access tracking integration test", "limit": 5},
                 timeout=120,
@@ -360,7 +362,7 @@ class TestVectorSearch:
         time.sleep(0.5)
 
         # Page should still be findable
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "access tracking integration test", "limit": 5},
             timeout=120,
@@ -381,7 +383,7 @@ class TestIndexManagement:
 
     def test_index_stats_returns_counts(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/index/stats", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/index/stats", timeout=30)
         assert resp.status_code == 200
         data = resp.json()
         assert "total_docs" in data
@@ -391,7 +393,7 @@ class TestIndexManagement:
 
     def test_index_model_returns_config(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/index/model", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/index/model", timeout=30)
         assert resp.status_code == 200
         data = resp.json()
         assert "current_model" in data
@@ -406,7 +408,7 @@ class TestIndexManagement:
     def test_delete_removes_page(self):
         skip_if_not_running()
         url = "https://fixture.test/delete-me-integration"
-        idx_resp = httpx.post(
+        idx_resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": url,
@@ -417,12 +419,12 @@ class TestIndexManagement:
         )
         url_hash = idx_resp.json()["url_hash"]
 
-        del_resp = httpx.delete(f"{SEMANTIC}/index/{url_hash}", timeout=30)
+        del_resp = SEMANTIC_HTTP.delete(f"{SEMANTIC}/index/{url_hash}", timeout=30)
         assert del_resp.status_code == 200
         assert del_resp.json()["status"] == "deleted"
 
         # Verify it's gone from search
-        search_resp = httpx.post(
+        search_resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "delete test page", "limit": 5},
             timeout=120,
@@ -441,7 +443,7 @@ class TestDomainClassification:
     """Domain classification via index payload."""
 
     def _index_and_check_category(self, url: str, expected_category: str) -> None:
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index",
             json={
                 "url": url,
@@ -490,7 +492,7 @@ class TestRetention:
         skip_if_not_running()
         url = "https://fixture.test/crawl-count-integration"
         for i in range(3):
-            resp = httpx.post(
+            resp = SEMANTIC_HTTP.post(
                 f"{SEMANTIC}/index",
                 json={
                     "url": url,
@@ -502,7 +504,7 @@ class TestRetention:
             assert resp.status_code == 201
 
         # Page should still be findable
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/search/vector",
             json={"query": "crawled content version", "limit": 5},
             timeout=120,
@@ -522,7 +524,7 @@ class TestHealth:
 
     def test_health_ok(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/health", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/health", timeout=30)
         assert resp.status_code == 200
         data = resp.json()
         assert "status" in data
@@ -532,7 +534,7 @@ class TestHealth:
 
     def test_health_returns_ok_when_models_loaded(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/health", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/health", timeout=30)
         assert resp.status_code == 200
         data = resp.json()
         # Models should be loaded after startup
@@ -541,7 +543,7 @@ class TestHealth:
 
     def test_ready_ok_for_serving_stack(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/ready", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/ready", timeout=30)
         assert resp.status_code == 200
         assert resp.json()["status"] == "ok"
 
@@ -551,7 +553,7 @@ class TestMetrics:
 
     def test_metrics_openmetrics_format(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/metrics", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/metrics", timeout=30)
         assert resp.status_code == 200
         content_type = resp.headers.get("content-type", "")
         assert "application/openmetrics-text" in content_type
@@ -564,7 +566,7 @@ class TestMetrics:
 
     def test_metrics_has_search_requests(self):
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/metrics", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/metrics", timeout=30)
         text = resp.text
         assert "groktocrawl_search_requests_total" in text
 
@@ -580,7 +582,7 @@ class TestMigration:
     def test_migration_status_initial(self):
         """GET /index/migrate/status returns initial idle state."""
         skip_if_not_running()
-        resp = httpx.get(f"{SEMANTIC}/index/migrate/status", timeout=30)
+        resp = SEMANTIC_HTTP.get(f"{SEMANTIC}/index/migrate/status", timeout=30)
         assert resp.status_code == 200
         data = resp.json()
         assert data["status"] in (
@@ -597,7 +599,7 @@ class TestMigration:
         # This test verifies that starting migration requires the target
         # named vector to exist in the collection. Since we can't add
         # named vectors post-creation, this should fail with 400.
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index/migrate/start",
             json={"target_model": "BAAI/bge-m4", "target_dim": 1024},
             timeout=30,
@@ -608,7 +610,7 @@ class TestMigration:
     def test_cutover_without_migration(self):
         """POST /index/migrate/cutover when no migration is running returns 409."""
         skip_if_not_running()
-        resp = httpx.post(f"{SEMANTIC}/index/migrate/cutover", timeout=30)
+        resp = SEMANTIC_HTTP.post(f"{SEMANTIC}/index/migrate/cutover", timeout=30)
         if resp.status_code != 200:
             assert resp.status_code == 409
             assert "Cannot cutover" in resp.text
@@ -636,7 +638,7 @@ class TestEviction:
         skip_if_not_running()
         urls = [f"https://fixture.test/eviction-page-{i}.com" for i in range(8)]
         for i, url in enumerate(urls):
-            httpx.post(
+            SEMANTIC_HTTP.post(
                 f"{SEMANTIC}/index",
                 json={
                     "url": url,
@@ -648,6 +650,6 @@ class TestEviction:
             )
 
         time.sleep(1)
-        stats = httpx.get(f"{SEMANTIC}/index/stats", timeout=30).json()
+        stats = SEMANTIC_HTTP.get(f"{SEMANTIC}/index/stats", timeout=30).json()
         # Should be evicted to approximately MAX_DOCS + small buffer
         assert stats["total_docs"] <= stats["max_docs"] + 5

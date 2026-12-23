@@ -228,7 +228,7 @@ jobs:
             dockerfile: parse-svc/Dockerfile
             image: ghcr.io/groktopus/groktocrawl-parse
           - service: mcp-svc
-            context: mcp-svc
+            context: .
             dockerfile: mcp-svc/Dockerfile
             image: ghcr.io/groktopus/groktocrawl-mcp
           - service: capture-egress-svc
@@ -371,10 +371,8 @@ jobs:
       COMPOSE_PROJECT_NAME: groktocrawl-ci-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_FILE: docker-compose.yml:compose.ci-research-inputs.yml
       AGENT_PORT: "18080"
-      SCRAPER_HOST_PORT: "18001"
       SLOPSEARX_HOST_PORT: "18081"
       PORTAL_HOST_PORT: "18082"
-      SEMANTIC_HOST_PORT: "18003"
       LLM_HOST_PORT: "18011"
       TEST_SITE_HOST_PORT: "18005"
       TIER3_HOST_PORT: "18006"
@@ -502,7 +500,7 @@ jobs:
           # its manifest lookup; tolerate that and let the build/up steps build
           # the missing image from source instead.
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            docker compose --profile indexing pull agent-svc portal-svc browser-svc scraper-svc semantic-svc parse-svc mcp-svc || exit 1
+            docker compose --profile indexing pull agent-svc portal-svc browser-svc capture-egress-svc scraper-svc semantic-svc parse-svc mcp-svc || exit 1
           else
             docker compose --profile indexing --profile durable-research pull || true
           fi
@@ -583,8 +581,6 @@ jobs:
 
           OFFSETS = [
               ("AGENT_PORT", 80),
-              ("SCRAPER_HOST_PORT", 1),
-              ("SEMANTIC_HOST_PORT", 3),
               ("TEST_SITE_HOST_PORT", 5),
               ("TIER3_HOST_PORT", 6),
               ("LLM_HOST_PORT", 11),
@@ -680,6 +676,22 @@ jobs:
           fi
           echo "agent-svc image ID matches the run-scoped image tag"
 
+      - name: Verify running browser and capture release image identities
+        if: github.event_name == 'push'
+        run: |
+          for service in browser-svc browser-renderer-svc capture-egress-svc; do
+            reference=$(python3 -c 'import json, sys; print(json.load(open(".ci-candidate.json"))["services"][sys.argv[1]]["image"])' "$service")
+            expected=$(docker image inspect --format '{{.Id}}' "$reference")
+            container=$(docker compose ps -q "$service")
+            actual=$(docker inspect --format '{{.Image}}' "$container")
+            test "$actual" = "$expected"
+          done
+
+      - name: Verify production capture gateway before fixture routing
+        run: |
+          docker compose exec -T capture-egress-svc python - \
+            < tests/integration/capture_egress_image_probe.py
+
       - name: Start test fixtures
         run: |
           # Kill any stale llm-svc container, build fresh image, recreate
@@ -687,10 +699,14 @@ jobs:
           docker compose --profile fixture build --no-cache llm-svc
           docker compose --profile fixture build test-site tier3-fixture slopsearx-fixture agent-svc-fixture
           docker compose --profile fixture up -d --force-recreate llm-svc tier3-fixture test-site slopsearx-fixture agent-svc-fixture
+          bash scripts/start-ci-browser-fixture.sh
           fixture=$(docker compose --profile fixture ps -q test-site)
-          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture")
+          ip=$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$fixture" |
+            python3 -c 'import json, os, sys; print(json.load(sys.stdin)[os.environ["COMPOSE_PROJECT_NAME"] + "_default"]["IPAddress"])')
           test -n "$ip"
-          docker compose exec -T agent-svc python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
+          for service in agent-svc agent-svc-fixture; do
+            docker compose exec -T "$service" python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
+          done
         timeout-minutes: ${{ github.event_name == 'merge_group' && 15 || 5 }}
 
       - name: Wait for services to be healthy
@@ -718,56 +734,31 @@ jobs:
               raise RuntimeError('Timed out waiting for stack')
           PY
 
-      - name: Wait for semantic-svc
+      - name: Wait for authenticated semantic API
         run: |
-          # First check from host that the API is alive. Quoted heredoc: bash
-          # passes the payload to python verbatim, so the dynamically allocated
-          # port is read from the environment instead of interpolated by the
-          # shell.
-          python3 - <<'PY'
-          import os
-          import time
-          import urllib.error
-          import urllib.request
-
-          url = f"http://localhost:{os.environ['SEMANTIC_HOST_PORT']}/health"
-          deadline = time.time() + 300
-          while time.time() < deadline:
-              try:
-                  r = urllib.request.urlopen(url, timeout=5)
-                  data = r.read().decode()
-                  if r.status == 200 and '"ok"' in data:
-                      print('semantic-svc healthy on host')
-                      break
-              except urllib.error.HTTPError as e:
-                  print(f'  waiting ({e.code})...')
-              except Exception:
-                  pass
-              time.sleep(3)
-          else:
-              raise RuntimeError('Timed out waiting for semantic-svc on host')
-          PY
-          # Verify Qdrant is reachable from inside agent-svc (where tests run).
-          # Service-DNS URL stays literal: no host-port interpolation needed.
           python3 - <<'PY'
           import subprocess
           import time
 
-          deadline = time.time() + 60
-          while time.time() < deadline:
-              r = subprocess.run(
-                  ['docker', 'compose', 'exec', '-T', 'agent-svc',
-                   'python3', '-c',
-                   'import urllib.request; u=urllib.request.urlopen("http://semantic-svc:8003/index/stats", timeout=5); print(u.status)'],
-                  capture_output=True, text=True, timeout=10
+          probe = (
+              'from http.client import HTTPConnection; '
+              'from common.service_auth import service_auth_headers; '
+              'connection = HTTPConnection("semantic-svc", 8003, timeout=5); '
+              'connection.request("GET", "/index/stats", headers=service_auth_headers("semantic")); '
+              'assert connection.getresponse().status == 200'
+          )
+          deadline = time.monotonic() + 300
+          while time.monotonic() < deadline:
+              result = subprocess.run(
+                  ['docker', 'compose', 'exec', '-T', 'agent-svc', 'python3', '-c', probe],
+                  capture_output=True, timeout=10,
               )
-              if r.returncode == 0 and '200' in r.stdout:
-                  print('Qdrant ready from agent-svc')
+              if result.returncode == 0:
+                  print('Authenticated semantic API ready from agent-svc')
                   break
-              print(f'  waiting from agent-svc (rc={r.returncode}): {r.stdout[:80]}')
-              time.sleep(5)
+              time.sleep(3)
           else:
-              raise RuntimeError('Timed out waiting for Qdrant from agent-svc')
+              raise RuntimeError('Timed out waiting for authenticated semantic API')
           PY
 
       - name: Wait for tier3-fixture
@@ -928,6 +919,8 @@ jobs:
           docker cp .github/workflows/fast-tests.yml "$svc":/app/.github/workflows/fast-tests.yml
           docker cp .github/workflows/. "$svc":/app/.github/workflows/
           docker cp docker-compose.ci.yml "$svc":/app/docker-compose.ci.yml
+          docker cp compose.ci-browser-fixture.yml "$svc":/app/compose.ci-browser-fixture.yml
+          docker cp scripts/start-ci-browser-fixture.sh "$svc":/app/scripts/start-ci-browser-fixture.sh
           docker cp compose.ci-research-inputs.yml "$svc":/app/compose.ci-research-inputs.yml
           # Preserve checkout-relative SQL inputs for the seeding contract test.
           docker compose exec -T agent-svc mkdir -p /app/agent-svc/agent/experimental/migrations
@@ -1341,7 +1334,7 @@ jobs:
         if: always()
         run: |
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" >/dev/null 2>&1 || true; rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"' EXIT
+          trap 'docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" "groktocrawl-ci/capture-fixture-gateway:${run_tag}" >/dev/null 2>&1 || true; rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"' EXIT
           docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
           # Include every profile started by this job. Omitting fixture (or
           # indexing) leaves those services outside the Compose teardown set;

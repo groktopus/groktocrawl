@@ -46,7 +46,13 @@ import time
 # requests still go through source_httpx_client().
 import httpx  # noqa: F401
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
 logger = logging.getLogger(__name__)
@@ -404,8 +410,9 @@ async def _fetch_raw_content(url: str, ctx: AdapterContext) -> dict | None:
     Returns {markdown, source, metadata} or None on failure.
     """
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=30) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=30) as client:
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": "GroktoCrawl/0.6.0",
@@ -427,6 +434,8 @@ async def _fetch_raw_content(url: str, ctx: AdapterContext) -> dict | None:
                     "encoding": "utf-8",
                 },
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Raw fetch failed for %s: %s", url, exc)
         return None
@@ -450,8 +459,8 @@ async def _fetch_via_contents_api(
     headers = _api_headers()
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, params=params, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(client, url, params=params, headers=headers)
             if resp.status_code != 200:
                 logger.debug(
                     "Contents API returned %d for %s/%s/%s",
@@ -532,6 +541,8 @@ async def _fetch_via_contents_api(
                         "encoding": encoding,
                     },
                 }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Contents API failed for %s/%s/%s: %s", owner, repo, path, exc)
     return None
@@ -551,8 +562,8 @@ async def _fetch_readme(owner: str, repo: str) -> dict | None:
     headers = _api_headers()
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(client, url, headers=headers)
             if resp.status_code == 404:
                 logger.debug("No README for %s/%s", owner, repo)
                 return {"_not_found": True}
@@ -588,6 +599,8 @@ async def _fetch_readme(owner: str, repo: str) -> dict | None:
                     "size": size,
                 },
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Readme API failed for %s/%s: %s", owner, repo, exc)
     return None
@@ -625,7 +638,7 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
     try:
         async with asyncio.timeout(RAW_README_DEADLINE_SECONDS):
             async with source_httpx_client(
-                follow_redirects=True, timeout=RAW_README_REQUEST_TIMEOUT_SECONDS
+                timeout=RAW_README_REQUEST_TIMEOUT_SECONDS
             ) as client:
                 for branch, filename in probe_plan:
                     if (
@@ -639,8 +652,8 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
                     _rate_tracker.record_call("raw")
                     url = f"{RAW_BASE}/{owner}/{repo}/{branch}/{filename}"
                     try:
-                        resp = await client.get(
-                            url, headers={"User-Agent": "GroktoCrawl/0.6.0"}
+                        resp = await source_get(
+                            client, url, headers={"User-Agent": "GroktoCrawl/0.6.0"}
                         )
                         if resp.status_code in (403, 429):
                             logger.warning(
@@ -658,10 +671,14 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
                                     "size": len(resp.content),
                                 },
                             }
+                    except (DestinationError, SourceTransportConfigurationError):
+                        raise
                     except Exception as exc:
                         logger.debug(
                             "Raw README fetch failed for %s/%s: %s", owner, repo, exc
                         )
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Raw README client failed for %s/%s: %s", owner, repo, exc)
     return None
@@ -676,8 +693,8 @@ async def _fetch_repo_metadata(owner: str, repo: str) -> dict | None:
     headers = _api_headers()
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(client, url, headers=headers)
             if resp.status_code != 200:
                 return None
 
@@ -693,6 +710,8 @@ async def _fetch_repo_metadata(owner: str, repo: str) -> dict | None:
                 else "",
                 "default_branch": data.get("default_branch", ""),
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Repo API failed for %s/%s: %s", owner, repo, exc)
     return None

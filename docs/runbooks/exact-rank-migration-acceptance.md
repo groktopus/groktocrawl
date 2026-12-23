@@ -18,7 +18,7 @@ Run it with the same deterministic sample SHA-256 recorded by the original stric
 gate and the reviewed tooling revision:
 
 ```sh
-timeout 900 python /tmp/accept_exact_rank_migration.py \
+PYTHONPATH=/app timeout 900 python /tmp/accept_exact_rank_migration.py \
   --expected-sample-sha256 "$SAMPLE_SHA256" --runtime-revision "$RUNTIME_REVISION" \
   --tooling-revision "$TOOLING_REVISION"
 ```

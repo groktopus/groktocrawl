@@ -5122,7 +5122,7 @@ class TestCrawlEngineCache:
         assert result.completed == 1
 
     @pytest.mark.asyncio
-    async def test_cache_hit_skips_scraper_call(self, mock_scraper):
+    async def test_cache_hit_skips_scraper_call(self, mock_scraper, monkeypatch):
         """When cache has fresh content, scraper is NOT called."""
         import hashlib
         import json
@@ -5148,6 +5148,8 @@ class TestCrawlEngineCache:
         mock_redis.delete.side_effect = lambda key: store.pop(key, None)
         cache.redis = mock_redis
 
+        monkeypatch.setattr("agent.crawler.validate_cached_source", AsyncMock())
+
         # Pre-populate cache with fresh content (very recent timestamp)
         _now_iso = datetime.now(UTC).isoformat()
         cached_entry = {
@@ -5156,7 +5158,7 @@ class TestCrawlEngineCache:
             "cached_at": _now_iso,
             "ttl_ms": 60000,
         }
-        cache_key = f"crawl:cache:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
         store[cache_key] = json.dumps(cached_entry)
 
         # Set up a counter to track scraper calls
@@ -5271,7 +5273,7 @@ class TestCrawlEngineCache:
 
         assert result.completed == 1
         # Verify cache was populated
-        cache_key = f"crawl:cache:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
         assert cache_key in store_dict, "Cache should have been populated after scrape"
         cached = json.loads(store_dict[cache_key])
         assert cached["url"] == url
@@ -5296,7 +5298,7 @@ class TestCrawlEngineCache:
         cache.redis = mock_redis
 
         # Pre-populate cache with stale content
-        cache_key = f"crawl:cache:{hashlib.sha256(url.encode()).hexdigest()}"
+        cache_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
         stale_entry = {
             "url": url,
             "data": MockPage.success(url, "# Stale Cached Content"),

@@ -29,7 +29,7 @@ Please do not open public GitHub issues for security vulnerabilities.
 ### API Authentication (v0.5.0+)
 
 Set `API_KEY` in your `.env` file to enable bearer token authentication.
-All API endpoints (except `/health`) require `Authorization: Bearer ***or `X-API-Key: <key>` headers.
+Send `Authorization: Bearer <key>` or `X-API-Key: <key>` to authenticated agent endpoints.
 
 When no `API_KEY` is configured, every response includes an
 `X-Security-Warning` header and a structured warning in the `/health`
@@ -47,13 +47,13 @@ The browser service and scraper service block navigation to:
 - **Cloud metadata endpoints** (169.254.169.254)
 - **Docker host** (*.docker.internal)
 
-This prevents SSRF-based pivoting through the headless browser.
+### Internal service access
 
-### Network Hardening (v0.5.0+)
-
-Internal services (browser-svc, scraper-svc, parse-svc) no longer publish
-ports to the host. They are only reachable through the agent API on port
-8080 via Docker's internal DNS.
+The supplied Compose files keep browser, scraper, semantic and parse services
+off host ports. The protected scraper ingress and scale-out gateway are also
+internal. Use the agent API for public requests. Review the
+[direct-client migration guide](docs/guides/deployment.md#migrating-direct-scraper-and-semantic-clients)
+when upgrading from an earlier release.
 
 ### Self-Hosted CI Runner Fork-PR Protection
 
@@ -70,10 +70,9 @@ deferred.
 
 ## Supported Versions
 
-| Version | Supported |
-|---------|-----------|
-| 0.5.x   | ✅ |
-| < 0.5   | ❌ (no auth/security features) |
+We provide security fixes for the latest stable release only. Older versions
+do not receive backports. See the [latest release](https://github.com/groktopus/groktocrawl/releases/latest)
+for fixes and compatibility notes.
 
 ## Acknowledgments
 
@@ -81,3 +80,14 @@ We thank the following individuals for their responsible disclosures:
 
 - **Bertie** — Reported the unauthenticated browser pivot and private
   network SSRF vector that led to the v0.5.0 security release.
+- **Ahmad Hidayat** — Reported private-network access through scraper
+  redirects, browser sessions, llms.txt generation and sitemap discovery.
+- **An independent researcher** — Reported unauthenticated host access to
+  the scraper and semantic services.
+- **Rizhan** — Reported overlapping service exposure and SSRF issues and
+  highlighted destination validation and diagnostic data concerns.
+- **Nyxrowen** — Reported excessive batch worker allocation, redirect
+  handling, unauthenticated service exposure, semantic migration target
+  selection and sitemap request amplification.
+- **Putri Laila** reported unbounded sitemap decompression and independently
+  reported redirect and sitemap destination issues.

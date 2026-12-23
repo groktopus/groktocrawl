@@ -2,23 +2,44 @@
 
 from __future__ import annotations
 
+import os
 import shlex
 import subprocess
 from collections import Counter
 from pathlib import Path
 
 NET_ADMIN = 1 << 12
-GATEWAY = "172.31.254.10"
+GATEWAY = os.environ.get("BROWSER_BOUNDARY_GATEWAY", "172.31.254.10")
 GATEWAY_PORT = "8080"
 
 
 def _status() -> dict[str, str]:
+    renderers = [
+        directory
+        for directory in Path("/proc").iterdir()
+        if directory.name.isdecimal() and _is_renderer(directory)
+    ]
+    if len(renderers) != 1:
+        raise RuntimeError("the isolated browser renderer process was not found")
     rows = {}
-    for line in Path("/proc/1/status").read_text(encoding="ascii").splitlines():
+    for line in (renderers[0] / "status").read_text(encoding="ascii").splitlines():
         if ":" in line:
             key, value = line.split(":", 1)
             rows[key] = value.strip()
     return rows
+
+
+def _is_renderer(directory: Path) -> bool:
+    try:
+        args = (directory / "cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return args[1:] == [
+        b"-m",
+        b"browser_svc.renderer_entrypoint",
+        b"--after-firewall",
+        b"",
+    ]
 
 
 def _rules(command: str) -> list[str]:

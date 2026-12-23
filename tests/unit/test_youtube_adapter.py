@@ -1,6 +1,7 @@
 """Regression tests for YouTube transcript language selection."""
 
 import asyncio
+import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -64,33 +65,15 @@ def test_transcript_api_uses_gateway_pinned_requests_session(monkeypatch):
     assert api_calls == [{"http_client": sessions[0]}]
 
 
-def test_transcript_api_keeps_default_constructor_in_compatibility_mode(monkeypatch):
+def test_transcript_api_does_not_start_without_a_guarded_proxy(monkeypatch):
     import youtube_transcript_api
 
     monkeypatch.delenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", raising=False)
-    api_calls = []
-
-    class Transcript:
-        language_code = "en"
-        is_translatable = False
-
-        def fetch(self):
-            return [SimpleNamespace(text="default transcript behavior")]
-
-    class TranscriptApi:
-        def __init__(self, **kwargs):
-            api_calls.append(kwargs)
-
-        def list(self, _video_id):
-            return [Transcript()]
-
-    monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", TranscriptApi)
-    monkeypatch.setattr(youtube._YOUTUBE_GATE, "wait", lambda *_args, **_kwargs: None)
-
-    result = asyncio.run(youtube._fetch_transcript("abcdefghijk"))
-
-    assert result is not None and result.text == "default transcript behavior"
-    assert api_calls == [{}]
+    monkeypatch.delenv("SCRAPER_DOWNLOADER_EGRESS_PROXY_URL", raising=False)
+    api = AsyncMock(side_effect=AssertionError("unguarded transcript API started"))
+    monkeypatch.setattr(youtube_transcript_api, "YouTubeTranscriptApi", api)
+    assert asyncio.run(youtube._fetch_transcript("abcdefghijk")) is None
+    api.assert_not_called()
 
 
 def test_ytdlp_source_requests_use_explicit_gateway_proxy(monkeypatch):
@@ -173,10 +156,14 @@ def _run(tracks):
     with (
         patch.object(youtube, "_YOUTUBE_GATE", gate),
         patch.dict(
+            os.environ,
+            {"SCRAPER_DOWNLOADER_EGRESS_PROXY_URL": "http://egress.example:8080"},
+        ),
+        patch.dict(
             sys.modules,
             {
                 "youtube_transcript_api": SimpleNamespace(
-                    YouTubeTranscriptApi=lambda: api
+                    YouTubeTranscriptApi=lambda **_kwargs: api
                 )
             },
         ),
@@ -290,34 +277,10 @@ def test_gate_enforces_cooldown_without_retrying_or_falling_back():
         raise AssertionError("cooldown must block new acquisition attempts")
 
 
-def test_ytdlp_keeps_default_proxy_behavior_in_compatibility_mode(monkeypatch):
+def test_ytdlp_does_not_start_without_a_guarded_proxy(monkeypatch):
     monkeypatch.delenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", raising=False)
-    captured = []
-
-    class YoutubeDL:
-        def __init__(self, options):
-            captured.append(options)
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return False
-
-        def extract_info(self, _url, *, download):
-            assert download is True
-            output = captured[-1]["outtmpl"].replace("%(ext)s", "en.vtt")
-            with open(output, "w", encoding="utf-8") as output_file:
-                output_file.write(
-                    "WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n\n"
-                    "default yt-dlp behavior\n"
-                )
-            return {"automatic_captions": {}}
-
-    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=YoutubeDL))
-    monkeypatch.setattr(youtube._YOUTUBE_GATE, "wait", lambda *_args, **_kwargs: None)
-
-    result = asyncio.run(youtube._fetch_transcript_via_ytdlp("abcdefghijk"))
-
-    assert result is not None and result.text == "default yt-dlp behavior"
-    assert "proxy" not in captured[0]
+    monkeypatch.delenv("SCRAPER_DOWNLOADER_EGRESS_PROXY_URL", raising=False)
+    downloader = AsyncMock(side_effect=AssertionError("unguarded downloader started"))
+    monkeypatch.setitem(sys.modules, "yt_dlp", SimpleNamespace(YoutubeDL=downloader))
+    assert asyncio.run(youtube._fetch_transcript_via_ytdlp("abcdefghijk")) is None
+    downloader.assert_not_called()

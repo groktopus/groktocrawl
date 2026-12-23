@@ -7,6 +7,8 @@ on:
       - deploy/scaleout.py
       - deploy/scraper-gateway.cfg
       - benchmarks/scraper_scaleout.py
+      - common/service_auth.py
+      - common/service_auth_init.py
       - scraper-svc/scraper/politeness.py
       - scraper-svc/scraper/settings.py
       - tests/fixtures/scaleout_server.py
@@ -14,6 +16,7 @@ on:
       - scripts/ci_public_image_prefetch.py
       - tests/unit/test_ci_public_image_prefetch.py
       - tests/unit/test_scaleout_capacity.py
+      - tests/service/test_scaleout_fixture_auth.py
       - .github/workflows/scraper-scaleout.yml
   workflow_dispatch:
 permissions:

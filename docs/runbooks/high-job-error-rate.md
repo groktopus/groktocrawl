@@ -38,7 +38,7 @@ Critical
 2. **Correlate with dependency health** — check if upstream services (scraper-svc, llm-svc) are healthy:
    ```bash
    docker compose ps
-   curl -s http://localhost:8001/health  # scraper-svc
+   docker compose exec -T scraper-svc python -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:8001/health", timeout=5).read().decode())'  # scraper-svc
    ```
 3. **Check resource utilization** — look for memory or CPU pressure on the agent-svc container:
    ```bash

@@ -14,7 +14,7 @@ import urllib.request
 from pathlib import Path
 
 SAMPLE = r"""
-import json, pathlib, urllib.request
+import http.client, json, pathlib, socket, sys
 p=pathlib.Path('/sys/fs/cgroup')
 def read(name): return (p/name).read_text().strip()
 stat=dict(line.split() for line in read('memory.stat').splitlines())
@@ -27,7 +27,18 @@ for f in pathlib.Path('/proc').glob('[0-9]*/status'):
    if line.startswith('VmRSS:'): rss+=int(line.split()[1])*1024
    if line.startswith('State:') and line.split()[1]=='Z': zombies+=1
  except (OSError, ValueError): pass
-health=json.load(urllib.request.urlopen('http://127.0.0.1:PORT/health',timeout=5))
+class UnixConnection(http.client.HTTPConnection):
+ def connect(self):
+  self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+  self.sock.settimeout(self.timeout)
+  self.sock.connect(sys.argv[1])
+connection=UnixConnection('localhost',timeout=5)
+try:
+ connection.request('GET','/health')
+ response=connection.getresponse()
+ if response.status != 200: raise RuntimeError('Service readiness failed')
+ health=json.load(response)
+finally: connection.close()
 print(json.dumps(dict(used=int(read('memory.current')),limit=read('memory.max'),rss=rss,
  anon=int(stat.get('anon',0)),file=int(stat.get('file',0)),
  oom=int(events.get('oom',0)),oom_kill=int(events.get('oom_kill',0)),
@@ -53,7 +64,14 @@ def main():
             [*compose, *parts], text=True, stderr=subprocess.DEVNULL, timeout=30
         ).strip()
 
-    key = command("exec", "-T", "candidate-agent", "printenv", "API_KEY")
+    try:
+        key = command("exec", "-T", "candidate-agent", "printenv", "API_KEY")
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            "Candidate agent API key is required for memory evidence"
+        ) from exc
+    if not key:
+        raise RuntimeError("Candidate agent API key is required for memory evidence")
 
     def api(path, body=None, method=None):
         request = urllib.request.Request(
@@ -72,8 +90,8 @@ def main():
         return result
 
     services = {
-        "browser": ("candidate-browser", "8012"),
-        "scraper": ("candidate-scraper", "8001"),
+        "browser": ("candidate-browser-renderer", "/run/browser/renderer.sock"),
+        "scraper": ("candidate-scraper", "/run/scraper/app.sock"),
     }
     identities = {
         name: command("ps", "-q", service) for name, (service, _) in services.items()
@@ -94,10 +112,18 @@ def main():
     restarts = {
         name: inspect(identity)["RestartCount"] for name, identity in identities.items()
     }
-    health = api("/health")
-    baseline_runtime = health.get("runtime")
-    if not baseline_runtime or baseline_runtime.get("revision") in (None, "unknown"):
-        raise RuntimeError("known runtime revision required")
+
+    def runtime_diagnostics():
+        runtime = api("/health").get("runtime")
+        if not isinstance(runtime, dict):
+            raise RuntimeError(
+                "Authenticated candidate runtime diagnostics are unavailable"
+            )
+        if runtime.get("revision") in (None, "", "unknown"):
+            raise RuntimeError("Known candidate runtime revision is required")
+        return runtime
+
+    baseline_runtime = runtime_diagnostics()
     receipts = []
     baseline_oom = {}
     start = time.monotonic()
@@ -105,7 +131,7 @@ def main():
     def snapshot(phase, block):
         if time.monotonic() - start > 1200:
             raise RuntimeError("twenty-minute study limit reached")
-        if api("/health").get("runtime") != baseline_runtime:
+        if runtime_diagnostics() != baseline_runtime:
             raise RuntimeError("runtime changed")
         row = {
             "elapsed_seconds": round(time.monotonic() - start, 2),
@@ -113,7 +139,7 @@ def main():
             "block": block,
             "services": {},
         }
-        for name, (service, port) in services.items():
+        for name, (service, socket_path) in services.items():
             identity = command("ps", "-q", service)
             info = inspect(identity)
             if (
@@ -123,9 +149,7 @@ def main():
             ):
                 raise RuntimeError("container changed or restarted")
             value = json.loads(
-                command(
-                    "exec", "-T", service, "python", "-c", SAMPLE.replace("PORT", port)
-                )
+                command("exec", "-T", service, "python", "-c", SAMPLE, socket_path)
             )
             if value["limit"] == "max":
                 raise RuntimeError("finite memory limit required")

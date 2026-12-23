@@ -1,0 +1,258 @@
+"""Verify the agent's source policies using only controlled DNS and HTTP fixtures."""
+
+import asyncio
+import socket
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+import pytest
+from agent import llmstxt, monitor, webhook
+from agent.crawler import CrawlEngine, CrawlOptions
+from agent.discovery import DiscoveryClient
+from agent.scraper_client import ScraperClient
+from agent.semantic_client import SemanticClient
+from agent.sitemap_parser import SitemapParser
+
+from common.capture_destination import DestinationDeniedError
+from common.service_auth import SERVICE_AUTH_HEADER
+
+pytestmark = pytest.mark.asyncio
+PUBLIC = "8.8.8.8"
+
+
+def dns_records(*addresses):
+    return [
+        (socket.AF_INET6 if ":" in addr else socket.AF_INET, 1, 6, "", (addr, 80))
+        for addr in addresses
+    ]
+
+
+@pytest.fixture
+async def network(monkeypatch):
+    public_answer = dns_records(PUBLIC)
+    dns = AsyncMock(return_value=public_answer)
+    send = AsyncMock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    monkeypatch.delenv("MAP_ALLOW_TEST_SITE", raising=False)
+    return dns, send
+
+
+async def test_denied_homepage_stops_before_scraper_rpc(monkeypatch, network):
+    _, send = network
+    summarize = AsyncMock()
+    monkeypatch.setattr(llmstxt, "extract_title_and_description", summarize)
+    with pytest.raises(DestinationDeniedError):
+        await llmstxt.generate_llmstxt("http://100.64.0.1/")
+    send.assert_not_called()
+    summarize.assert_not_called()
+
+
+async def test_metadata_terminal_size_failure_stops_before_full_scrape(network):
+    _, send = network
+    send.return_value = httpx.Response(
+        413, json={"success": False, "error_code": "SOURCE_RESPONSE_TOO_LARGE"}
+    )
+    with pytest.raises(DestinationDeniedError):
+        await llmstxt.extract_title_and_description(
+            "https://site.test", "http://scraper-svc:8001"
+        )
+    send.assert_awaited_once()
+    assert send.call_args.args[0].url.path == "/scrape/meta"
+
+
+async def test_scraper_terminal_size_failure_stops_before_browser_fallback(network):
+    _, send = network
+    send.return_value = httpx.Response(
+        413, json={"success": False, "error_code": "SOURCE_RESPONSE_TOO_LARGE"}
+    )
+    scraper = ScraperClient()
+    try:
+        result = await scraper.scrape_with_fallback("https://site.test")
+    finally:
+        await scraper.close()
+    assert result["error_code"] == "SOURCE_RESPONSE_TOO_LARGE"
+    send.assert_awaited_once()
+
+
+async def test_robots_redirect_denial_does_not_probe_fallbacks(network):
+    dns, send = network
+    dns.side_effect = [dns_records(PUBLIC), dns_records(PUBLIC, "fd00::1")]
+    send.return_value = httpx.Response(302, headers={"location": "/next"})
+    assert await SitemapParser().get_urls("https://site.test") == []
+    send.assert_awaited_once()
+
+
+async def test_injected_sitemap_transport_enforces_cross_host_policy(network):
+    dns, _ = network
+
+    async def resolve(host, *_args, **_kwargs):
+        return dns_records("fd00::1") if host == "denied.test" else dns_records(PUBLIC)
+
+    dns.side_effect = resolve
+    requests = []
+
+    def document(body):
+        return httpx.Response(200, stream=httpx.ByteStream(body.encode()))
+
+    def wire(request):
+        assert request.url.host == PUBLIC
+        requests.append(request.headers["Host"])
+        if request.url.path == "/robots.txt":
+            return document("Sitemap: https://site.test/index.xml")
+        if request.url.path == "/index.xml":
+            return document(
+                "<sitemapindex>"
+                "<sitemap><loc>https://denied.test/map.xml</loc></sitemap>"
+                "<sitemap><loc>https://cdn.test/map.xml</loc></sitemap>"
+                "</sitemapindex>"
+            )
+        return document(
+            "<urlset><url><loc>https://site.test/public</loc></url></urlset>"
+        )
+
+    async with DiscoveryClient(transport=httpx.MockTransport(wire)) as client:
+        assert await SitemapParser(client=client).get_urls("https://site.test") == [
+            "https://site.test/public"
+        ]
+    assert requests == ["site.test", "site.test", "cdn.test"]
+
+
+async def test_crawl_sitemap_preserves_http_port_and_unlimited_mode(network):
+    requests = []
+
+    def wire(request):
+        requests.append((request.url.scheme, request.headers["host"], request.url.path))
+        if request.url.path == "/robots.txt":
+            body = (
+                b"Sitemap: http://site.test:8080/sitemap.xml\n"
+                b"Sitemap: http://site.test:8080/incomplete.xml\n"
+            )
+        elif request.url.path == "/incomplete.xml":
+            body = b"<urlset>"
+        else:
+            body = b"<urlset><url><loc>http://site.test:8080/page</loc></url></urlset>"
+        return httpx.Response(200, stream=httpx.ByteStream(body))
+
+    async with DiscoveryClient(transport=httpx.MockTransport(wire)) as client:
+        engine = CrawlEngine(
+            AsyncMock(), options=CrawlOptions(max_pages=0, sitemap_mode="only")
+        )
+        engine._html_client = client
+        assert await engine._fetch_sitemap_urls("http://site.test:8080/start") == [
+            "http://site.test:8080/page"
+        ]
+        assert engine._outcome_summary()["sitemap_omissions"] == [
+            "sitemap_document_rejected"
+        ]
+    assert requests == [
+        ("http", "site.test:8080", "/robots.txt"),
+        ("http", "site.test:8080", "/sitemap.xml"),
+        ("http", "site.test:8080", "/incomplete.xml"),
+    ]
+
+
+async def test_warm_crawl_cache_rechecks_destination(network):
+    dns, send = network
+    dns.return_value = dns_records(PUBLIC, "fd00::1")
+    scraper = AsyncMock()
+    cache = Mock()
+    cache.check_cache.return_value = (
+        True,
+        {"success": True, "data": {"markdown": "WITHHELD_FIXTURE"}},
+        None,
+    )
+    engine = CrawlEngine(
+        scraper,
+        options=CrawlOptions(sitemap_mode="skip", scrape_options={"maxAge": 1000}),
+        crawl_cache=cache,
+    )
+    result = await engine.run("https://site.test")
+    assert result.pages == []
+    assert [error["error_code"] for error in result.errors] == ["PRIVATE_URL_BLOCKED"]
+    scraper.scrape.assert_not_called()
+    send.assert_not_called()
+
+
+async def test_recorded_webhook_rechecks_at_dispatch(monkeypatch, network):
+    dns, send = network
+    monkeypatch.setattr(webhook, "validate_outbound_webhook_url", lambda _url: None)
+    dns.return_value = dns_records("fd00::1")
+    result = await webhook.deliver_recorded_webhook("https://hook.test", b"{}")
+    assert result == "rejected"
+    send.assert_not_called()
+
+
+async def test_public_recorded_webhook_uses_numeric_peer(monkeypatch, network):
+    _, send = network
+    monkeypatch.setattr(webhook, "validate_outbound_webhook_url", lambda _url: None)
+    monkeypatch.setenv("HTTPS_PROXY", "http://unused.test:8080")
+    send.return_value = httpx.Response(204)
+    result = await webhook.deliver_recorded_webhook("https://hook.test", b"{}")
+    assert result == "delivered"
+    request = send.call_args.args[0]
+    assert request.url.host == PUBLIC
+    assert request.headers["Host"] == request.extensions["sni_hostname"] == "hook.test"
+
+
+async def test_monitor_keeps_scraper_rpc_separate_from_notification(
+    monkeypatch, network, tmp_path
+):
+    dns, send = network
+    credential = tmp_path / "scraper-token"
+    credential.write_text("a" * 64)
+    monkeypatch.setenv("SCRAPER_SERVICE_TOKEN_FILE", str(credential))
+    monkeypatch.delenv("SCRAPER_URL", raising=False)
+    monkeypatch.setattr(
+        monitor, "ensure_deliverable_webhook_destination", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(monitor, "save_monitor", Mock())
+    monkeypatch.setattr(monitor, "_store_check", Mock())
+    dns.return_value = dns_records("fd00::1")
+    send.return_value = httpx.Response(
+        200, json={"success": True, "data": {"markdown": "new"}}
+    )
+    result = await monitor.check_monitor(
+        "monitor-fixture",
+        {
+            "url": "https://site.test",
+            "last_content": "old",
+            "webhook": "https://hook.test",
+            "scraper_url": "http://stale-config.test",
+        },
+    )
+    assert result["changed"] is True
+    send.assert_awaited_once()
+    request = send.call_args.args[0]
+    assert request.url.host == "scraper-svc"
+    assert request.headers[SERVICE_AUTH_HEADER] == "a" * 64
+
+
+async def test_agent_clients_use_distinct_service_credentials(
+    monkeypatch, network, tmp_path
+):
+    _, send = network
+    for service, token in (("scraper", "a" * 64), ("semantic", "b" * 64)):
+        credential = tmp_path / service
+        credential.write_text(token)
+        monkeypatch.setenv(f"{service.upper()}_SERVICE_TOKEN_FILE", str(credential))
+    monkeypatch.setenv("HTTPS_PROXY", "http://unused.test:8080")
+    send.side_effect = [
+        httpx.Response(200, json={"success": True, "data": {"markdown": "fixture"}}),
+        httpx.Response(200, json={"embeddings": [[0.5]]}),
+    ]
+    scraper = ScraperClient()
+    semantic = SemanticClient()
+    try:
+        assert (await scraper.scrape("https://site.test"))["success"]
+        assert await semantic.embed(["fixture"]) == [[0.5]]
+    finally:
+        await scraper.close()
+        await semantic.close()
+    requests = [call.args[0] for call in send.await_args_list]
+    assert [
+        (request.url.host, request.headers[SERVICE_AUTH_HEADER]) for request in requests
+    ] == [
+        ("scraper-svc", "a" * 64),
+        ("semantic-svc", "b" * 64),
+    ]

@@ -219,12 +219,14 @@ down -v`. PostgreSQL gets a new volume named from the project and
 
 ## Protected capture boundary
 
-The protected production topology is selected explicitly with
-[`docker-compose.protected.yml`](../../docker-compose.protected.yml); the base file remains the local/default HTTP
-topology. The overlay keeps SlopSearX and its MCP companion unchanged. It
+Standard Compose isolates `browser-renderer-svc` on a dedicated internal network
+with mandatory `capture-egress-svc` proxy access. The application still calls
+the controller at `browser-svc:8012`. Selecting
+[`docker-compose.protected.yml`](../../docker-compose.protected.yml) adds a
+private controller socket and static capture-network addresses. The overlay
 isolates the scraper worker to the source-capture network and its fixed egress
-proxy, moves browser and optional Flare rendering behind their own egress
-proxies, routes model traffic through a separate fixed-target broker, and
+proxy, places optional Flare rendering behind the capture gateway, routes model
+traffic through a separate fixed-target broker, and
 exposes only the allowlisted scraper ingress to the API and host. Renderer,
 Valkey-capability, model-control, and Flare-control paths use named Unix-socket
 volumes. Mainline Valkey and Qdrant services and volumes retain their current
@@ -299,8 +301,8 @@ Before changing the live stack:
    Confirm all health checks, API and MCP smoke probes, and a representative
    scrape complete. Verify through host inspection that the scraper worker has
    only `capture_source`, the renderer has only its capture network, model
-   control has only `model_gateway`, and the host port 8001 is served by the
-   allowlisted ingress. Do not infer this from a successful `compose config`.
+   control has only `model_gateway`, and neither the scraper nor its ingress publishes
+   a host port. Do not infer this from a successful `compose config`.
 
 To return to the standard HTTP deployment, first remove the overlay-only
 containers without removing volumes, then recreate the base services. Run from

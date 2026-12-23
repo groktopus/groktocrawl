@@ -864,108 +864,28 @@ class TestMigrationStates:
         monkeypatch.setattr(
             router_migration, "SHADOW_CONFIG", SimpleNamespace(pg_only=True)
         )
+        monkeypatch.setattr(
+            router_migration,
+            "_migration",
+            {**router_migration._migration, "status": "idle"},
+        )
 
-        async def unexpected_qdrant_access():
+        def unexpected_qdrant_access(**_kwargs):
             raise AssertionError("pgvector-only mode must not contact Qdrant")
 
-        monkeypatch.setattr(router_migration, "_ensure_qdrant", unexpected_qdrant_access)
+        monkeypatch.setattr(router_migration, "QdrantClient", unexpected_qdrant_access)
         with pytest.raises(HTTPException) as exc_info:
             await router_migration.migrate_start(
                 MigrationStartRequest(target_model="BAAI/bge-m4", target_dim=1024)
             )
         assert exc_info.value.status_code == 409
 
-        from app import _migration
-
-        _migration.update(status="dual_write", target_model="BAAI/bge-m4")
-        try:
-            with pytest.raises(HTTPException) as exc_info:
-                await router_migration.migrate_cutover()
-            assert exc_info.value.status_code == 409
-        finally:
-            _migration.update(status="idle", target_model="")
-
-
-# ── Tests: verify_api_key ──────────────────────────────────────────
-
-
-class TestVerifyApiKey:
-    """API key verification for migration endpoints (VAL-FIX-003)."""
-
-    def _make_request(self, headers: dict | None = None, query: dict | None = None):
-        """Create a mock FastAPI Request for testing verify_api_key."""
-        from unittest.mock import MagicMock
-
-        mock_request = MagicMock(spec=["headers", "query_params"])
-        mock_request.headers = headers or {}
-        mock_request.query_params = query or {}
-        return mock_request
-
-    @pytest.mark.asyncio
-    async def test_no_api_key_configured_allows_all(self, monkeypatch):
-        """When API_KEY is empty/unset, all requests are allowed."""
-        monkeypatch.setattr("auth.API_KEY", "")
-        from auth import verify_api_key
-
-        req = self._make_request()
-        # Should not raise
-        await verify_api_key(req)
-
-    @pytest.mark.asyncio
-    async def test_returns_401_without_api_key(self, monkeypatch):
-        """Migration endpoints return 401 without valid API key."""
-        monkeypatch.setattr("auth.API_KEY", "test-secret-key")
-        from auth import verify_api_key
-        from fastapi import HTTPException
-
-        req = self._make_request(headers={})
+        router_migration._migration.update(
+            status="dual_write", target_model="BAAI/bge-m4"
+        )
         with pytest.raises(HTTPException) as exc_info:
-            await verify_api_key(req)
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_returns_401_with_wrong_x_api_key(self, monkeypatch):
-        """Migration endpoints return 401 with wrong X-API-Key header."""
-        monkeypatch.setattr("auth.API_KEY", "test-secret-key")
-        from auth import verify_api_key
-        from fastapi import HTTPException
-
-        req = self._make_request(headers={"X-API-Key": "wrong-key"})
-        with pytest.raises(HTTPException) as exc_info:
-            await verify_api_key(req)
-        assert exc_info.value.status_code == 401
-
-    @pytest.mark.asyncio
-    async def test_succeeds_with_valid_x_api_key(self, monkeypatch):
-        """Migration endpoints succeed with valid X-API-Key header."""
-        monkeypatch.setattr("auth.API_KEY", "test-secret-key")
-        from auth import verify_api_key
-
-        req = self._make_request(headers={"X-API-Key": "test-secret-key"})
-        # Should not raise
-        await verify_api_key(req)
-
-    @pytest.mark.asyncio
-    async def test_succeeds_with_valid_api_key_query_param(self, monkeypatch):
-        """Migration endpoints succeed with valid api_key query parameter."""
-        monkeypatch.setattr("auth.API_KEY", "test-secret-key")
-        from auth import verify_api_key
-
-        req = self._make_request(query={"api_key": "test-secret-key"})
-        # Should not raise
-        await verify_api_key(req)
-
-    @pytest.mark.asyncio
-    async def test_returns_401_with_wrong_api_key_query_param(self, monkeypatch):
-        """Migration endpoints return 401 with wrong api_key query parameter."""
-        monkeypatch.setattr("auth.API_KEY", "test-secret-key")
-        from auth import verify_api_key
-        from fastapi import HTTPException
-
-        req = self._make_request(query={"api_key": "wrong-key"})
-        with pytest.raises(HTTPException) as exc_info:
-            await verify_api_key(req)
-        assert exc_info.value.status_code == 401
+            await router_migration.migrate_cutover()
+        assert exc_info.value.status_code == 409
 
 
 # ── Tests: _get_target_embed_model ─────────────────────────────────
@@ -1417,3 +1337,107 @@ class TestPgvectorShadowIndexWiring:
             "evict",
             "pgvector_evict",
         ]
+
+
+def test_semantic_service_auth_denies_private_routes_and_redacts_health(
+    monkeypatch, tmp_path, scraper_service_headers
+):
+    from unittest.mock import AsyncMock, Mock
+
+    import app as semantic
+    import router_index as index_routes
+    import router_migration as migration_routes
+    import router_search as search_routes
+    from fastapi import FastAPI
+    from fastapi.routing import APIRoute
+    from fastapi.testclient import TestClient
+
+    from common.service_auth import SERVICE_AUTH_HEADER, service_auth_headers
+
+    token = "ba" * 32
+    token_file = tmp_path / "semantic-token"
+    token_file.write_text(token)
+    monkeypatch.setenv("SEMANTIC_SERVICE_TOKEN_FILE", str(token_file))
+    monkeypatch.setenv("API_KEY", "public-test-key")
+    app = FastAPI()
+    app.middleware("http")(semantic.require_service_credential)
+    core_paths = {"/health", "/ready", "/embed", "/rerank", "/metrics"}
+    app.router.routes.extend(
+        route
+        for route in semantic.app.routes
+        if isinstance(route, APIRoute) and route.path in core_paths
+    )
+    app.include_router(index_routes.router_index, prefix="/index")
+    app.include_router(search_routes.router_search, prefix="/search")
+    app.include_router(migration_routes.router_migration, prefix="/index/migrate")
+    vector = Mock()
+    vector.tolist.return_value = [[0.5]]
+    model = Mock()
+    model.encode.return_value = vector
+
+    async def infer(_operation, work):
+        return work()
+
+    model_work = AsyncMock(side_effect=infer)
+    monkeypatch.setattr(semantic, "run_inference", model_work)
+    monkeypatch.setattr(semantic, "_get_embed_model", lambda: model)
+    monkeypatch.setattr(semantic, "_models_ready", True)
+    touched_index = Mock(side_effect=AssertionError("Unexpected index operation"))
+    for module in (index_routes, search_routes):
+        monkeypatch.setattr(module, "_ensure_qdrant", touched_index)
+    monkeypatch.setattr(migration_routes, "QdrantClient", touched_index)
+    migration_task = Mock(side_effect=AssertionError("Unexpected migration"))
+    monkeypatch.setattr(migration_routes, "_set_migration_task", migration_task)
+    original_migration = dict(migration_routes._migration)
+    client = TestClient(app)
+    page = {"url": "https://page.test", "content": "fixture"}
+    protected = [
+        ("POST", "/embed", {"input": ["fixture"]}),
+        ("POST", "/rerank", {"query": "fixture", "documents": ["fixture"]}),
+        ("POST", "/search/vector", {"query": "fixture"}),
+        ("POST", "/index", page),
+        ("POST", "/index/batch", {"pages": [page]}),
+        ("GET", "/index/stats", None),
+        ("GET", "/index/model", None),
+        ("DELETE", "/index/123", None),
+        (
+            "POST",
+            "/index/migrate/start",
+            {"target_model": "fixture-model", "target_dim": 1},
+        ),
+        ("GET", "/index/migrate/status", None),
+        ("POST", "/index/migrate/cutover", None),
+        ("GET", "/metrics", None),
+    ]
+    for headers in (
+        {},
+        scraper_service_headers,
+        {SERVICE_AUTH_HEADER: "de" * 32},
+        {"X-API-Key": "public-test-key"},
+    ):
+        for method, path, body in protected:
+            denied = client.request(method, path, headers=headers, json=body)
+            assert denied.status_code == 401, (method, path, denied.text)
+
+    model_work.assert_not_awaited()
+    model.encode.assert_not_called()
+    touched_index.assert_not_called()
+    migration_task.assert_not_called()
+    assert migration_routes._migration == original_migration
+
+    headers = service_auth_headers("semantic")
+    assert client.post(
+        "/embed", json={"input": ["fixture"]}, headers=headers
+    ).json() == {"embeddings": [[0.5]]}
+    model.encode.assert_called_once_with(["fixture"], normalize_embeddings=True)
+    assert client.get("/index/migrate/status", headers=headers).status_code == 200
+    assert client.get("/metrics", headers=headers).status_code == 200
+
+    monkeypatch.setattr(semantic, "_models_ready", False)
+    assert client.get("/health").json() == {"status": "ok"}
+    assert client.get("/ready").status_code == 503
+    assert client.get("/ready").json() == {"status": "starting"}
+    assert client.get("/health", headers=headers).json()["models"] == "loading"
+
+    token_file.unlink()
+    assert client.get("/metrics", headers=headers).status_code == 401

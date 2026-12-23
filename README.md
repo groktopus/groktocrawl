@@ -23,7 +23,7 @@ curl http://localhost:8080/health
 ./groktocrawl scrape https://example.com
 ```
 
-**Expected success output:** `curl http://localhost:8080/health` returns `{"status":"ok", "checks":{...}}` once all dependencies are up, and `./groktocrawl scrape https://example.com` prints example.com rendered as markdown.
+**Expected success output:** `curl http://localhost:8080/health` reports `"status":"ok"` once all dependencies are up, and `./groktocrawl scrape https://example.com` prints example.com rendered as markdown.
 
 ### Production minimum (no fixture profile)
 
@@ -40,7 +40,7 @@ curl http://localhost:8080/health
 ./groktocrawl scrape https://example.com
 ```
 
-**Expected success output:** `curl http://localhost:8080/health` returns `{"status":"ok", "checks":{...}}`, and `./groktocrawl scrape https://example.com` prints example.com as markdown. Set `API_KEY` before exposing the API outside a trusted network.
+**Expected success output:** `curl http://localhost:8080/health` reports `"status":"ok"`, and `./groktocrawl scrape https://example.com` prints example.com as markdown. Set `API_KEY` before exposing the API outside a trusted network.
 
 For a migration review, [request a crawl audit](docs/guides/crawl-audit.md).
 Use `crawl --audit` to capture additional evidence and `audit JOB_ID` to

@@ -26,9 +26,13 @@ checked without re-fetching.
 
 from __future__ import annotations
 
+import asyncio
+import socket
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 SCRAPER_SVC = Path(__file__).resolve().parents[2] / "scraper-svc"
@@ -595,31 +599,25 @@ def test_yield_floor_constants_reexported_from_extract():
 # ── VAL-YIELD-008: shared consumers aligned ──────────────────────
 
 
+@pytest.fixture
+async def guarded_adapter_transport(monkeypatch):
+    monkeypatch.delenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", raising=False)
+    dns = AsyncMock(return_value=[(socket.AF_INET, 1, 6, "", ("8.8.8.8", 443))])
+    dispatch = AsyncMock()
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", dispatch)
+    return dispatch
+
+
 @pytest.mark.asyncio
-async def test_scrape_page_full_body(monkeypatch):
+async def test_scrape_page_full_body(guarded_adapter_transport):
     """adapters/_helpers.scrape_page() must return the full card-grid body via
     the shared recovery path instead of its private readability pipeline."""
-    import httpx
     from scraper.adapters import _helpers
 
-    class _Resp:
-        status_code = 200
-        text = FIXTURE.read_text()
-
-    class _Client:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return _Resp()
-
-    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    guarded_adapter_transport.return_value = httpx.Response(
+        200, text=FIXTURE.read_text()
+    )
 
     result = await _helpers.scrape_page("https://example.test/hardware/")
     assert result is not None
@@ -963,10 +961,9 @@ def test_live_snapshot_drift_vs_deterministic_fixture():
 
 
 @pytest.mark.asyncio
-async def test_scrape_page_does_not_duplicate_title(monkeypatch):
+async def test_scrape_page_does_not_duplicate_title(guarded_adapter_transport):
     """When the shared pipeline already starts with the page title, the
     helper must not prepend it again."""
-    import httpx
     from scraper.adapters import _helpers
 
     html = (
@@ -974,24 +971,7 @@ async def test_scrape_page_does_not_duplicate_title(monkeypatch):
         "</p></body></html>"
     )
 
-    class _Resp:
-        status_code = 200
-        text = html
-
-    class _Client:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-        async def get(self, url):
-            return _Resp()
-
-    monkeypatch.setattr(httpx, "AsyncClient", _Client)
+    guarded_adapter_transport.return_value = httpx.Response(200, text=html)
     result = await _helpers.scrape_page("https://example.test/note")
     assert result is not None
     assert result.count("Dup Title Probe") == 1

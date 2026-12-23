@@ -405,11 +405,24 @@ services:
     cpus: 0.25
     pids_limit: 64
 
-  candidate-scraper:
-    build:
+  candidate-service-auth-init:
+    build: &candidate-scraper-build
       context: .
       dockerfile: scraper-svc/Dockerfile
-    image: groktocrawl-x-candidate-scraper:${CANDIDATE_IMAGE_TAG:-dev}
+    image: &candidate-scraper-image groktocrawl-x-candidate-scraper:${CANDIDATE_IMAGE_TAG:-dev}
+    command: [python, -m, common.service_auth_init]
+    volumes:
+      - candidate_scraper_service_auth:/run/service-auth/scraper
+      - candidate_semantic_service_auth:/run/service-auth/semantic
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  candidate-scraper:
+    build: *candidate-scraper-build
+    image: *candidate-scraper-image
     restart: unless-stopped
     # OCI healthchecks need the same private socket group as the dropped worker.
     group_add: ["20000"]
@@ -435,6 +448,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       HOME: /home/scraper
     depends_on:
+      candidate-service-auth-init:
+        condition: service_completed_successfully
       candidate-scraper-socket-init:
         condition: service_completed_successfully
       candidate-capture-egress:
@@ -450,6 +465,7 @@ services:
         required: false
     volumes:
       - candidate_scraper_api_socket:/run/scraper
+      - candidate_scraper_service_auth:/run/service-auth/scraper:ro
       - candidate_scraper_state_socket:/run/scraper-state:ro
       - candidate_scraper_llm_socket:/run/scraper-llm:ro
       - candidate_browser_controller_socket:/run/browser-control:ro
@@ -523,6 +539,7 @@ services:
       SCRAPER_API_SOCKET: /run/scraper/app.sock
     volumes:
       - candidate_scraper_api_socket:/run/scraper:ro
+      - candidate_scraper_service_auth:/run/service-auth/scraper:ro
     depends_on:
       candidate-scraper-socket-init:
         condition: service_completed_successfully
@@ -592,6 +609,7 @@ services:
       VECTOR_INDEX_MAX_DOCS: ${VECTOR_INDEX_MAX_DOCS:-250000}
       EMBED_MODEL_NAME: ${EMBED_MODEL_NAME:-BAAI/bge-m3}
       EMBED_DIM: ${EMBED_DIM:-1024}
+      SEMANTIC_MIGRATION_TARGETS: ${SEMANTIC_MIGRATION_TARGETS:-}
       ACTIVE_EMBED_MODEL: ${ACTIVE_EMBED_MODEL:-v_bge-m3}
       SEMANTIC_INFERENCE_WORKERS: ${SEMANTIC_INFERENCE_WORKERS:-1}
       SEMANTIC_INFERENCE_QUEUE_SIZE: ${SEMANTIC_INFERENCE_QUEUE_SIZE:-16}
@@ -599,7 +617,10 @@ services:
     secrets: [postgres_password]
     volumes:
       - candidate_hf_cache:/root/.cache/huggingface
+      - candidate_semantic_service_auth:/run/service-auth/semantic:ro
     depends_on:
+      candidate-service-auth-init:
+        condition: service_completed_successfully
       candidate-postgres:
         condition: service_healthy
       candidate-qdrant-rollback:
@@ -681,6 +702,8 @@ services:
     secrets: [postgres_password]
     volumes:
       - candidate_browser_controller_socket:/run/browser-control:ro
+      - candidate_scraper_service_auth:/run/service-auth/scraper:ro
+      - candidate_semantic_service_auth:/run/service-auth/semantic:ro
     depends_on:
       candidate-valkey:
         condition: service_healthy
@@ -758,6 +781,8 @@ secrets:
     file: ${CANDIDATE_POSTGRES_PASSWORD_FILE:?Set an absolute path to the PostgreSQL password file}
 
 volumes:
+  candidate_scraper_service_auth:
+  candidate_semantic_service_auth:
   candidate_valkey_data:
   candidate_postgres_data:
   candidate_qdrant_rollback_data:

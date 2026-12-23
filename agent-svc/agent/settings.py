@@ -101,6 +101,9 @@ class AgentSettings(BaseModel):
     crawl_idle_timeout_seconds: int = Field(
         default=300, alias="CRAWL_IDLE_TIMEOUT_SECONDS"
     )
+    crawl_max_nested_sitemap_targets: int = Field(
+        default=0, alias="CRAWL_MAX_NESTED_SITEMAP_TARGETS", ge=0
+    )
     research_memory_ttl: int = Field(default=604800, alias="RESEARCH_MEMORY_TTL")
     research_memory_max_artifact_bytes: int = Field(
         default=5_242_880, alias="RESEARCH_MEMORY_MAX_ARTIFACT_BYTES"

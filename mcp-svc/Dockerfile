@@ -3,7 +3,7 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # Install pinned dependencies
-COPY pyproject.toml .
+COPY mcp-svc/pyproject.toml .
 RUN pip install --no-cache-dir \
     mcp==1.30.0 \
     httpx==0.28.1 \
@@ -11,11 +11,12 @@ RUN pip install --no-cache-dir \
     "uvicorn[standard]==0.34.3"
 
 # Copy application code
-COPY groktocrawl_client.py .
-COPY browser_handler.py .
-COPY mcp_server.py .
-COPY pagination.py .
-COPY session_store.py .
+COPY common /app/common
+COPY mcp-svc/groktocrawl_client.py .
+COPY mcp-svc/browser_handler.py .
+COPY mcp-svc/mcp_server.py .
+COPY mcp-svc/pagination.py .
+COPY mcp-svc/session_store.py .
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \

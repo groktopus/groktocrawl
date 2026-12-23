@@ -6,12 +6,22 @@ import time
 
 import httpx
 
+from common.service_auth import service_auth_headers
+
 from .admission import AdmissionRejectedError, get_admission
 from .cancel import JobCancelledError, raise_if_cancelled
 from .metrics import METRICS
 from .outputs.service import capture_page, captures_sources
 
 logger = logging.getLogger(__name__)
+
+TERMINAL_SOURCE_ERRORS = frozenset(
+    {
+        "PRIVATE_URL_BLOCKED",
+        "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+        "SOURCE_RESPONSE_TOO_LARGE",
+    }
+)
 
 
 class ScraperClient:
@@ -32,6 +42,9 @@ class ScraperClient:
         self._admission = admission if admission is not None else get_admission()
         self._client = httpx.AsyncClient(
             timeout=60,
+            follow_redirects=False,
+            trust_env=False,
+            headers=service_auth_headers("scraper"),
             limits=httpx.Limits(
                 max_connections=100,
                 max_keepalive_connections=50,
@@ -293,6 +306,8 @@ class ScraperClient:
         )
         try:
             result = await _asyncio.wait_for(generic_task, timeout=generic_timeout)
+            if result.get("error_code") in TERMINAL_SOURCE_ERRORS:
+                return result
             data = result.get("data") or {}
             if (
                 result.get("success")

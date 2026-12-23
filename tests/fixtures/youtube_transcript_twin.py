@@ -15,6 +15,9 @@ class YouTubeTranscriptTwin:
 
     def install(self):
         twin = self
+        self.monkeypatch.setenv(
+            "SCRAPER_DOWNLOADER_EGRESS_PROXY_URL", "http://egress.example:8080"
+        )
 
         class Track:
             language_code = "fi"
@@ -30,7 +33,7 @@ class YouTubeTranscriptTwin:
         self.monkeypatch.setitem(
             sys.modules,
             "youtube_transcript_api",
-            types.SimpleNamespace(YouTubeTranscriptApi=lambda: api),
+            types.SimpleNamespace(YouTubeTranscriptApi=lambda **_kwargs: api),
         )
 
         class YoutubeDL:

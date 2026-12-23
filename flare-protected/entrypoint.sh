@@ -10,10 +10,12 @@ command -v iptables >/dev/null 2>&1 || fail_closed
 command -v ip6tables >/dev/null 2>&1 || fail_closed
 command -v setpriv >/dev/null 2>&1 || fail_closed
 
-# The Compose address plan injects this exact peer into both the forced
-# upstream proxy and this firewall. Reject public, special-use, or mismatched
-# addresses before installing any policy.
+# Validate the explicit protected peer or pin the standard Compose gateway
+# before the firewall closes DNS. The browser and firewall share the same IP.
 flare_gateway=$(python /usr/local/bin/protected-flare-proxy-contract.py) || fail_closed
+FLARE_CAPTURE_GATEWAY_IP="$flare_gateway"
+FLARE_CAPTURE_PROXY_URL="http://$flare_gateway:8080"
+export FLARE_CAPTURE_GATEWAY_IP FLARE_CAPTURE_PROXY_URL
 
 for tool in iptables ip6tables; do
     "$tool" -w -F INPUT || fail_closed

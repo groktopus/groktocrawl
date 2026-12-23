@@ -18,7 +18,9 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import SourceTransportConfigurationError, source_httpx_client
 from ._helpers import scrape_page
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
@@ -29,8 +31,7 @@ logger = logging.getLogger(__name__)
 _GREENHOUSE_URL_PATTERNS = [
     # boards.greenhouse.io/{board}/jobs/{id}
     re.compile(
-        r"^https?://boards\.greenhouse\.io/"
-        r"(?P<board>[^/]+)/jobs/(?P<job_id>\d+)"
+        r"^https?://boards\.greenhouse\.io/" r"(?P<board>[^/]+)/jobs/(?P<job_id>\d+)"
     ),
     # Standalone iframe URL: greenhouse.io/embed/job_app?token={board}&gh_jid={id}
     re.compile(
@@ -107,6 +108,8 @@ async def _fetch_job_api(board: str, job_id: str) -> dict | None:
     except httpx.TimeoutException:
         logger.debug("Greenhouse API timed out for board=%s job=%s", board, job_id)
         return None
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug(
             "Greenhouse API failed for board=%s job=%s: %s", board, job_id, exc

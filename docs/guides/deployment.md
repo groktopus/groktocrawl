@@ -2,7 +2,7 @@
 
 ## Services and profiles
 
-`docker compose up -d` starts the production service graph. `docker compose --profile fixture up --build -d` additionally starts `llm-svc`, `test-site`, `tier3-fixture`, `slopsearx-fixture`, and `agent-svc-fixture` for local evaluation. Semantic indexing is optional and best-effort on constrained hosts; before first enabling it, create the external model-cache volume with `docker volume create hf-cache`, then start `semantic-svc` and Qdrant with `docker compose --profile indexing up -d`. Without that profile, ordinary scrape and keyword/deep search continue, while vector and hybrid-vector retrieval, semantic/hybrid reranking, `/v2/find-similar`, and semantic-backed research-memory indexing are unavailable. The main public ports are agent API `8080`, fixture agent API `8084` when the fixture profile is enabled, portal `8082`, scraper `8001`, semantic service `8003` when indexing is enabled, SlopSearX `8081`, GroktoCrawl MCP `8002`, and direct SlopSearX MCP `8007` when the `mcp` profile is enabled.
+`docker compose up -d` starts the production service graph. `docker compose --profile fixture up --build -d` additionally starts `llm-svc`, `test-site`, `tier3-fixture`, `slopsearx-fixture`, and `agent-svc-fixture` for local evaluation. Semantic indexing is optional and best-effort on constrained hosts; before first enabling it, create the external model-cache volume with `docker volume create hf-cache`, then start `semantic-svc` and Qdrant with `docker compose --profile indexing up -d`. Without that profile, ordinary scrape and keyword/deep search continue, while vector and hybrid-vector retrieval, semantic/hybrid reranking, `/v2/find-similar`, and semantic-backed research-memory indexing are unavailable. The main public ports are agent API `8080`, fixture agent API `8084` when the fixture profile is enabled, portal `8082`, SlopSearX `8081`, GroktoCrawl MCP `8002`, and direct SlopSearX MCP `8007` when the `mcp` profile is enabled.
 
 `agent-svc` coordinates requests; `scraper-svc` fetches content; optional `semantic-svc` uses Qdrant by default; Valkey stores operational state; SlopSearX discovers web results; `browser-svc`, `parse-svc`, `portal-svc`, `mcp-svc`, `slopsearx-mcp`, and Ofelia provide specialized capabilities. `mcp-svc` exposes GroktoCrawl API tools; the opt-in `slopsearx-mcp` companion exposes direct SlopSearX search-engine tools when the `mcp` profile is enabled. The [architecture guide](../architecture.md) describes ownership and data flow.
 
@@ -104,10 +104,10 @@ to the external origin behind a reverse proxy. Session isolation does not
 authenticate people. Use the trusted proxy below for account-based history.
 
 For explicit Deep Research seed URLs, the scraper validates each public
-destination and redirect before connecting or uses the configured capture
-egress gateway. A standalone `SCRAPER_PROXY_URL` cannot enforce that policy,
-so seed requests fail closed with that configuration. Search-discovered
-sources continue to use the existing capture path.
+destination and redirect before connecting. It uses a vetted numeric tunnel
+when an operator proxy is configured and delegates policy enforcement when
+using the guarded capture gateway. Search-discovered sources use the same
+destination policy.
 
 ### Portal with an authenticated agent API
 
@@ -192,11 +192,15 @@ readiness without invoking search, so it does not need a provider credential
 beyond the service token. This repository tests the rendered configuration; a
 live protocol probe requires a Docker-capable deployment environment.
 
-CAPTCHA image-grid recovery is optional. Set all of `CAPTCHA_VISION_BASE_URL`,
-`CAPTCHA_VISION_API_KEY`, and `CAPTCHA_VISION_MODEL` to an OpenAI-compatible
-multimodal endpoint; incomplete configuration skips vision. Use
-`CAPTCHA_VISION_TIMEOUT` to bound image requests (default: 60 seconds). The
-scraper mounts a
+## Browser compatibility
+
+Standard browser rendering runs in an isolated renderer. The embedded scraper
+CAPTCHA solver is unavailable on this path. Setting `CAPTCHA_VISION_*` does
+not enable it. Pages that depend on this recovery step may return a challenge
+instead of content.
+
+The following cache and capacity settings apply to the legacy embedded
+browser only. The scraper mounts a
 runtime-only CloakBrowser cache at `/root/.cloakbrowser`, attempts its official
 binary download at startup, and falls back to stock Playwright Chromium if that
 download fails. CloakBrowser uses its own upstream browser context defaults;
@@ -209,35 +213,95 @@ inside `scraper-svc` (default: 4, allowed range: 1–32). This service-wide limi
 applies across independent callers and jobs. The Compose service also runs with
 an init process so orphaned browser descendants are reaped.
 
+## Migrating direct scraper and semantic clients
+
+The supplied Compose configurations keep the scraper and semantic ports on
+internal networks. This includes the protected scraper ingress and scale-out
+gateway. The former `SCRAPER_HOST_PORT` and `SEMANTIC_HOST_PORT` settings no
+longer publish ports. Custom Compose overrides can still add host bindings.
+Check the merged configuration for any mappings you maintain separately.
+
+Move clients that previously used host port 8001 to the agent API on port
+8080, for example `POST /v2/scrape`. Use the agent's configured API key.
+For clients using port 8003, use the agent's supported search or similarity
+operations where applicable. Low-level index administration has no general
+public API equivalent. Keep it within the trusted service network.
+Do not expose the internal services to restore a legacy client connection.
+
+The internal scraper and semantic services use separate credentials from
+the public agent API. Compose initializes a token for each service and mounts
+it read-only for the clients that need it. This also applies when the public
+agent has no `API_KEY`. Existing installations should use the updated Compose
+definitions together with the matching service images.
+
+For custom service layouts, `SCRAPER_SERVICE_TOKEN_FILE` and
+`SEMANTIC_SERVICE_TOKEN_FILE` point to the respective credentials. The default
+paths are `/run/service-auth/scraper/token` and
+`/run/service-auth/semantic/token`. Send the appropriate token in
+`X-GroktoCrawl-Service-Token` only to the corresponding trusted service.
+Never copy it into public request headers, scrape options or logs.
+Semantic migration clients must also use the semantic service token.
+The agent API key and the former `api_key` query parameter no longer
+authorize internal migration requests.
+
+### Authorizing an embedding migration target
+
+Set `SEMANTIC_MIGRATION_TARGETS` in the semantic service environment before
+starting a model migration. Supply a JSON object keyed by the exact model
+identifier or local checkpoint path trusted by the operator. Each value is
+the model's output dimension as a positive integer. An empty configuration
+allows ordinary semantic operations and disables new model migrations.
+
+For example, set
+`SEMANTIC_MIGRATION_TARGETS='{"approved-org/embedding-v2":768}'` for a reviewed
+target with that identity and dimension. Provision the target named vector
+with dimension 768 in the existing Qdrant collection. Named vectors derived
+from different configured model IDs must have distinct names. Then send
+`{"target_model":"approved-org/embedding-v2","target_dim":768}` to the
+authenticated `POST /index/migrate/start` endpoint. Check progress through
+`GET /index/migrate/status`. When it reaches `dual_write`, use the separate
+`POST /index/migrate/cutover` call to switch the active vector.
+
+The built-in model migration requires Qdrant and is unavailable in
+PostgreSQL-only vector mode.
+
 ## Security
 
 - Set a strong `API_KEY` and route public access through TLS/reverse-proxy controls.
 - Keep internal service ports private where possible; the API emits a warning header if authentication is disabled.
 - Use `WEBHOOK_SECRET` to authenticate outbound asynchronous notifications.
-- `SCRAPER_PROXY_URL` retains the existing operator-managed per-job proxy behavior.
-  For source HTTPX and curl traffic, `SCRAPER_CAPTURE_EGRESS_PROXY_URL` opts into
-  the guarded forward proxy: it must be an absolute `http://host[:port]` URL,
-  overrides the per-job proxy for source requests, and disables environment
-  proxy discovery. Invalid configuration and proxy failure do not retry source
-  traffic directly. The experimental candidate Compose profile sets this route
-  and delegates protected browser rendering to its isolated renderer. In that
-  candidate profile, browser/Flare/model/Valkey control operations and the
-  agent-facing scraper API use fixed Unix-socket bridges, while source requests
-  use the capture gateway. The composition remains unqualified until its
-  combined Docker Runtime Gate and negative-boundary probes pass; see the
-  experimental composition status before treating it as a deployment security
-  boundary.
-- Private and internal destinations are blocked before every fetch tier. Keep `SCRAPER_PRIVATE_URL_ALLOWLIST` empty unless an exact, trusted internal hostname must be reachable; CI uses it only for fixture services.
+- The scraper validates every source HTTP hop and binds connections to vetted
+  IP addresses. The legacy `SCRAPER_PROXY_URL` continues to route source
+  HEAD and GET through a numeric tunnel, preserving the source Host and TLS
+  identity. HTTP proxies must support CONNECT to the origin port and accept
+  numeric destinations. Proxy failures stop acquisition. A
+  `SCRAPER_CAPTURE_EGRESS_PROXY_URL` gateway takes precedence.
+  The legacy tunnel defaults to an 8 MiB text buffer to bound memory per request.
+  Set `SCRAPER_PROXY_MAX_TEXT_BYTES` to raise the buffer for larger pages.
+  A text response exceeding that buffer returns HTTP 413 with the configured
+  byte limit. Larger binary responses can still be counted within the request
+  deadline.
+  Compose supplies the existing guarded gateway to the YouTube
+  transcript libraries through a separate internal network. Standalone scraper
+  deployments can supply that capability with `SCRAPER_DOWNLOADER_EGRESS_PROXY_URL`.
+  Browser acquisition uses the isolated renderer. The `flare-solverr`
+  profile uses the guarded Flare renderer and its private control socket.
+  Protected deployments can continue to select `protected-flare`.
+- Keep `SCRAPER_PRIVATE_URL_ALLOWLIST` empty in public deployments. A configured
+  hostname can reach an RFC 1918 or IPv6 unique-local fixture on the initial
+  direct request. Redirects and requests through the guarded gateway must
+  satisfy the public destination policy.
 - Enable `SCRAPER_POLITENESS_ENABLED` for per-domain rate limiting and robots.txt enforcement when required by your deployment policy.
 
 ## Operations
 
-`/health` reports dependency probes and `/metrics` exposes OpenMetrics data. Prometheus alerts and response procedures live in [runbooks](../runbooks/README.md). Important capacity controls include `AGENT_MAX_SEARCHES_PER_REQUEST`, `AGENT_SEARCH_RATE_LIMIT`, crawl duration/idle limits, scrape-cache TTLs, and vector-index capacity.
+Unauthenticated `/health` reports aggregate status for existing probes. Send `Authorization: Bearer <key>` or `X-API-Key: <key>` to include dependency and runtime diagnostics. When `API_KEY` is configured, the agent also requires it for `/metrics`. Configure the agent's Prometheus job to read its Bearer credential from a secret file. Prometheus alerts and response procedures live in [runbooks](../runbooks/README.md). Important capacity controls include `AGENT_MAX_SEARCHES_PER_REQUEST`, `AGENT_SEARCH_RATE_LIMIT`, crawl duration/idle limits, scrape-cache TTLs, and vector-index capacity.
 
 ### Semantic search readiness
 
-The optional `semantic-svc` `/health` probe checks that models have loaded and
-that Qdrant answers `get_collections()`. It does **not** embed a query, search a
+The optional `semantic-svc` public `/health` reports liveness. Use `/ready`
+for aggregate readiness. Authenticated `/health` reports model loading and
+the configured vector store's readiness. It does **not** embed a query, search a
 collection, validate indexed content, or measure vector-search latency. The
 agent service's aggregate `/health` does not probe semantic retrieval either.
 A green health response is therefore not evidence that a representative vector
@@ -273,7 +337,7 @@ docker compose exec agent-svc python3 /app/scripts/reconcile-jobs.py --stale-aft
 
 The reconcile tool reads `VALKEY_URL` inside the container; from a checkout, pass `--redis-url`. It refuses `--fail` without `--assume-stopped`. Use it only if startup recovery has not resolved a stale record; it is not a substitute for checking an `OUTCOME_UNKNOWN` job's external effects. Full symptoms, identification, and resolution steps: [Interrupted Jobs runbook](../runbooks/interrupted-jobs.md). The recovery boundary is recorded in [ADR-0072](../adr/0072-valkey-leased-legacy-job-recovery.md), which updates the prior deferred direction in [ADR-0047](../adr/0047-defer-restart-safe-execution.md).
 
-CAPTCHA screenshots are challenge-widget crops held only in memory for the
+In the legacy embedded path, CAPTCHA screenshots are challenge-widget crops held only in memory for the
 configured vision request. They are never logged, cached, returned, or written
 to disk. Exhausted recovery returns `CAPTCHA_UNRESOLVED`; it does not guarantee
 access to protected pages.
@@ -285,7 +349,7 @@ Before upgrading, run `docker compose config --quiet`, rebuild changed services,
 ### DataDome and fallback diagnostics
 
 DataDome challenge frames are recognized even when the page has no visible text.
-The built-in widget resolver supports reCAPTCHA, hCaptcha and Turnstile, not
+The legacy embedded widget resolver supports reCAPTCHA, hCaptcha and Turnstile, not
 DataDome. A DataDome refusal returns `BARRIER_DETECTED` with
 `details.barrier.provider: "datadome"`, `supported: false`, and the observed
 source `http_status` when available. The recovery receipt records

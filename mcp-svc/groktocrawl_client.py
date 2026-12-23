@@ -2,15 +2,21 @@
 
 import asyncio
 import base64
-import ipaddress
 import logging
 import os
-import socket
 import time
+from contextlib import aclosing
 from typing import Any
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, urlencode, urlsplit
 
 import httpx
+
+from common.capture_destination import DestinationError
+from common.source_http import (
+    SourceHTTPTransport,
+    parse_source_url,
+    redirect_source_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,71 +35,6 @@ _MIN_RETRY_WAIT_SECONDS = 1.0
 # SSRF guard limits for server-side document downloads (parse tool).
 _MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 _MAX_REDIRECTS = 5
-
-
-def _is_private_ip(ip: str) -> bool:
-    """Return True for private, loopback, link-local, or reserved IPs."""
-    try:
-        addr = ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    return (
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_reserved
-        or addr.is_multicast
-        or addr.is_unspecified
-    )
-
-
-def _validate_download_url(url: str) -> str:
-    """Reject URLs that would let the server fetch internal hosts (SSRF).
-
-    Enforces http/https schemes, rejects private/loopback/link-local IP
-    literals and local hostnames, and rejects hostnames that resolve to
-    any non-public address.  Raises :class:`ValueError` with a
-    human-readable reason when the URL is not safe to download.
-
-    Note: this is a request-time guard, not a defense against active
-    DNS rebinding between validation and connect; deployments with a
-    hostile MCP client should additionally isolate mcp-svc with network
-    policies.
-    """
-    parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https"):
-        raise ValueError(
-            f"parse: only http/https URLs are allowed, got scheme {parsed.scheme!r}"
-        )
-    host = parsed.hostname
-    if not host:
-        raise ValueError("parse: URL must include a host")
-    lowered = host.lower().rstrip(".")
-    if lowered == "localhost" or lowered.endswith(".localhost"):
-        raise ValueError(f"parse: local host {host!r} is not allowed")
-
-    # Fast path: IP literals are checked without DNS.
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        if _is_private_ip(host):
-            raise ValueError(f"parse: private IP address {host!r} is not allowed")
-        return url
-
-    # Hostname: reject if ANY resolved address is non-public.
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        raise ValueError(f"parse: could not resolve host {host!r}")
-    for info in infos:
-        addr = info[4][0]
-        if _is_private_ip(addr):
-            raise ValueError(
-                f"parse: host {host!r} resolves to private address {addr!r}"
-            )
-    return url
 
 
 def _retry_after_seconds(response: httpx.Response) -> float:
@@ -965,98 +906,93 @@ class GroktocrawlClient:
         resolving to them are rejected, including after each redirect
         hop), redirects are bounded, and the response size is capped.
         """
-        import os
-
         client = await self._client_ctx()
 
         try:
-            _validate_download_url(file_url)
-
-            # Download the file with a separate unauthenticated client
-            # to avoid leaking the API key to third-party hosts.
             dl_headers: dict[str, str] = {}
-            if "user-agent" in (client.headers or {}):
+            if "user-agent" in client.headers:
                 dl_headers["User-Agent"] = client.headers["user-agent"]
 
-            dl_client = httpx.AsyncClient(
+            async with httpx.AsyncClient(
                 timeout=httpx.Timeout(self._default_timeout),
                 headers=dl_headers,
                 follow_redirects=False,
-            )
-            try:
-                current_url = file_url
+                trust_env=False,
+                transport=SourceHTTPTransport(),
+            ) as dl_client:
+                current_url, _ = parse_source_url(file_url)
                 for _ in range(_MAX_REDIRECTS + 1):
-                    dl_resp = await dl_client.get(current_url)
-                    if dl_resp.status_code in (301, 302, 303, 307, 308):
-                        location = dl_resp.headers.get("location")
-                        if not location:
-                            return {"error": "parse: redirect without Location header"}
-                        current_url = str(httpx.URL(current_url).join(location))
-                        # Re-validate every hop so an open redirect cannot
-                        # bypass the initial host check.
-                        _validate_download_url(current_url)
-                        continue
-                    dl_resp.raise_for_status()
-                    break
-                else:
-                    return {"error": f"parse: too many redirects ({_MAX_REDIRECTS})"}
-
-                content_length = dl_resp.headers.get("content-length")
-                if content_length:
-                    try:
-                        if int(content_length) > _MAX_DOWNLOAD_BYTES:
-                            return {
-                                "error": (
-                                    f"parse: file exceeds "
-                                    f"{_MAX_DOWNLOAD_BYTES} byte limit"
+                    request = httpx.Request("GET", current_url, headers=dl_headers)
+                    response = await dl_client.send(
+                        request, stream=True, auth=None, follow_redirects=False
+                    )
+                    async with aclosing(response) as download:
+                        if download.status_code in (301, 302, 303, 307, 308):
+                            location = download.headers.get("location")
+                            if not location:
+                                return self._error_result(
+                                    "parse: redirect without Location header"
                                 )
-                            }
-                    except ValueError:
-                        pass  # Malformed header — the stream cap still applies.
-
-                # Stream with a hard size cap so oversized bodies are
-                # rejected without being fully buffered.
-                chunks: list[bytes] = []
-                total = 0
-                async for chunk in dl_resp.aiter_bytes():
-                    total += len(chunk)
-                    if total > _MAX_DOWNLOAD_BYTES:
-                        return {
-                            "error": (
+                            current_url = redirect_source_url(current_url, location)
+                            continue
+                        if not download.is_success:
+                            snippet = await anext(
+                                download.aiter_text(chunk_size=300), ""
+                            )
+                            return self._error_result(
+                                f"HTTP {download.status_code}: {snippet}"
+                            )
+                        length = download.headers.get("content-length", "")
+                        if (
+                            length.isascii()
+                            and length.isdecimal()
+                            and int(length) > _MAX_DOWNLOAD_BYTES
+                        ):
+                            return self._error_result(
                                 f"parse: file exceeds {_MAX_DOWNLOAD_BYTES} byte limit"
                             )
-                        }
-                    chunks.append(chunk)
-                file_content = b"".join(chunks)
-                dl_content_type = dl_resp.headers.get(
-                    "content-type", "application/octet-stream"
-                )
-            finally:
-                await dl_client.aclose()
+                        file_content = bytearray()
+                        async for chunk in download.aiter_bytes():
+                            if len(file_content) + len(chunk) > _MAX_DOWNLOAD_BYTES:
+                                return self._error_result(
+                                    f"parse: file exceeds {_MAX_DOWNLOAD_BYTES} byte limit"
+                                )
+                            file_content.extend(chunk)
+                        dl_content_type = download.headers.get(
+                            "content-type", "application/octet-stream"
+                        )
+                        break
+                else:
+                    return self._error_result(
+                        f"parse: too many redirects ({_MAX_REDIRECTS})"
+                    )
 
-            filename = os.path.basename(current_url.rsplit("?", 1)[0]) or "file"
+            filename = os.path.basename(urlsplit(current_url).path) or "file"
 
             # Upload to parse endpoint using the authenticated client
             parse_resp = await client.post(
                 "/v2/parse",
-                files={"file": (filename, file_content, dl_content_type)},
+                files={"file": (filename, bytes(file_content), dl_content_type)},
                 timeout=float(os.getenv("PARSE_DOCUMENT_MAX_SECONDS", "1800")) + 60,
             )
             parse_resp.raise_for_status()
             return parse_resp.json()
+        except DestinationError:
+            logger.warning("Parse download destination rejected or unavailable")
+            return self._error_result(
+                "parse: only reachable public destinations are allowed"
+            )
         except ValueError as exc:
-            logger.warning("Parse download rejected for %s: %s", file_url, exc)
+            logger.warning("Parse download validation failed")
             return {"error": str(exc)}
         except httpx.HTTPStatusError as exc:
-            logger.warning(
-                "HTTP %s for parse of %s", exc.response.status_code, file_url
-            )
+            logger.warning("Parse request returned HTTP %s", exc.response.status_code)
             return {
                 "error": f"HTTP {exc.response.status_code}: {exc.response.text[:300]}"
             }
         except Exception as exc:
-            logger.error("Parse failed for %s: %s", file_url, exc)
-            return {"error": str(exc)}
+            logger.error("Parse failed (%s)", type(exc).__name__)
+            return self._error_result("parse: request failed")
 
     async def batch_scrape(self, urls: list[str]) -> dict:
         """Scrape multiple URLs in batch."""

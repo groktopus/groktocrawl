@@ -405,46 +405,18 @@ class TestSecurityAndErrors:
 
     @require_docker
     @pytest.mark.asyncio
-    async def test_navigate_rejects_private_ip(self, browser_session_id):
-        """Navigate to a private IP returns 400."""
+    @pytest.mark.parametrize(
+        "target", ["http://192.168.1.1/", "http://127.0.0.1:8080/health"]
+    )
+    async def test_rejects_literal_private_navigation(self, browser_session_id, target):
+        """The API rejects direct requests to private IP literals."""
         async with httpx.AsyncClient(base_url=BROWSER_SVC_BASE, timeout=30) as client:
             resp = await client.post(
                 f"/browsers/{browser_session_id}/execute",
-                json={
-                    "action": "navigate",
-                    "url": "http://192.168.1.1/",
-                    "timeout": 5000,
-                },
+                json={"action": "navigate", "url": target, "timeout": 5000},
             )
             assert resp.status_code == 400
-            data = resp.json()
-            assert "detail" in data
-            assert (
-                "private" in data["detail"].lower()
-                or "internal" in data["detail"].lower()
-                or "blocked" in data["detail"].lower()
-            )
-
-    @require_docker
-    @pytest.mark.asyncio
-    async def test_navigate_rejects_localhost(self, browser_session_id):
-        """Navigate to localhost returns 400."""
-        async with httpx.AsyncClient(base_url=BROWSER_SVC_BASE, timeout=30) as client:
-            resp = await client.post(
-                f"/browsers/{browser_session_id}/execute",
-                json={
-                    "action": "navigate",
-                    "url": "http://127.0.0.1:8080/health",
-                    "timeout": 5000,
-                },
-            )
-            assert resp.status_code == 400
-            data = resp.json()
-            assert (
-                "private" in data["detail"].lower()
-                or "internal" in data["detail"].lower()
-                or "blocked" in data["detail"].lower()
-            )
+            assert "private or internal destination blocked" in resp.json()["detail"]
 
     @require_docker
     @pytest.mark.asyncio

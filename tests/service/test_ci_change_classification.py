@@ -720,8 +720,6 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         # interpolation set: one /100 block covers every published service port.
         slots = {
             "AGENT_PORT": 80,
-            "SCRAPER_HOST_PORT": 1,
-            "SEMANTIC_HOST_PORT": 3,
             "TEST_SITE_HOST_PORT": 5,
             "TIER3_HOST_PORT": 6,
             "LLM_HOST_PORT": 11,
@@ -761,7 +759,6 @@ class RuntimeGateWorkflowContractTests(unittest.TestCase):
         )
         wait_urls = {
             "Wait for services to be healthy": ("AGENT_PORT", "/health"),
-            "Wait for semantic-svc": ("SEMANTIC_HOST_PORT", "/health"),
             "Wait for tier3-fixture": ("TIER3_HOST_PORT", "/health"),
             "Wait for test-site": ("TEST_SITE_HOST_PORT", "/health"),
             "Wait for slopsearx-fixture": ("SLOPSEARX_FIXTURE_HOST_PORT", "/health"),

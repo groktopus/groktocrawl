@@ -61,6 +61,8 @@ def fake_client(monkeypatch, payload, status=200):
     async def client(**kwargs):
         yield Client()
 
+    monkeypatch.setenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://172.31.254.2:8080")
+    monkeypatch.setattr(tiers, "FLARE_SOLVERR_URL", "http://flare-control-svc:8191/v1")
     monkeypatch.setattr(tiers, "trusted_control_httpx_client", client)
     return tiers
 

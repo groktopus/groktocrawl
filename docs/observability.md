@@ -23,6 +23,8 @@
 
 Environment-specific target addresses and contact-point secrets are deployment overlays and must never enter this public repository.
 
+Set the agent scrape job's `authorization.credentials_file` to a file containing the agent API key when `API_KEY` is configured. The same key enables dependency diagnostics on `/health`. Request latency metrics use route templates and a shared `<unmatched>` label for requests without a resolved route.
+
 `scraper-svc` exports `captcha_attempts_total{provider,strategy,outcome}`. All
 labels are bounded provider and strategy constants; URLs, challenge content,
 tokens, and screenshots are never metric labels.

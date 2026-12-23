@@ -5,6 +5,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from pydantic import (
+    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -927,9 +928,17 @@ class ParamsPreviewResponse(BaseModel):
     error: str | None = None
 
 
+BATCH_SCRAPE_MAX_CONCURRENCY = 50
+
+
 class BatchScrapeRequest(BaseModel):
     urls: list[str]
-    max_concurrency: int = 3
+    max_concurrency: int = Field(
+        default=3,
+        ge=1,
+        validation_alias=AliasChoices("max_concurrency", "maxConcurrency"),
+        description="Requested concurrency. At most 50 workers can run.",
+    )
     webhook: dict[str, Any] | None = None
 
 

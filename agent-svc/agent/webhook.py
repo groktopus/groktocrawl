@@ -26,6 +26,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from common.capture_destination import DestinationDeniedError, DestinationError
+from common.source_http import SourceHTTPTransport, parse_source_url
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
@@ -282,6 +284,7 @@ async def deliver_recorded_webhook(
         return "rejected"
     try:
         async with asyncio.timeout(15):
+            parse_source_url(url)
             await asyncio.to_thread(validate_outbound_webhook_url, url)
             actual_headers = {"Content-Type": "application/json", **(headers or {})}
             if headers is None and _webhook_settings.webhook_secret:
@@ -289,7 +292,10 @@ async def deliver_recorded_webhook(
                     f"sha256={_sign_body(body, _webhook_settings.webhook_secret)}"
                 )
             async with httpx.AsyncClient(
-                timeout=TIMEOUT_SECONDS, follow_redirects=False
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=False,
+                transport=SourceHTTPTransport(),
+                trust_env=False,
             ) as client:
                 async with client.stream(
                     "POST", url, content=body, headers=actual_headers
@@ -300,9 +306,9 @@ async def deliver_recorded_webhook(
             return "retry" if status >= 500 or status == 429 else "rejected"
     except WebhookDestinationDNSRetryableError:
         return "retry"
-    except WebhookDestinationValidationError:
+    except (WebhookDestinationValidationError, DestinationDeniedError):
         return "rejected"
-    except (httpx.HTTPError, TimeoutError):
+    except (DestinationError, httpx.HTTPError, TimeoutError):
         return "retry"
 
 
@@ -321,8 +327,12 @@ async def _send_outbox_event(event: dict, job_id: str) -> str:
     headers = event["headers"]
     for attempt in range(1, MAX_RETRIES + 1):
         try:
+            parse_source_url(url)
             async with httpx.AsyncClient(
-                timeout=TIMEOUT_SECONDS, follow_redirects=False
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=False,
+                transport=SourceHTTPTransport(),
+                trust_env=False,
             ) as client:
                 response = await client.post(url, content=body, headers=headers)
             if response.status_code < 500:
@@ -342,6 +352,8 @@ async def _send_outbox_event(event: dict, job_id: str) -> str:
                 job_id,
                 webhook_id,
             )
+        except DestinationDeniedError:
+            return "abandoned"
         except httpx.TimeoutException:
             logger.warning(
                 "Webhook attempt %d/%d timed out for job %s (webhookId=%s)",

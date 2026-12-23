@@ -6,6 +6,98 @@ import httpx
 import pytest
 
 
+@pytest.mark.parametrize("auth_enabled", [False, True])
+async def test_health_details_require_successful_authentication(
+    monkeypatch, auth_enabled
+):
+    from agent import app as application
+    from agent import auth
+
+    monkeypatch.setattr(application, "AUTH_ENABLED", auth_enabled)
+    monkeypatch.setattr(auth, "AUTH_ENABLED", auth_enabled)
+    monkeypatch.setattr(auth, "API_KEY", "health-fixture-key")
+    monkeypatch.setattr(
+        application,
+        "check_all",
+        AsyncMock(
+            return_value={
+                "status": "down",
+                "checks": {
+                    "valkey": {"status": "down", "detail": "diagnostic-fixture"}
+                },
+            }
+        ),
+    )
+    api = application.create_app()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api), base_url="http://api.test"
+    ) as client:
+        for headers in ({}, {"Authorization": "Bearer invalid-fixture"}):
+            public = await client.get("/health", headers=headers)
+            assert public.status_code == 200
+            assert public.headers["Cache-Control"] == "no-store"
+            assert public.json()["status"] == "down"
+            assert set(public.json()) == (
+                {"status"} if auth_enabled else {"status", "security"}
+            )
+            assert "diagnostic-fixture" not in public.text
+        authorized = await client.get(
+            "/health", headers={"X-API-Key": "health-fixture-key"}
+        )
+        assert authorized.status_code == 200
+        assert authorized.headers["Cache-Control"] == "no-store"
+        assert ("checks" in authorized.json()) is auth_enabled
+        assert ("runtime" in authorized.json()) is auth_enabled
+        assert ("diagnostic-fixture" in authorized.text) is auth_enabled
+
+
+@pytest.mark.parametrize("auth_enabled", [False, True])
+async def test_metrics_use_route_templates_and_enforce_configured_auth(
+    monkeypatch, auth_enabled
+):
+    from agent import app as application
+    from agent import auth
+    from agent.routes import browser
+
+    from common.metrics import MetricsCollector
+
+    monkeypatch.setattr(application, "AUTH_ENABLED", auth_enabled)
+    monkeypatch.setattr(auth, "AUTH_ENABLED", auth_enabled)
+    monkeypatch.setattr(auth, "API_KEY", "metrics-fixture-key")
+    monkeypatch.setattr(application, "METRICS", MetricsCollector())
+    monkeypatch.setattr(
+        browser, "_browser_proxy", AsyncMock(return_value={"success": True})
+    )
+    api = application.create_app()
+    api.state.browser_metrics_relay.collect = AsyncMock(return_value="")
+    api.state.job_store = MagicMock()
+    api.state.job_store.get_job.return_value = None
+
+    authorized = {"Authorization": "Bearer metrics-fixture-key"} if auth_enabled else {}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=api), base_url="http://api.test"
+    ) as client:
+        await client.get("/v2/agent/synthetic-job-identifier", headers=authorized)
+        await client.delete(
+            "/v2/browser/synthetic-session-identifier", headers=authorized
+        )
+        await client.get("/unknown/synthetic-unmatched-identifier", headers=authorized)
+        if auth_enabled:
+            for headers in ({}, {"X-API-Key": "wrong-fixture"}):
+                rejected = await client.get("/metrics", headers=headers)
+                assert rejected.status_code == 403
+                assert "http_request_duration_seconds" not in rejected.text
+            api.state.browser_metrics_relay.collect.assert_not_awaited()
+            api.state.job_store.list_active_jobs.assert_not_called()
+        metrics = await client.get("/metrics", headers=authorized)
+
+    assert metrics.status_code == 200
+    assert 'path="/v2/agent/{job_id}"' in metrics.text
+    assert 'path="/v2/browser/{session_id}"' in metrics.text
+    assert 'path="<unmatched>"' in metrics.text
+    assert "synthetic-" not in metrics.text
+
+
 @pytest.mark.asyncio
 async def test_check_valkey_ok():
     from agent.health import check_valkey

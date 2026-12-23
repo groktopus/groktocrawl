@@ -263,11 +263,12 @@ async def test_protected_scrape_uses_gateway_dns_when_local_dns_is_unavailable(
     monkeypatch.setenv("SCRAPER_CAPTURE_GATEWAY_IP", "10.73.19.2")
     monkeypatch.setenv("SCRAPER_CAPTURE_GATEWAY_SUBNET", "10.73.19.0/29")
     monkeypatch.setenv("SCRAPER_CAPTURE_GATEWAY_PORT", "8080")
+
+    async def unavailable_local_resolver(_authority: str):
+        raise socket.gaierror(-3, "temporary failure in name resolution")
+
     monkeypatch.setattr(
-        "scraper.fetch_tiers.is_private_host",
-        lambda _url: (_ for _ in ()).throw(
-            socket.gaierror(-3, "temporary failure in name resolution")
-        ),
+        "scraper.public_source.resolve_and_validate", unavailable_local_resolver
     )
     try:
         # Protected mode must ask the gateway, not the isolated scraper's

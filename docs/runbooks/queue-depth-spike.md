@@ -40,7 +40,7 @@ Warning
    ```
 2. **Check for slow dependencies** — spike in scrape or search duration can cause queues to build:
    ```bash
-   curl -s http://localhost:8001/metrics | grep scrape_duration_seconds
+   docker compose exec -T scraper-svc python -c 'import urllib.request as u; from common.service_auth import service_auth_headers; print(u.urlopen(u.Request("http://127.0.0.1:8001/metrics", headers=service_auth_headers("scraper")), timeout=5).read().decode())' | grep scrape_duration_seconds
    ```
 3. **Inspect agent-svc logs for bottlenecks**:
    ```bash

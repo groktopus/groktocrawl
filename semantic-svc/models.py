@@ -3,7 +3,7 @@
 All models extracted from app.py per ADR-0037.
 """
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class EmbedRequest(BaseModel):
@@ -84,7 +84,7 @@ class ModelInfoResponse(BaseModel):
 
 class MigrationStartRequest(BaseModel):
     target_model: str
-    target_dim: int
+    target_dim: int = Field(strict=True, gt=0)
 
 
 class MigrationStatusResponse(BaseModel):

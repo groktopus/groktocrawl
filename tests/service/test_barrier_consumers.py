@@ -91,9 +91,12 @@ async def _barrier_scraper_loopback(monkeypatch):
     from scraper import cache as cache_mod
     from scraper import fetch as fetch_mod
 
+    from tests.fixtures.scraper_source import allow_loopback_fixture_peer
+
     monkeypatch.setattr(
         fetch_mod._settings, "scraper_private_url_allowlist", "127.0.0.1"
     )
+    allow_loopback_fixture_peer(monkeypatch)
     monkeypatch.setattr(cache_mod._settings, "valkey_host", "127.0.0.1")
     monkeypatch.setattr(cache_mod, "_cache_client", None)
 

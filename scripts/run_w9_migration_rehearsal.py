@@ -122,13 +122,28 @@ SELECT json_build_object(
 """
 
 
-SEMANTIC_STATE_PROGRAM = r"""
-import hashlib,json,os,urllib.request
-from qdrant_client import QdrantClient
-def call(path,method='GET',body=None):
+_SEMANTIC_REQUEST_PROGRAM = """
+import http.client,json
+from common.service_auth import service_auth_headers
+def call(path,method='GET',body=None,timeout=180):
  data=None if body is None else json.dumps(body).encode()
- req=urllib.request.Request('http://127.0.0.1:8003'+path,data=data,method=method,headers={'Content-Type':'application/json'})
- with urllib.request.urlopen(req,timeout=180) as r:return json.load(r)
+ connection=http.client.HTTPConnection('127.0.0.1',8003,timeout=timeout)
+ try:
+  connection.request(method,path,data,{'Content-Type':'application/json',**service_auth_headers('semantic')})
+  response=connection.getresponse()
+  if not 200 <= response.status < 300:
+   raise RuntimeError(f'Semantic service returned HTTP {response.status}')
+  return json.load(response)
+ finally:
+  connection.close()
+"""
+
+
+SEMANTIC_STATE_PROGRAM = (
+    _SEMANTIC_REQUEST_PROGRAM
+    + r"""
+import hashlib,os
+from qdrant_client import QdrantClient
 q=QdrantClient(url=os.environ['QDRANT_URL'])
 ids=[]; offset=None
 try:
@@ -145,26 +160,26 @@ provider=health.get('vector_store') or ('qdrant' if health.get('qdrant') == 'rea
 print(json.dumps({'health':health.get('status'),'vector_store':provider,'model':model.get('active_named_vector'),'served_count':model.get('total_docs'),'qdrant_count':len(ids),'qdrant_id_digest':hashlib.sha256(','.join(map(str,sorted(ids))).encode()).hexdigest(),'search_urls':[x['url'] for x in search.get('results',[])]},sort_keys=True))
 q.close()
 """
+)
 
 
 def _semantic_write_program(documents: list[dict[str, str]]) -> str:
     payload = json.dumps(documents, separators=(",", ":"))
-    return f"""
-import json,urllib.request
-docs=json.loads({payload!r}); out=[]
-for doc in docs:
- req=urllib.request.Request('http://127.0.0.1:8003/index',data=json.dumps(doc).encode(),method='POST',headers={{'Content-Type':'application/json'}})
- with urllib.request.urlopen(req,timeout=180) as r: out.append(json.load(r))
-print(json.dumps(out))
+    return (
+        _SEMANTIC_REQUEST_PROGRAM
+        + f"""
+print(json.dumps([call('/index','POST',doc) for doc in json.loads({payload!r})]))
 """
+    )
 
 
 def _semantic_delete_program(point_id: int) -> str:
-    return f"""
-import json,urllib.request
-req=urllib.request.Request('http://127.0.0.1:8003/index/{point_id}',method='DELETE')
-with urllib.request.urlopen(req,timeout=60) as r: print(json.dumps(json.load(r)))
+    return (
+        _SEMANTIC_REQUEST_PROGRAM
+        + f"""
+print(json.dumps(call('/index/{point_id}','DELETE',timeout=60)))
 """
+    )
 
 
 def _wait_ready(candidate: Candidate, mode: str, timeout: float = 120) -> float:

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 from agent import auth
 from agent.app import groktocrawl_error_handler
@@ -176,6 +177,9 @@ async def test_app_preflight_is_optional_and_health_is_read_only(
     )
     monkeypatch.setenv("DURABLE_RESEARCH_POSTGRES_DSN", "fixture")
     monkeypatch.setenv("GROKTOCRAWL_MIGRATIONS", "auto")
+    monkeypatch.setattr(application, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth, "AUTH_ENABLED", True)
+    monkeypatch.setattr(auth, "API_KEY", "offline-health-fixture")
     migrate = AsyncMock(side_effect=PermissionError("hidden DSN"))
     monkeypatch.setattr(startup, "migrate", migrate)
     monkeypatch.setattr(
@@ -188,10 +192,14 @@ async def test_app_preflight_is_optional_and_health_is_read_only(
         api.state.task_tracker, "create_background_task", lambda coro: coro.close()
     )
     async with api.router.lifespan_context(api):
-        health = next(
-            r.endpoint for r in api.routes if getattr(r, "path", "") == "/health"
-        )
-        result = await health()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="http://agent.test"
+        ) as client:
+            response = await client.get(
+                "/health", headers={"X-API-Key": "offline-health-fixture"}
+            )
+        assert response.status_code == 200
+        result = response.json()
         if destination == "private":
             migrate.assert_awaited_once()
             assert migrate.await_args.kwargs == {"auto": True}

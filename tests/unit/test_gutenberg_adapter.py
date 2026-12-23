@@ -40,6 +40,7 @@ import zipfile
 from io import BytesIO
 from typing import Any
 
+import httpx
 import pytest
 from scraper.adapters import gutenberg
 from scraper.adapters.base import (
@@ -85,6 +86,13 @@ class _FakeResponse:
         self.status_code = status_code
         self.content = content
         self._json_data = json_data
+        self.headers = httpx.Headers()
+
+    async def aread(self) -> bytes:
+        return self.content
+
+    async def aclose(self) -> None:
+        pass
 
     @property
     def text(self) -> str:
@@ -132,7 +140,13 @@ class _FixtureSeam:
     async def __aexit__(self, *exc_info: object) -> None:
         return None
 
-    async def get(self, url: str, headers: Any = None) -> _FakeResponse:
+    def build_request(self, method, url, **kwargs):
+        return httpx.Request(method, url, **kwargs)
+
+    async def send(self, request, **_kwargs):
+        return await self.get(str(request.url), headers=request.headers)
+
+    async def get(self, url: str, headers: Any = None, **kwargs) -> _FakeResponse:
         self.requests.append(url)
         allowed = self.endpoint_urls()
         assert url in allowed, f"seam contacted an off-fixture endpoint: {url}"

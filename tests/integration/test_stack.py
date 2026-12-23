@@ -7,16 +7,21 @@ from pathlib import Path
 import httpx
 import pytest
 
+from common.service_auth import service_auth_headers
 from tests.outcome_governance import governed_skip
 
 logger = logging.getLogger(__name__)
 
 AGENT = os.getenv("AGENT_BASE_URL", "http://localhost:8080")
 SCRAPER = os.getenv("SCRAPER_BASE_URL", "http://localhost:8001")
+SCRAPER_HTTP = httpx.Client(headers=service_auth_headers("scraper"), trust_env=False)
 LLM = os.getenv("LLM_BASE_URL", "http://localhost:8011")
 TEST_SITE = os.getenv("TEST_SITE_BASE_URL", "http://localhost:8005")
 TIER3_SITE = os.getenv("TIER3_FIXTURE_BASE_URL", "http://localhost:8006")
 SEMANTIC = os.getenv("SEMANTIC_BASE_URL", "http://localhost:8003")
+
+
+SEMANTIC_HTTP = httpx.Client(headers=service_auth_headers("semantic"), trust_env=False)
 
 
 def _docker_available() -> bool:
@@ -72,7 +77,7 @@ def test_scraper_health_reports_playwright():
     the browser pipeline (Tier 3) is broken — the bug that the original
     ``playwright install-deps`` fix addressed.
     """
-    r = httpx.get(SCRAPER + "/health", timeout=30)
+    r = SCRAPER_HTTP.get(SCRAPER + "/health", timeout=30)
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok" or data["status"] == "degraded"
@@ -94,35 +99,21 @@ def test_scraper_falls_through_to_playwright():
     serves /dynamic with JS-rendered content ("Dynamic Content Loaded").
     A successful scrape proves the Playwright browser pipeline works.
     """
-    r = httpx.post(
+    r = SCRAPER_HTTP.post(
         SCRAPER + "/scrape", json={"url": TIER3_SITE + "/dynamic"}, timeout=120
     )
     payload = r.json()
-    if not payload["success"]:
-        logger.warning(
-            "Tier 3 scrape failed (expected in CI without fixture network): %s",
-            payload.get("error"),
-        )
-        return
-    logger.info(
-        "Tier 3 scrape succeeded (source=%s, %d chars)",
-        payload.get("data", {}).get("source", "?"),
-        len(payload.get("data", {}).get("markdown", "") or ""),
-    )
+    assert payload["success"], payload
+    assert payload["data"]["source"] == "browser-svc", payload
+    assert "Dynamic Content Loaded" in payload["data"]["markdown"], payload
 
 
-def test_health_endpoint_returns_per_dependency_checks():
-    """GET /health returns per-dependency probe results in the ``checks`` field."""
+def test_health_endpoint_reports_aggregate_status_without_diagnostics():
     r = httpx.get(AGENT + "/health", timeout=30)
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
-    assert "checks" in data
-    # Should probe all expected dependencies
-    for dep in ("valkey", "searxng", "scraper", "browser"):
-        assert dep in data["checks"], f"Missing check for {dep}"
-        assert "status" in data["checks"][dep], f"Missing status in {dep} check"
-        assert "latency_ms" in data["checks"][dep], f"Missing latency_ms in {dep} check"
+    assert set(data) <= {"status", "security"}
 
 
 def test_metrics_endpoint_returns_openmetrics():
@@ -152,7 +143,7 @@ def test_metrics_endpoint_returns_openmetrics():
     environment="minimal HTML fixture is not extractable",
 )
 def test_scraper_uses_llms_txt():
-    r = httpx.post(
+    r = SCRAPER_HTTP.post(
         SCRAPER + "/scrape", json={"url": "https://example.com"}, timeout=120
     )
     payload = r.json()
@@ -167,7 +158,7 @@ def test_scraper_uses_llms_txt():
 
 def test_scraper_uses_accept_markdown():
     # Disable llms.txt by targeting a page that doesn't match the llms.txt listing.
-    r = httpx.post(
+    r = SCRAPER_HTTP.post(
         SCRAPER + "/scrape", json={"url": TEST_SITE + "/pricing"}, timeout=120
     )
     payload = r.json()
@@ -660,7 +651,7 @@ def test_activity_multi_type():
 
 def test_scraper_meta_endpoint():
     """POST /scrape/meta returns meta tags from raw HTML."""
-    resp = httpx.post(
+    resp = SCRAPER_HTTP.post(
         SCRAPER + "/scrape/meta",
         json={"url": TEST_SITE + "/content/with-meta"},
         timeout=30,
@@ -677,7 +668,7 @@ def test_scraper_meta_endpoint():
 
 def test_scraper_meta_fallback_url():
     """POST /scrape/meta returns nulls for pages without meta tags."""
-    resp = httpx.post(
+    resp = SCRAPER_HTTP.post(
         SCRAPER + "/scrape/meta", json={"url": TEST_SITE + "/"}, timeout=30
     )
     assert resp.status_code == 200
@@ -771,7 +762,7 @@ CVEORG_URL = f"https://cve.org/CVERecord?id={CVE_KNOWN}"
 @pytest.mark.external
 def test_nvd_adapter_known_cve():
     """Known CVE detail page should return structured markdown via NVD adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": NVD_DETAIL}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": NVD_DETAIL}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -785,7 +776,9 @@ def test_nvd_adapter_known_cve():
 @pytest.mark.external
 def test_nvd_adapter_bare_cve_id():
     """Bare CVE ID (cve: prefix) should be handled by the NVD adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": f"cve:{CVE_KNOWN}"}, timeout=120)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": f"cve:{CVE_KNOWN}"}, timeout=120
+    )
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -795,7 +788,7 @@ def test_nvd_adapter_bare_cve_id():
 @pytest.mark.external
 def test_cveorg_adapter_known_cve():
     """Known CVE on cve.org should return structured markdown via CVE Program adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": CVEORG_URL}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": CVEORG_URL}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -819,7 +812,7 @@ CENSYS_IP = "https://search.censys.io/ipv4/8.8.8.8"
 @pytest.mark.external
 def test_shodan_adapter_public_host():
     """Shodan host page should be handled by the adapter (scrape fallback)."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": SHODAN_HOST}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": SHODAN_HOST}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -838,7 +831,7 @@ def test_shodan_adapter_public_host():
 )
 def test_shodan_adapter_source():
     """Shodan adapter source should be shodan-html (no API key in CI)."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": SHODAN_HOST}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": SHODAN_HOST}, timeout=120)
     payload = r.json()
     assert payload["success"] is True
     src = payload.get("data", {}).get("source", "")
@@ -855,7 +848,7 @@ def test_shodan_adapter_source():
 )
 def test_crtsh_adapter_domain():
     """CRT.sh domain lookup should return certificate data."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": CRTSH_DOMAIN}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": CRTSH_DOMAIN}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -866,7 +859,7 @@ def test_crtsh_adapter_domain():
 @pytest.mark.external
 def test_exploitdb_adapter_exploit():
     """Exploit-DB exploit page should return content via adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": EXPLOITDB_ID}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": EXPLOITDB_ID}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -876,7 +869,9 @@ def test_exploitdb_adapter_exploit():
 @pytest.mark.external
 def test_mitreattack_adapter_technique():
     """MITRE ATT&CK technique page should return content via STIX adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": MITRE_TECHNIQUE}, timeout=120)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": MITRE_TECHNIQUE}, timeout=120
+    )
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -895,7 +890,7 @@ def test_mitreattack_adapter_technique():
 )
 def test_abuseipdb_adapter_ip():
     """AbuseIPDB IP check should return content via adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": ABUSEIPDB_IP}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": ABUSEIPDB_IP}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -913,7 +908,7 @@ def test_abuseipdb_adapter_ip():
 )
 def test_censys_adapter_ip():
     """Censys IP page should be handled by the adapter (scrape fallback)."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": CENSYS_IP}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": CENSYS_IP}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -923,7 +918,7 @@ def test_censys_adapter_ip():
 @pytest.mark.external
 def test_virustotal_adapter_file():
     """VirusTotal file page should be handled by the adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": VT_FILE}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": VT_FILE}, timeout=120)
     payload = r.json()
     # VT returns 404 for empty hashes — that's fine, the adapter just falls through
     # In this case the generic tier handles it
@@ -932,14 +927,14 @@ def test_virustotal_adapter_file():
 
 def test_security_adapters_loaded():
     """All 10 security adapters should be registered at startup."""
-    r = httpx.get(SCRAPER + "/health", timeout=30)
+    r = SCRAPER_HTTP.get(SCRAPER + "/health", timeout=30)
     assert r.status_code == 200
 
 
 @pytest.mark.external
 def test_otx_adapter_indicator():
     """OTX indicator page should return content via adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": OTX_IP}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": OTX_IP}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -957,7 +952,7 @@ def test_otx_adapter_indicator():
 )
 def test_hibp_adapter_breach():
     """HIBP account page should return content via adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": HIBP_ACCOUNT}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": HIBP_ACCOUNT}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -967,7 +962,7 @@ def test_hibp_adapter_breach():
 @pytest.mark.external
 def test_vulncheck_adapter_cve():
     """VulnCheck CVE page should return content via adapter."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": VULNCHECK_CVE}, timeout=120)
+    r = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": VULNCHECK_CVE}, timeout=120)
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -1451,7 +1446,7 @@ def test_crawl_streaming_client_disconnect_safe():
 
 def _index(url: str, title: str, content: str, **extra) -> httpx.Response:
     """POST /index on semantic-svc."""
-    r = httpx.post(
+    r = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={"url": url, "title": title, "content": content, **extra},
         timeout=60,
@@ -1461,7 +1456,7 @@ def _index(url: str, title: str, content: str, **extra) -> httpx.Response:
 
 def _index_batch(pages: list[dict]) -> httpx.Response:
     """POST /index/batch on semantic-svc."""
-    r = httpx.post(
+    r = SEMANTIC_HTTP.post(
         SEMANTIC + "/index/batch",
         json={"pages": pages},
         timeout=60,
@@ -1592,7 +1587,9 @@ GUTENBERG_CACHE = "https://gutenberg.org/cache/epub/11/"
 @pytest.mark.external
 def test_gutenberg_adapter_known_book():
     """Known Gutenberg book returns structured markdown and separate metadata."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": GUTENBERG_ALICE}, timeout=180)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": GUTENBERG_ALICE}, timeout=180
+    )
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -1619,7 +1616,9 @@ def test_gutenberg_adapter_known_book():
 @pytest.mark.external
 def test_gutenberg_adapter_files_url():
     """Gutenberg /files/<id>/ URL pattern should also work."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": GUTENBERG_FILES}, timeout=180)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": GUTENBERG_FILES}, timeout=180
+    )
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -1629,7 +1628,9 @@ def test_gutenberg_adapter_files_url():
 @pytest.mark.external
 def test_gutenberg_adapter_cache_url():
     """Gutenberg /cache/epub/<id>/ URL pattern should also work."""
-    r = httpx.post(SCRAPER + "/scrape", json={"url": GUTENBERG_CACHE}, timeout=180)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": GUTENBERG_CACHE}, timeout=180
+    )
     payload = r.json()
     assert payload["success"] is True, payload.get("error")
     md = payload.get("data", {}).get("markdown", "")
@@ -1649,7 +1650,9 @@ def test_gutenberg_adapter_invalid_id():
     degraded-upstream outcome, and only require envelope shape when the
     body does parse.
     """
-    r = httpx.post(SCRAPER + "/scrape", json={"url": GUTENBERG_INVALID}, timeout=180)
+    r = SCRAPER_HTTP.post(
+        SCRAPER + "/scrape", json={"url": GUTENBERG_INVALID}, timeout=180
+    )
     try:
         payload = r.json()
     except ValueError:
@@ -1911,7 +1914,7 @@ def test_non_existent_browser_session_returns_404():
 
 def test_scrape_with_contents_extras():
     """POST /scrape with contents.extras returns extras data."""
-    r = httpx.post(
+    r = SCRAPER_HTTP.post(
         SCRAPER + "/scrape",
         json={
             "url": "https://example.com",
@@ -1928,7 +1931,7 @@ def test_scrape_with_contents_extras():
 
 def test_scrape_with_contents_compact_verbosity():
     """POST /scrape with contents.text.verbosity=compact returns short text."""
-    r = httpx.post(
+    r = SCRAPER_HTTP.post(
         SCRAPER + "/scrape",
         json={
             "url": "https://example.com",
@@ -2018,7 +2021,7 @@ def test_search_with_contents_summary():
 
 def test_scrape_contents_default_unchanged():
     """POST /scrape without contents should return same structure as before."""
-    r_no_contents = httpx.post(
+    r_no_contents = SCRAPER_HTTP.post(
         SCRAPER + "/scrape",
         json={"url": "https://example.com"},
         timeout=120,

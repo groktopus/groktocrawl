@@ -6,6 +6,8 @@ from typing import Any
 
 import httpx
 
+from common.service_auth import service_auth_headers
+
 logger = logging.getLogger(__name__)
 
 SEMANTIC_UNAVAILABLE = "Semantic service is unavailable"
@@ -31,7 +33,12 @@ class SemanticClient:
         if self._client is None:
             self._client = httpx.AsyncClient(
                 timeout=self.timeout_seconds,
-                headers={"User-Agent": "GroktoCrawl/0.6"},
+                follow_redirects=False,
+                trust_env=False,
+                headers={
+                    "User-Agent": "GroktoCrawl/0.6",
+                    **service_auth_headers("semantic"),
+                },
             )
         return self._client
 

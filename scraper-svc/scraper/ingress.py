@@ -10,11 +10,14 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from common.service_auth import SERVICE_AUTH_HEADER, service_authorized
+
 from .source_http import scraper_api_uds_client
 
 SCRAPER_SOCKET = os.environ.get("SCRAPER_API_SOCKET", "/run/scraper/app.sock")
 _ALLOWED = {
     ("GET", "/health"),
+    ("GET", "/metrics"),
     ("GET", "/ready/browser"),
     ("POST", "/scrape"),
     ("POST", "/scrape/meta"),
@@ -50,6 +53,12 @@ async def forward(path: str, request: Request):
     del path
     if (request.method, request.url.path) not in _ALLOWED or request.url.query:
         return JSONResponse({"detail": "not found"}, status_code=404)
+    if request.url.path != "/health" and not service_authorized(
+        "scraper", request.headers.get(SERVICE_AUTH_HEADER)
+    ):
+        return JSONResponse(
+            {"detail": "Invalid or missing service credential"}, status_code=401
+        )
 
     headers = {
         key: value

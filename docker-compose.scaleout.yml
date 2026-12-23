@@ -2,7 +2,6 @@
 # Requires Docker Compose >= 2.24.4. See docs/guides/scraper-scaleout.md.
 services:
   scraper-svc:
-    ports: !reset []
     # ADR-0089: one CPU entitlement and 16 browser lifecycles per replica.
     cpus: 1.0
     environment:
@@ -22,8 +21,6 @@ services:
     mem_limit: 128m
     cpus: 0.5
     pids_limit: 64
-    ports:
-      - "${SCRAPER_HOST_PORT:-8001}:8001"
     volumes:
       - ./deploy/scraper-gateway.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
     depends_on:

@@ -9,13 +9,18 @@ import json
 import logging
 import os
 import time
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
+from common.capture_destination import DestinationError
+from common.source_http import parse_source_url
 from common.stage_metrics import inc_counter, observe_elapsed
 from common.url import normalize_url
 
+from .operator_proxy import source_body_size
+from .public_source import PublicSourceClient
 from .settings import load_settings
-from .source_http import source_httpx_client
+from .source_content import is_binary_content_type as _is_binary_content_type
+from .source_http import SourceTransportConfigurationError
 
 logger = logging.getLogger(__name__)
 
@@ -32,30 +37,6 @@ SCRAPE_CACHE_STABLE_MULTIPLIER = _settings.scrape_cache_stable_multiplier
 SCRAPE_CACHE_VOLATILE_CAP = _settings.scrape_cache_volatile_cap
 
 _cache_client = None  # Module-level lazy singleton
-
-# ── Binary content-type detection ──────────────────────────────
-BINARY_TYPE_PREFIXES = ("image/", "audio/", "video/")
-BINARY_TYPE_EXACT = {
-    "application/pdf",
-    "application/epub+zip",
-    "application/zip",
-    "application/gzip",
-    "application/x-tar",
-    "application/x-rar-compressed",
-    "application/x-7z-compressed",
-    "application/vnd.android.package-archive",
-    "application/vnd.openxmlformats-officedocument",
-}
-
-
-def _is_binary_content_type(content_type: str) -> bool:
-    """Check if a Content-Type indicates binary content that shouldn't be parsed as HTML."""
-    if not content_type:
-        return False
-    ct = content_type.lower().split(";")[0].strip()
-    if ct in BINARY_TYPE_EXACT:
-        return True
-    return any(ct.startswith(p) for p in BINARY_TYPE_PREFIXES)
 
 
 def _derive_filename(url: str, content_type: str) -> str:
@@ -82,7 +63,9 @@ def _derive_filename(url: str, content_type: str) -> str:
     return f"{basename}{ext}" if basename else f"download{ext}"
 
 
-def _make_download_payload(url: str, content: bytes, content_type: str) -> dict:
+def _make_download_payload(
+    url: str, content: bytes, content_type: str, *, size: int | None = None
+) -> dict:
     """Build a download payload dict for binary content."""
     return {
         "markdown": "",
@@ -91,7 +74,7 @@ def _make_download_payload(url: str, content: bytes, content_type: str) -> dict:
         "download": {
             "filename": _derive_filename(url, content_type),
             "content_type": content_type,
-            "size": len(content),
+            "size": len(content) if size is None else size,
             "data_url": None,
         },
     }
@@ -114,10 +97,11 @@ def _normalize_url_for_cache(url: str) -> str:
 def _scrape_cache_key(url: str) -> str:
     """Build the Valkey key for a cached scrape result.
 
-    Key: scrape_cache:{sha256_hex_of_normalized_url}
+    Use a new digest namespace so results created before destination
+    validation cannot be served by the revised pipeline.
     """
     normalized = _normalize_url_for_cache(url)
-    digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256(f"guarded-source-v1\n{normalized}".encode()).hexdigest()
     return f"scrape_cache:{digest}"
 
 
@@ -184,7 +168,9 @@ def _migrate_legacy_cached_entry(cached: dict) -> None:
             cached.pop("source_html_size", None)
 
 
-async def _check_cache(url: str) -> dict | None:
+async def _check_cache(
+    url: str, *, source_client: PublicSourceClient | None = None
+) -> dict | None:
     """Check Valkey for a cached scrape result with freshness revalidation.
 
     For content from slow-scraping tiers (playwright, flare-solverr, browser-svc)
@@ -211,6 +197,19 @@ async def _check_cache(url: str) -> dict | None:
                 return None
 
             cached = json.loads(cached_raw)
+            destination = cached.get("_source_destination")
+            if source_client is not None:
+                await source_client.validate(url)
+            if destination and source_client is not None:
+                original, _ = parse_source_url(url)
+                final, _ = parse_source_url(destination)
+                source, target = urlsplit(original), urlsplit(final)
+                if original != final:
+                    await source_client.validate(
+                        final,
+                        allow_private=(source.scheme, source.netloc)
+                        == (target.scheme, target.netloc),
+                    )
             _migrate_legacy_cached_entry(cached)
             outcome = "hit"
             logger.info("Cache hit for %s (key=%s)", url, key)
@@ -224,7 +223,9 @@ async def _check_cache(url: str) -> dict | None:
             if source_tier in ("playwright", "flare-solverr", "browser-svc") and (
                 etag or last_modified
             ):
-                fresh, result = await _conditional_revalidate(url, etag, last_modified)
+                fresh, result = await _conditional_revalidate(
+                    url, etag, last_modified, source_client=source_client
+                )
                 if fresh:
                     # 304 — extend TTL and return cached content
                     new_ttl = _resolve_cache_ttl(url)
@@ -251,6 +252,9 @@ async def _check_cache(url: str) -> dict | None:
 
             # Fast tiers or no ETag/LM — return cached, caller handles revalidation
             return cached
+        except (DestinationError, SourceTransportConfigurationError):
+            outcome = "denied"
+            raise
         except Exception as e:
             outcome = "error"
             logger.debug("Cache read failed for %s: %s", url, e)
@@ -456,7 +460,11 @@ async def _set_cache(url: str, result: dict, prior_entry: dict | None = None) ->
 
 
 async def _conditional_revalidate(
-    url: str, etag: str | None, last_modified: str | None
+    url: str,
+    etag: str | None,
+    last_modified: str | None,
+    *,
+    source_client: PublicSourceClient | None = None,
 ) -> tuple[bool, dict | None]:
     """Send a conditional GET to check whether cached content is still fresh.
 
@@ -479,40 +487,30 @@ async def _conditional_revalidate(
         headers["If-Modified-Since"] = last_modified
 
     try:
-        async with source_httpx_client(
-            follow_redirects=True,
-            timeout=15,
-            headers=headers,
-        ) as client:
-            resp = await client.get(url)
-            if resp.status_code == 304:
-                return (True, None)
-            elif resp.status_code == 200:
-                # Extract content, prefer markdown-like output
-                ct = resp.headers.get("content-type", "")
-                if _is_binary_content_type(ct):
-                    result = _make_download_payload(url, resp.content, ct)
-                else:
-                    result = {
-                        "markdown": resp.text,
-                        "source": "revalidation",
-                        "url": url,
-                    }
-                # Store response headers for next revalidation round
-                new_etag = resp.headers.get("etag")
-                new_lm = resp.headers.get("last-modified")
-                if new_etag:
-                    result["etag"] = new_etag
-                if new_lm:
-                    result["last_modified"] = new_lm
-                return (False, result)
-            else:
-                logger.debug(
-                    "Unexpected revalidation status %d for %s",
-                    resp.status_code,
-                    url,
+        client = source_client or PublicSourceClient()
+        resp = await client.get(url, headers=headers)
+        if resp.status_code == 304:
+            return (True, None)
+        if resp.status_code == 200:
+            ct = resp.headers.get("content-type", "")
+            if _is_binary_content_type(ct):
+                result = _make_download_payload(
+                    url, resp.content, ct, size=source_body_size(resp)
                 )
-                return (False, None)
+            else:
+                result = {"markdown": resp.text, "source": "revalidation", "url": url}
+            result["_source_destination"] = str(resp.url or url)
+            new_etag = resp.headers.get("etag")
+            new_lm = resp.headers.get("last-modified")
+            if new_etag:
+                result["etag"] = new_etag
+            if new_lm:
+                result["last_modified"] = new_lm
+            return (False, result)
+        logger.debug("Unexpected revalidation status %d for %s", resp.status_code, url)
+        return (False, None)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as e:
         logger.debug("Revalidation failed for %s: %s", url, e)
         return (False, None)

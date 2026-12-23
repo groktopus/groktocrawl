@@ -11,6 +11,7 @@ import httpx
 import pytest
 from agent import auth, worker
 from agent.crawler import CrawlEngine
+from agent.discovery import DiscoveryClient
 from agent.job_execution import JobExecutionCoordinator
 from agent.routes.crawl import router
 from agent.scraper_client import ScraperClient
@@ -19,6 +20,7 @@ from agent.tasks import TaskTracker
 from fastapi import Depends, FastAPI
 
 from tests.service.test_crawl_audit_baseline import ROOT, Site
+from tests.service.test_crawl_audit_baseline import discovery_dns as discovery_dns
 from tests.service.test_job_execution_recovery import valkey_url as valkey_url
 
 
@@ -57,8 +59,8 @@ def audit_app(valkey_url, monkeypatch):
 
     def capture(self, *args, **kwargs):
         init(self, *args, **kwargs)
-        self._html_client = httpx.AsyncClient(
-            transport=httpx.MockTransport(state.site.origin), follow_redirects=True
+        self._html_client = DiscoveryClient(
+            transport=httpx.MockTransport(state.site.origin)
         )
 
     monkeypatch.setattr(CrawlEngine, "__init__", capture)

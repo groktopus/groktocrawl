@@ -11,14 +11,6 @@ from unittest.mock import MagicMock
 import pytest
 
 
-class _Session:
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-
 def _patch_common(monkeypatch, *, shielded: bool) -> None:
     import scraper.fetch as fetch
 
@@ -26,12 +18,11 @@ def _patch_common(monkeypatch, *, shielded: bool) -> None:
         fetch._settings, "scraper_private_url_allowlist", "example.test"
     )
     monkeypatch.setattr(fetch, "get_registry", lambda: MagicMock(_entries={}))
-    monkeypatch.setattr(fetch.curl_requests, "AsyncSession", lambda **_kw: _Session())
 
     async def allow(*_args, **_kwargs):
         return True, None
 
-    async def no_cache(_url):
+    async def no_cache(_url, **_kwargs):
         return None
 
     async def no_set_cache(*_args, **_kwargs):
@@ -43,7 +34,7 @@ def _patch_common(monkeypatch, *, shielded: bool) -> None:
     async def probe(_url, _client):
         return {
             "shielded": shielded,
-            "redirect_url": "https://example.test",
+            "redirect_url": _url,
             "is_binary": False,
             "is_empty": False,
             "status_code": 200,

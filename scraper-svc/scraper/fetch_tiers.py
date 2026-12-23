@@ -18,15 +18,14 @@ import logging
 import time
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
-from urllib.parse import urlparse
 
 import httpx
 
 from common.admission import AdmissionController
-from common.capture_destination import DestinationError
+from common.capture_destination import DestinationDeniedError, DestinationError
 from common.metrics import METRICS
 from common.stage_metrics import inc_counter, observe_elapsed
-from common.url import extract_domain, is_private_host, is_private_host_literal
+from common.url import extract_domain
 
 from .barrier import (
     BarrierInfo,
@@ -38,19 +37,18 @@ from .barrier import (
 from .browser_recovery import schedule_container_recycle
 from .cache import _is_binary_content_type, _make_download_payload
 from .fetch_quality import html_to_markdown
+from .operator_proxy import source_body_size
 from .playwright_retry import retry_transient
 from .process_health import (
     MIN_TASK_HEADROOM,
     launch_with_process_headroom,
     process_capacity,
 )
-from .proxy import _get_playwright_proxy
 from .public_source import PublicSourceClient
 from .settings import load_settings
 from .source_http import (
-    SourceDestinationPolicyUnavailableError,
-    capture_gateway_hostname_is_public,
-    protected_source_mode,
+    SourceTransportConfigurationError,
+    guarded_flare_control,
     trusted_control_base_url,
     trusted_control_httpx_client,
 )
@@ -225,31 +223,12 @@ def _observe_extraction(started: float) -> None:
 
 
 async def _is_private_url(url: str) -> tuple[bool, str]:
-    """Check if a URL targets a private/internal IP or hostname.
-
-    Returns (is_private, reason) tuple. Shared logic with browser-svc.
-
-    Delegates to the shared ``common.url.is_private_host``
-    for the actual check, then maps the boolean result back to the
-    ``(bool, str)`` tuple format.
-    """
-    parsed = urlparse(url)
-    hostname = parsed.hostname or ""
-    literal_policy = is_private_host_literal(hostname)
-    if literal_policy is not None:
-        return (True, "Private or internal URL") if literal_policy else (False, "")
-
-    if protected_source_mode():
-        try:
-            is_public = await capture_gateway_hostname_is_public(hostname)
-        except SourceDestinationPolicyUnavailableError:
-            # A missing/unavailable oracle never converts an unknown hostname
-            # into an allowed destination.
-            logger.warning("Capture gateway destination policy is unavailable")
-            raise
-        return (False, "") if is_public else (True, "Private or internal URL")
-
-    return (True, "Private or internal URL") if is_private_host(url) else (False, "")
+    """Apply the same strict preflight used before a source connection."""
+    try:
+        await PublicSourceClient().validate(url)
+    except DestinationDeniedError:
+        return True, "Private or internal URL"
+    return False, ""
 
 
 # asyncio inherits this request flag across proxy retries and lifecycle tasks.
@@ -826,18 +805,23 @@ async def _playwright_fetch_unbounded(
     return None
 
 
-async def fetch_via_llms_txt(url: str, client: httpx.AsyncClient) -> dict | None:
+async def fetch_via_llms_txt(url: str, client: PublicSourceClient) -> dict | None:
     """Tier 1: Check for /llms.txt at the site root."""
     llms_url = f"{extract_domain(url, include_scheme=True)}/llms.txt"
     try:
-        resp = await client.get(llms_url, allow_redirects=True, timeout=10)  # type: ignore[call-arg]
+        resp = await client.get(llms_url, timeout=10)
         if (
             resp.status_code == 200
             and resp.text.strip()
             and (_looks_like_markdown(resp.text) or resp.text.strip().startswith("#"))
         ):
             logger.info("Tier 1 hit: /llms.txt at %s", llms_url)
-            result = {"markdown": resp.text, "source": "llms.txt", "url": llms_url}
+            result = {
+                "markdown": resp.text,
+                "source": "llms.txt",
+                "url": llms_url,
+                "_source_destination": str(resp.url or llms_url),
+            }
             # Pass through ETag/Last-Modified for intelligent caching
             etag = resp.headers.get("etag")
             lm = resp.headers.get("last-modified")
@@ -846,31 +830,39 @@ async def fetch_via_llms_txt(url: str, client: httpx.AsyncClient) -> dict | None
             if lm:
                 result["last_modified"] = lm
             return result
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as e:
         logger.debug("Tier 1 miss for %s: %s", llms_url, e)
     return None
 
 
 async def fetch_via_content_negotiation(
-    url: str, client: httpx.AsyncClient | PublicSourceClient
+    url: str, client: PublicSourceClient
 ) -> dict | None:
     """Tier 2: Request with Accept: text/markdown header.
 
     Also checks for binary content types and short-circuits to a download payload.
     """
     try:
-        resp = await client.get(  # type: ignore[call-arg]
+        resp = await client.get(
             url,
             headers={"Accept": "text/markdown, text/plain;q=0.9, */*;q=0.8"},
             allow_redirects=True,
             timeout=15,
         )
         if resp.status_code == 200:
+            destination = str(getattr(resp, "url", None) or url)
             # Check for binary content first
             ct = resp.headers.get("content-type", "")
             if _is_binary_content_type(ct):
                 logger.info("Tier 2 binary hit: %s (%s)", url, ct)
-                return _make_download_payload(url, resp.content, ct)
+                return {
+                    **_make_download_payload(
+                        url, resp.content, ct, size=source_body_size(resp)
+                    ),
+                    "_source_destination": destination,
+                }
             # Standard markdown detection
             if _looks_like_markdown(resp.text):
                 logger.info("Tier 2 hit: content negotiation for %s", url)
@@ -878,6 +870,7 @@ async def fetch_via_content_negotiation(
                     "markdown": resp.text,
                     "source": "content-negotiation",
                     "url": url,
+                    "_source_destination": destination,
                 }
                 # Pass through ETag/Last-Modified for intelligent caching
                 etag = resp.headers.get("etag")
@@ -901,6 +894,7 @@ async def fetch_via_content_negotiation(
                         "markdown": markdown,
                         "source": "content-negotiation",
                         "url": url,
+                        "_source_destination": destination,
                         # Volume gate input: lets the quality assessment flag
                         # anomalously thin output relative to the source (#587).
                         # Stored as a native int — consumers read it directly.
@@ -920,7 +914,7 @@ async def fetch_via_content_negotiation(
                     if lm:
                         result["last_modified"] = lm
                     return result
-    except DestinationError:
+    except (DestinationError, SourceTransportConfigurationError):
         raise
     except Exception as e:
         logger.debug("Tier 2 miss for %s: %s", url, e)
@@ -928,79 +922,14 @@ async def fetch_via_content_negotiation(
 
 
 async def fetch_via_playwright(url: str) -> dict | None:
-    """Tier 3: Render with stealth Playwright, then extract main content.
-
-    Uses the same stealth configuration as browser-svc to avoid headless
-    detection by Substack, Cloudflare JS challenges, and similar mechanisms.
-
-    Implements fail-open proxy retry: if proxy is configured and unreachable,
-    retries without proxy and logs a WARN. Proxy identity is logged per-scrape
-    so operators can distinguish "proxy returned garbage" from "site changed".
-
-    This requires playwright and chromium to be installed.
-    Falls back gracefully if playwright is not available.
-    """
-    # In protected capture mode, never run page JavaScript in the scraper
-    # process: it shares application/control connectivity. Delegate the same
-    # navigation through the isolated browser renderer instead.
-    if protected_source_mode():
-        return await _fetch_via_browser_svc(url)
-
-    try:
-        pw_proxy = _get_playwright_proxy()
-
-        # Try with proxy first — wrap in its own try/except so exceptions
-        # from unreachable proxies trigger the fail-open retry rather than
-        # falling through to the generic "Tier 3 miss" handler
-        try:
-            result = await _playwright_fetch_with_proxy(url, pw_proxy)
-        except Exception as e:
-            if pw_proxy is None:
-                raise  # re-raise so outer handler can classify as browser_error
-            logger.warning(
-                "Proxy (%s) failed for %s: %s",
-                pw_proxy.get("server", "unknown"),
-                url,
-                e,
-            )
-            result = None
-
-        if result is not None:
-            return result
-
-        # Fail-open: if proxy was configured, retry without it
-        if pw_proxy:
-            proxy_identity = pw_proxy.get("server", "unknown")
-            logger.warning(
-                "Proxy (%s) unreachable or failed for %s — retrying without proxy (fail-open)",
-                proxy_identity,
-                url,
-            )
-            result = await _playwright_fetch_with_proxy(url, None)
-            if result is not None:
-                result["_proxy_failover"] = True
-                result["_proxy_identity"] = proxy_identity
-                return result
-    except ImportError:
-        logger.warning("Playwright not installed; skipping Tier 3")
-    except Exception as e:
-        error_str = str(e)
-        # Classify known Playwright crash signatures
-        if "page is navigating" in error_str or "scrollheight" in error_str.lower():
-            logger.warning("Tier 3 browser crash for %s: %s", url, e)
-            return {
-                "error": f"Browser error: {error_str}",
-                "error_type": "browser_error",
-                "markdown": "",
-                "source": "playwright-error",
-                "url": url,
-            }
-        logger.warning("Tier 3 miss for %s: %s", url, e)
-    return None
+    """Render in the browser service behind the guarded renderer boundary."""
+    return await _fetch_via_browser_svc(url)
 
 
 async def fetch_via_flaresolverr(url: str) -> dict | None:
-    """Use the configured FlareSolverr; classify its document before text gates."""
+    """Use the isolated FlareSolverr control plane and guarded renderer."""
+    if not guarded_flare_control():
+        return None
     try:
         flare_url = trusted_control_base_url(FLARE_SOLVERR_URL, "flare")
         async with trusted_control_httpx_client(service="flare", timeout=60) as client:
@@ -1083,11 +1012,41 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                 },
             )
             navigation = nav_resp.json()
+            navigation_result = navigation.get("result") or {}
+            gateway_status = navigation_result.get("capture_egress_error")
+            policy_code = navigation.get("error_code")
+            if (
+                gateway_status == 403
+                or nav_resp.status_code == 403
+                or (
+                    nav_resp.status_code == 400
+                    and navigation.get("detail")
+                    == "Navigation to private or internal destination blocked"
+                )
+            ):
+                policy_code = "PRIVATE_URL_BLOCKED"
+            elif type(gateway_status) is int and gateway_status >= 400:
+                policy_code = "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE"
+            if policy_code in {
+                "PRIVATE_URL_BLOCKED",
+                "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+            }:
+                return {
+                    "error": (
+                        "Private or internal URL"
+                        if policy_code == "PRIVATE_URL_BLOCKED"
+                        else "Source destination validation is temporarily unavailable"
+                    ),
+                    "error_code": policy_code,
+                    "markdown": "",
+                    "source": "blocked",
+                    "url": url,
+                }
             if not navigation.get("success"):
                 logger.warning("Browser-svc navigation failed for %s", url)
                 return _fallback_failure(url, "browser-svc", "extraction_failed")
-            navigation_result = navigation.get("result") or {}
             navigation_status = navigation_result.get("http_status")
+            destination = str(navigation_result.get("url") or url)
             # Get page content (HTML)
             content_resp = await client.post(
                 f"{browser_svc_url}/browsers/{session_id}/execute",
@@ -1176,6 +1135,8 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": text,
                         "source": "browser-svc",
                         "url": url,
+                        "_source_destination": destination,
+                        "raw_html_start": html[:50000] if html else "",
                         **hints,
                     }
 
@@ -1226,6 +1187,8 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                         "markdown": markdown,
                         "source": "browser-svc",
                         "url": url,
+                        "_source_destination": destination,
+                        "raw_html_start": html[:50000],
                         **hints,
                     }
 
@@ -1255,27 +1218,35 @@ async def _get_browser_page_content(
     browser_svc_url: str, session_id: str, hints: dict | None = None
 ) -> str | None:
     """Get the full page HTML from a browser-svc session via executeScript."""
+    html_script = "document.documentElement.outerHTML"
+    scripts = (_IMAGE_SNAPSHOT, html_script) if hints is not None else (html_script,)
     try:
         async with trusted_control_httpx_client(
             service="browser", timeout=15
         ) as client:
-            resp = await client.post(
-                f"{browser_svc_url}/browsers/{session_id}/execute",
-                json={
-                    "action": "executeScript",
-                    "script": _IMAGE_SNAPSHOT
-                    if hints is not None
-                    else "document.documentElement.outerHTML",
-                },
-            )
-            if resp.json().get("success"):
-                value = resp.json()["result"].get("script_result", "")
-                if hints is not None and isinstance(value, dict):
+            for script in scripts:
+                try:
+                    response = await client.post(
+                        f"{browser_svc_url}/browsers/{session_id}/execute",
+                        json={"action": "executeScript", "script": script},
+                    )
+                    data = response.json()
+                    if not data.get("success"):
+                        continue
+                    value = data["result"].get("script_result")
+                except Exception:
+                    continue
+                if (
+                    hints is not None
+                    and script == _IMAGE_SNAPSHOT
+                    and isinstance(value, dict)
+                ):
                     html = value.get("html")
-                    if isinstance(html, str):
+                    if isinstance(html, str) and html:
                         hints.update(_image_hints(value, html))
                         return html
-                return value if isinstance(value, str) else None
+                elif script == html_script and isinstance(value, str):
+                    return value
     except Exception:
         pass
     return None

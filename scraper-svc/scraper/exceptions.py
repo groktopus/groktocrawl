@@ -33,6 +33,17 @@ class InvalidRequestError(GroktoCrawlError):
     detail = "Invalid request"
 
 
+class PrivateURLBlockedError(InvalidRequestError):
+    error_code = "PRIVATE_URL_BLOCKED"
+    detail = "Private or internal URL"
+
+
+class SourceResponseLimitError(GroktoCrawlError):
+    status_code = 413
+    error_code = "SOURCE_RESPONSE_TOO_LARGE"
+    detail = "The source proxy returned more text than the configured limit"
+
+
 class DestinationValidationUnavailableError(GroktoCrawlError):
     status_code = 503
     error_code = "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE"

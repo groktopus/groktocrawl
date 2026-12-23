@@ -11,8 +11,11 @@ import time
 
 import httpx
 
+from common.service_auth import service_auth_headers
+
 AGENT = os.getenv("AGENT_BASE_URL", "http://agent-svc:8080")
 SEMANTIC = os.getenv("SEMANTIC_BASE_URL", "http://semantic-svc:8003")
+SEMANTIC_HTTP = httpx.Client(headers=service_auth_headers("semantic"), trust_env=False)
 
 
 def wait_for(url: str, path: str = "/health", timeout_s: int = 120):
@@ -34,7 +37,7 @@ def wait_for(url: str, path: str = "/health", timeout_s: int = 120):
 
 def test_embed_endpoint_returns_1024_dim_vectors():
     """POST /embed returns L2-normalized 1024-dim BGE-M3 vectors."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/embed",
         json={"input": ["hello world", "test sentence"]},
         timeout=120,
@@ -52,7 +55,7 @@ def test_embed_endpoint_returns_1024_dim_vectors():
 
 def test_rerank_endpoint_ranks_relevant_higher():
     """POST /rerank puts relevant documents before irrelevant ones."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/rerank",
         json={
             "query": "machine learning algorithms",
@@ -140,7 +143,7 @@ def test_hybrid_retrieval_mode_returns_results():
 def test_index_endpoint_stores_and_retrieves():
     """Index a page, then search for it by semantic similarity."""
     # Index a distinctive test page
-    idx_resp = httpx.post(
+    idx_resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://fixture.test/unique-page-9944",
@@ -159,7 +162,7 @@ def test_index_endpoint_stores_and_retrieves():
     assert "url_hash" in idx_data
 
     # Search for it with a semantically related query
-    search_resp = httpx.post(
+    search_resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/search/vector",
         json={"query": "quantum algorithms for consensus", "limit": 3},
         timeout=120,
@@ -176,7 +179,7 @@ def test_index_endpoint_stores_and_retrieves():
 
 def test_index_stats_reports_counts():
     """GET /index/stats returns total_docs and max_docs."""
-    resp = httpx.get(SEMANTIC + "/index/stats", timeout=30)
+    resp = SEMANTIC_HTTP.get(SEMANTIC + "/index/stats", timeout=30)
     assert resp.status_code == 200
     data = resp.json()
     assert data["total_docs"] >= 1  # at least our test page
@@ -186,7 +189,7 @@ def test_index_stats_reports_counts():
 def test_delete_index_removes_page():
     """DELETE /index/{url_hash} removes a page from the index."""
     # Index a page
-    idx_resp = httpx.post(
+    idx_resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://fixture.test/delete-me-7721",
@@ -198,12 +201,12 @@ def test_delete_index_removes_page():
     url_hash = idx_resp.json()["url_hash"]
 
     # Delete it
-    del_resp = httpx.delete(SEMANTIC + f"/index/{url_hash}", timeout=30)
+    del_resp = SEMANTIC_HTTP.delete(SEMANTIC + f"/index/{url_hash}", timeout=30)
     assert del_resp.status_code == 200
     assert del_resp.json()["status"] == "deleted"
 
     # Verify it's gone
-    search_resp = httpx.post(
+    search_resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/search/vector",
         json={"query": "temporary page", "limit": 5},
         timeout=120,
@@ -219,7 +222,7 @@ def test_delete_index_removes_page():
 def test_vector_retrieval_mode_queries_qdrant():
     """Vector mode queries Qdrant without SearXNG."""
     # First, index content via semantic-svc so there's something to find
-    httpx.post(
+    SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://fixture.test/vector-test-3321",
@@ -275,7 +278,7 @@ def test_reindex_same_url_updates_not_duplicates():
     url = "https://fixture.test/reindex-test-5588"
 
     # Index twice with different content
-    httpx.post(
+    SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": url,
@@ -285,7 +288,7 @@ def test_reindex_same_url_updates_not_duplicates():
         timeout=120,
     )
 
-    httpx.post(
+    SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": url,
@@ -296,7 +299,7 @@ def test_reindex_same_url_updates_not_duplicates():
     )
 
     # Search — should find the page but not twice
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/search/vector",
         json={
             "query": "graph theory and networks",

@@ -52,7 +52,33 @@ def test_constrained_host_compose_contract():
     agent_dependencies = compose["services"]["agent-svc"].get("depends_on", {})
     assert "semantic-svc" not in agent_dependencies
 
-    for service_name in ("scraper-svc", "browser-svc", "flare-solverr"):
+    guarded_flare = {
+        "flare-renderer-svc",
+        "flare-control-svc",
+        "flare-control-socket-init",
+    }
+    assert guarded_flare.isdisjoint(default_services)
+    for profile in ("flare-solverr", "protected-flare"):
+        assert guarded_flare.issubset(_services_for_profiles(compose, {profile}))
+    assert compose["services"]["flare-control-svc"]["network_mode"] == "none"
+    assert set(compose["services"]["flare-renderer-svc"]["networks"]) == {
+        "capture_flare"
+    }
+    assert compose["networks"]["capture_flare"]["internal"] is True
+    assert "ipam" not in compose["networks"]["capture_flare"]
+    assert compose["services"]["capture-egress-svc"]["networks"]["capture_flare"] == {}
+    assert (
+        compose["services"]["flare-renderer-svc"]["environment"][
+            "FLARE_CAPTURE_PROXY_URL"
+        ]
+        == "http://capture-egress-svc:8080"
+    )
+    for service_name in (
+        "scraper-svc",
+        "browser-svc",
+        "flare-renderer-svc",
+        "flare-control-svc",
+    ):
         service = compose["services"][service_name]
         assert service["mem_limit"]
         assert service["cpus"]

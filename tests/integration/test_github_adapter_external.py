@@ -14,7 +14,10 @@ import os
 import httpx
 import pytest
 
+from common.service_auth import service_auth_headers
+
 SCRAPER = os.getenv("SCRAPER_BASE_URL", "http://localhost:8001")
+SCRAPER_HTTP = httpx.Client(headers=service_auth_headers("scraper"), trust_env=False)
 GITHUB_REPO = "https://github.com/groktopus/groktocrawl"
 GITHUB_ISSUE = "https://github.com/groktopus/groktocrawl/issues/1"
 
@@ -38,7 +41,7 @@ def _failure_category(
 def _scrape_github_probe(url: str, label: str) -> tuple[str, str, int, str]:
     """Fetch one GitHub URL and retain bounded failure diagnostics."""
     try:
-        response = httpx.post(SCRAPER + "/scrape", json={"url": url}, timeout=15)
+        response = SCRAPER_HTTP.post(SCRAPER + "/scrape", json={"url": url}, timeout=15)
     except Exception as exc:
         pytest.fail(f"{label}: {_failure_category(None, '', exc)}: {exc}")
 

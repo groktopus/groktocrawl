@@ -28,9 +28,12 @@ import time
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
+from common.capture_destination import DestinationError
+
 from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
     source_httpx_client,
-    source_httpx_sync_client,
     trusted_control_base_url,
     trusted_control_httpx_client,
 )
@@ -56,7 +59,7 @@ _VANITY_CACHE: dict[str, tuple[float, bool]] = {}
 _VANITY_CACHE_TTL = 3600  # 1 hour
 
 
-def _is_substack_origin(origin: str) -> bool:
+async def _is_substack_origin(origin: str) -> bool:
     """Check whether *origin* hosts a Substack publication.
 
     Probes ``{origin}/feed`` and looks for the Substack generator tag.
@@ -77,13 +80,15 @@ def _is_substack_origin(origin: str) -> bool:
     # Probe via RSS feed
     feed_url = f"{origin}/feed"
     try:
-        with source_httpx_sync_client(timeout=8, follow_redirects=True) as client:
-            resp = client.get(feed_url)
+        async with source_httpx_client(timeout=8) as client:
+            resp = await source_get(client, feed_url)
         if resp.status_code == 200 and "Substack" in resp.text:
             # Quick check: look for <generator>Substack</generator>
             if re.search(r"<generator[^>]*>Substack<", resp.text):
                 _VANITY_CACHE[origin] = (now + _VANITY_CACHE_TTL, True)
                 return True
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception:
         logger.debug("Substack probe failed for %s", feed_url)
 
@@ -162,8 +167,9 @@ async def _fetch_feed(origin: str) -> str | None:
     """Fetch the RSS feed XML from *origin*/feed."""
     feed_url = _feed_url_for(origin)
     try:
-        async with source_httpx_client(timeout=15, follow_redirects=True) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 feed_url,
                 headers={
                     "User-Agent": (
@@ -176,6 +182,8 @@ async def _fetch_feed(origin: str) -> str | None:
             if resp.status_code == 200:
                 return resp.text
             logger.debug("Feed fetch returned %d for %s", resp.status_code, feed_url)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Feed fetch failed for %s: %s", feed_url, exc)
     return None
@@ -219,8 +227,9 @@ def _rss_content_to_markdown(html_content: str) -> str:
 async def _fetch_via_readability(url: str) -> str | None:
     """Fallback: fetch the page HTML and extract via readability-lxml."""
     try:
-        async with source_httpx_client(timeout=15, follow_redirects=True) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": (
@@ -235,6 +244,8 @@ async def _fetch_via_readability(url: str) -> str | None:
 
             html = resp.text
             return _rss_content_to_markdown(html)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Readability fetch failed for %s: %s", url, exc)
     return None
@@ -247,7 +258,9 @@ async def _fetch_via_browser(url: str, ctx: AdapterContext) -> str | None:
     )
     session_id = None
     try:
-        async with trusted_control_httpx_client(service="browser", timeout=45) as client:
+        async with trusted_control_httpx_client(
+            service="browser", timeout=45
+        ) as client:
             # Create session
             create_resp = await client.post(
                 f"{browser_svc_url}/browsers",
@@ -289,7 +302,9 @@ async def _fetch_via_browser(url: str, ctx: AdapterContext) -> str | None:
     finally:
         if session_id:
             try:
-                async with trusted_control_httpx_client(service="browser", timeout=5) as c:
+                async with trusted_control_httpx_client(
+                    service="browser", timeout=5
+                ) as c:
                     await c.delete(f"{browser_svc_url}/browsers/{session_id}")
             except Exception as e:
                 logger.debug("Session cleanup failed for %s: %s", url, e)
@@ -319,7 +334,7 @@ class SubstackAdapter(SiteAdapter):
         """Fast pre-check: only handle URLs on Substack origins."""
         parsed = urlparse(url)
         origin = f"{parsed.scheme}://{parsed.hostname}" if parsed.hostname else url
-        return _is_substack_origin(origin)
+        return await _is_substack_origin(origin)
 
     async def scrape(self, url: str, ctx: AdapterContext) -> AdapterResult:
         logger.info("Substack adapter: url=%s", url)

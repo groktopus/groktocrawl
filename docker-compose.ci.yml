@@ -1,5 +1,7 @@
 # CI only: build application images locally and replace live search with its fixture.
 services:
+  service-auth-init:
+    image: groktocrawl-x-ci/scraper-svc:checkout
   llm-svc:
     image: groktocrawl-x-ci/llm-svc:checkout
   test-site:
@@ -12,6 +14,16 @@ services:
     image: groktocrawl-x-ci/scraper-svc:checkout
   browser-svc:
     image: groktocrawl-x-ci/browser-svc:checkout
+  browser-renderer-svc:
+    image: groktocrawl-x-ci/browser-svc:checkout
+  capture-egress-svc:
+    image: groktocrawl-x-ci/capture-egress-svc:checkout
+  flare-renderer-svc:
+    image: groktocrawl-x-ci/flare-renderer-svc:checkout
+  flare-control-svc:
+    image: groktocrawl-x-ci/flare-control-svc:checkout
+  flare-control-socket-init:
+    image: groktocrawl-x-ci/flare-control-svc:checkout
   semantic-svc:
     image: groktocrawl-x-ci/semantic-svc:checkout
   agent-svc:
@@ -42,6 +54,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
 volumes:
   hf-cache:
     external: false

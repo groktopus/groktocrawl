@@ -1,14 +1,14 @@
 """Regression tests for the GitHub adapter's fallback boundaries."""
 
 import asyncio
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from scraper.adapters import github
 
 
-class _RateLimitedClient:
+class _ReadmeFixtureClient:
     def __init__(self):
         self.urls = []
 
@@ -18,39 +18,39 @@ class _RateLimitedClient:
     async def __aexit__(self, *args):
         return None
 
-    async def get(self, url, headers):
+    def build_request(self, method, url, **kwargs):
+        return httpx.Request(method, url, **kwargs)
+
+    async def send(self, request, **_kwargs):
+        return await self.get(str(request.url), headers=request.headers)
+
+
+class _RateLimitedClient(_ReadmeFixtureClient):
+    async def get(self, url, headers, **kwargs):
         self.urls.append(url)
-        return SimpleNamespace(status_code=429, text="", content=b"")
+        return httpx.Response(429)
 
 
-class _ReadmeVariantClient:
+class _ReadmeVariantClient(_ReadmeFixtureClient):
     def __init__(self, filename, branch=None):
+        super().__init__()
         self.filename = filename
         self.branch = branch
-        self.urls = []
 
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *args):
-        return None
-
-    async def get(self, url, headers):
+    async def get(self, url, headers, **kwargs):
         self.urls.append(url)
         if url.endswith(f"/{self.filename}") and (
             self.branch is None or f"/{self.branch}/" in url
         ):
-            return SimpleNamespace(
-                status_code=200, text="README variant content", content=b"README"
-            )
-        return SimpleNamespace(status_code=404, text="", content=b"")
+            return httpx.Response(200, text="README variant content")
+        return httpx.Response(404)
 
 
 class _DeadlineClient(_ReadmeVariantClient):
-    async def get(self, url, headers):
+    async def get(self, url, headers, **kwargs):
         self.urls.append(url)
         await asyncio.sleep(0)
-        return SimpleNamespace(status_code=404, text="", content=b"")
+        return httpx.Response(404)
 
 
 @pytest.mark.asyncio
@@ -112,7 +112,7 @@ async def test_raw_readme_finds_nonstandard_filename(monkeypatch, filename):
     assert result == {
         "markdown": "README variant content",
         "source": "github-raw-readme",
-        "metadata": {"file": filename, "size": 6},
+        "metadata": {"file": filename, "size": len(b"README variant content")},
     }
     assert client.urls[-1].endswith(f"/main/{filename}")
 

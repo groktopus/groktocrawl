@@ -450,3 +450,46 @@ def test_control_server_bounds_concurrency_and_releases_slots(monkeypatch):
     assert accepted == [requests[0], requests[1], requests[3]]
     server.process_request_thread(requests[1], ("local", 1))
     server.process_request_thread(requests[3], ("local", 1))
+
+
+def test_standard_flare_pins_one_directly_attached_gateway(monkeypatch):
+    routes = (
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        "eth0 000017AC 00000000 0001 0 0 0 0000FFFF 0 0 0\n"
+        "eth0 00000000 010017AC 0003 0 0 0 00000000 0 0 0\n"
+    )
+    monkeypatch.setattr(PROXY_CONTRACT.Path, "read_text", lambda _: routes)
+
+    def address(host, port, *, type):
+        assert (host, port, type) == ("capture-egress-svc", 8080, socket.SOCK_STREAM)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.23.0.4", 8080))]
+
+    monkeypatch.setattr(PROXY_CONTRACT.socket, "getaddrinfo", address)
+    assert PROXY_CONTRACT.resolve_compose_gateway() == "172.23.0.4"
+
+
+@pytest.mark.parametrize(
+    "peers",
+    [
+        ["172.23.0.4", "172.23.0.5"],
+        ["172.24.0.4"],
+        ["127.0.0.1"],
+        ["8.8.8.8"],
+        ["fd00::4"],
+    ],
+)
+def test_standard_flare_refuses_ambiguous_or_off_link_gateway(monkeypatch, peers):
+    route = (
+        "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+        "eth0 000017AC 00000000 0001 0 0 0 0000FFFF 0 0 0\n"
+    )
+    monkeypatch.setattr(PROXY_CONTRACT.Path, "read_text", lambda _: route)
+    monkeypatch.setattr(
+        PROXY_CONTRACT.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (peer, 8080)) for peer in peers
+        ],
+    )
+    with pytest.raises(ValueError):
+        PROXY_CONTRACT.resolve_compose_gateway()

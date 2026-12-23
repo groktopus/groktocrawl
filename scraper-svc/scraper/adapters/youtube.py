@@ -24,8 +24,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from common.capture_destination import DestinationError
+
 from ..source_http import (
-    capture_egress_proxy_url,
+    SourceTransportConfigurationError,
+    downloader_egress_proxy_url,
     source_httpx_client,
     source_requests_session,
     trusted_control_base_url,
@@ -149,6 +152,8 @@ async def _fetch_oembed(video_id: str) -> dict:
             if resp.status_code == 200:
                 return resp.json()
             logger.debug("oEmbed returned %d for video %s", resp.status_code, video_id)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("oEmbed failed for video %s: %s", video_id, exc)
     return {}
@@ -267,6 +272,8 @@ async def _fetch_description(video_id: str) -> str | None:
                     )
                     return desc
 
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Description fetch failed for %s: %s", video_id, exc)
 
@@ -330,12 +337,10 @@ async def _fetch_transcript(video_id: str) -> _TranscriptFetch | None:
 
         def _get_transcript():
             http_client = source_requests_session()
+            if http_client is None:
+                return None
             try:
-                api = (
-                    YouTubeTranscriptApi(http_client=http_client)
-                    if http_client is not None
-                    else YouTubeTranscriptApi()
-                )
+                api = YouTubeTranscriptApi(http_client=http_client)
                 _YOUTUBE_GATE.wait()
                 transcripts = list(api.list(video_id))
 
@@ -388,8 +393,7 @@ async def _fetch_transcript(video_id: str) -> _TranscriptFetch | None:
                         )
                 return None
             finally:
-                if http_client is not None:
-                    http_client.close()
+                http_client.close()
 
         transcript = await asyncio.to_thread(_get_transcript)
         if transcript:
@@ -412,6 +416,9 @@ async def _fetch_transcript_via_ytdlp(video_id: str) -> _TranscriptFetch | None:
     """Fetch English auto-captions when the transcript API omits translation metadata."""
     import asyncio
 
+    proxy_url = downloader_egress_proxy_url()
+    if proxy_url is None:
+        return None
     try:
         import yt_dlp
     except ImportError:
@@ -435,12 +442,8 @@ async def _fetch_transcript_via_ytdlp(video_id: str) -> _TranscriptFetch | None:
                 "subtitleslangs": ["en"],
                 "subtitlesformat": "vtt",
                 "outtmpl": output,
+                "proxy": proxy_url,
             }
-            proxy_url = capture_egress_proxy_url()
-            if proxy_url is not None:
-                # Explicit yt-dlp proxy configuration suppresses its fallback
-                # to process environment proxies and routes every request here.
-                options["proxy"] = proxy_url
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(
                     f"https://www.youtube.com/watch?v={video_id}", download=True
@@ -504,7 +507,9 @@ async def _fetch_via_browser(
     )
     session_id = None
     try:
-        async with trusted_control_httpx_client(service="browser", timeout=30) as client:
+        async with trusted_control_httpx_client(
+            service="browser", timeout=30
+        ) as client:
             # Create session
             create_resp = await client.post(
                 f"{browser_svc_url}/browsers",
@@ -584,7 +589,9 @@ async def _fetch_via_browser(
     finally:
         if session_id:
             try:
-                async with trusted_control_httpx_client(service="browser", timeout=5) as c:
+                async with trusted_control_httpx_client(
+                    service="browser", timeout=5
+                ) as c:
                     await c.delete(f"{browser_svc_url}/browsers/{session_id}")
             except Exception as e:
                 logger.debug("Session cleanup failed for %s: %s", url, e)

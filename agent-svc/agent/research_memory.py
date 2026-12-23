@@ -31,6 +31,7 @@ import httpx
 from redis import Redis
 
 from common.metrics import METRICS
+from common.service_auth import service_auth_headers
 from common.stage_metrics import inc_counter, observe_elapsed, set_gauge
 
 from .research_cache_metrics import record_rejection
@@ -314,7 +315,12 @@ class ResearchMemory:
         if self._semantic_client is None:
             self._semantic_client = httpx.AsyncClient(
                 timeout=30,
-                headers={"User-Agent": "GroktoCrawl/ResearchMemory"},
+                follow_redirects=False,
+                trust_env=False,
+                headers={
+                    "User-Agent": "GroktoCrawl/ResearchMemory",
+                    **service_auth_headers("semantic"),
+                },
             )
         return self._semantic_client
 

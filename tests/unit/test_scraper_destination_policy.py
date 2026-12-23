@@ -1,0 +1,209 @@
+"""Defensive destination fixtures use an injected resolver and no external I/O."""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi.testclient import TestClient
+from scraper import app as application
+from scraper import cache, fetch, public_source
+
+from common.capture_destination import DestinationDeniedError, resolve_and_validate
+
+
+@pytest.fixture
+def isolated_source(monkeypatch):
+    connections = []
+    routes = {}
+    answers = {}
+    resolutions = []
+
+    async def resolve(host, port):
+        resolutions.append((host, port))
+        return answers.get(host, ["93.184.215.14"])
+
+    async def vet(authority, **kwargs):
+        return await resolve_and_validate(authority, resolver=resolve, **kwargs)
+
+    async def gateway(host):
+        try:
+            await vet(f"{host}:443")
+        except DestinationDeniedError:
+            return False
+        return True
+
+    class CurlSession:
+        def __init__(self, **_options):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def get(self, url, **kwargs):
+            return await self.send("GET", url, **kwargs)
+
+        async def head(self, url, **kwargs):
+            return await self.send("HEAD", url, **kwargs)
+
+        async def send(self, method, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            connections.append((method, url))
+            status, headers = routes.get((method, url), (200, {}))
+            markdown = "# Fixture article\n\n## Public fixture\n\n- " + (
+                "Allowed fixture content. " * 30
+            )
+            return SimpleNamespace(
+                url=url,
+                status_code=status,
+                headers=headers,
+                text=markdown,
+            )
+
+    monkeypatch.delenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", raising=False)
+    monkeypatch.delenv("SCRAPER_PROXY_URL", raising=False)
+    monkeypatch.setattr(public_source.requests, "AsyncSession", CurlSession)
+    monkeypatch.setattr(public_source, "resolve_and_validate", vet)
+    monkeypatch.setattr(public_source, "capture_gateway_hostname_is_public", gateway)
+    monkeypatch.setattr(fetch._settings, "scraper_private_url_allowlist", "")
+    monkeypatch.setattr(fetch, "get_registry", lambda: SimpleNamespace(_entries=[]))
+    monkeypatch.setattr(
+        fetch, "_politeness_check_and_delay", AsyncMock(return_value=(True, None))
+    )
+    return SimpleNamespace(
+        routes=routes, answers=answers, connections=connections, resolutions=resolutions
+    )
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("method", ["HEAD", "GET"])
+def test_denied_hop_terminates_http_cache_and_browser_routes(
+    isolated_source,
+    monkeypatch,
+    scraper_service_headers,
+    protected,
+    method,
+):
+    if protected:
+        monkeypatch.setenv(
+            "SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://172.31.254.2:8080"
+        )
+    start = "https://origin.example/article"
+    denied = "https://denied.example/fixture"
+    isolated_source.routes[method, start] = (302, {"location": denied})
+    isolated_source.answers["denied.example"] = ["93.184.215.15", "fd00::10"]
+    lookup = AsyncMock(return_value=None)
+    write = AsyncMock(side_effect=AssertionError("unexpected cache write"))
+    browser = AsyncMock(side_effect=AssertionError("unexpected browser fallback"))
+    monkeypatch.setattr(fetch, "_check_cache", lookup)
+    monkeypatch.setattr(fetch, "_set_cache", write)
+    monkeypatch.setattr(fetch, "fetch_via_playwright", browser)
+
+    response = TestClient(application.app).post(
+        "/scrape", headers=scraper_service_headers, json={"url": start}
+    )
+
+    assert response.status_code == 400, response.text
+    assert response.json()["details"] == {"error_code": "PRIVATE_URL_BLOCKED"}
+    assert isolated_source.connections == [("HEAD", start)] + (
+        [("GET", start)] if method == "GET" else []
+    )
+    assert [call.args for call in lookup.await_args_list] == [(start,)]
+    write.assert_not_awaited()
+    browser.assert_not_awaited()
+
+
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.asyncio
+async def test_public_head_redirect_remains_available(
+    isolated_source, monkeypatch, protected
+):
+    if protected:
+        monkeypatch.setenv(
+            "SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://172.31.254.2:8080"
+        )
+    start = "https://origin.example/article"
+    final = "https://public.example/article"
+    isolated_source.routes["HEAD", start] = (302, {"location": final})
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
+    monkeypatch.setattr(
+        fetch, "_maybe_degrade", AsyncMock(side_effect=lambda result, *_: result)
+    )
+    result = await fetch.smart_scrape(start, lightweight_only=True)
+    assert result["source"] == "content-negotiation"
+    assert isolated_source.connections == [
+        ("HEAD", start),
+        ("HEAD", final),
+        ("GET", final),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_gateway_dial_denial_after_successful_preflight_is_terminal(
+    isolated_source, monkeypatch
+):
+    monkeypatch.setenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://172.31.254.2:8080")
+    start = "http://origin.example/resource"
+    isolated_source.routes["HEAD", start] = (403, {"Capture-Egress-Error": "403"})
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    browser = AsyncMock(side_effect=AssertionError("unexpected fallback"))
+    monkeypatch.setattr(fetch, "fetch_via_playwright", browser)
+    result = await fetch.smart_scrape(start)
+    assert result["error_code"] == "PRIVATE_URL_BLOCKED"
+    assert isolated_source.connections == [("HEAD", start)]
+    browser.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_warm_cache_vets_retained_source_before_reuse(
+    isolated_source, monkeypatch
+):
+    start = "https://origin.example/article"
+    final = "https://changed.example/article"
+    isolated_source.answers["changed.example"] = ["10.20.30.40"]
+    prior = {"markdown": "retained fixture", "_source_destination": final}
+    valkey = SimpleNamespace(get=AsyncMock(return_value=json.dumps(prior)))
+    monkeypatch.setattr(cache, "_get_cache_client", AsyncMock(return_value=valkey))
+    result = await fetch.smart_scrape(start)
+    assert result["error_code"] == "PRIVATE_URL_BLOCKED"
+    assert result["markdown"] == ""
+    assert isolated_source.connections == []
+
+
+@pytest.mark.asyncio
+async def test_private_grant_cannot_follow_another_hop_on_the_same_origin(
+    isolated_source, monkeypatch
+):
+    monkeypatch.setattr(
+        fetch._settings, "scraper_private_url_allowlist", "fixture.example"
+    )
+    start = "http://fixture.example:8000/source"
+    isolated_source.answers["fixture.example"] = ["172.22.0.2"]
+    isolated_source.routes["GET", start] = (302, {"location": "/other"})
+    with pytest.raises(DestinationDeniedError):
+        await public_source.source_client_for(start).get(start)
+    assert isolated_source.connections == [("GET", start)]
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_metadata_redirect_is_denied_before_contact(
+    isolated_source, monkeypatch, scraper_service_headers, protected
+):
+    if protected:
+        monkeypatch.setenv(
+            "SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://172.31.254.2:8080"
+        )
+    start = "https://origin.example/article"
+    denied = "https://denied.example/title"
+    isolated_source.answers["denied.example"] = ["10.20.30.40"]
+    isolated_source.routes["GET", start] = (302, {"location": denied})
+    response = TestClient(application.app).post(
+        "/scrape/meta", headers=scraper_service_headers, json={"url": start}
+    )
+    assert response.status_code == 400
+    assert response.json()["details"] == {"error_code": "PRIVATE_URL_BLOCKED"}
+    assert isolated_source.connections == [("GET", start)]

@@ -12,7 +12,10 @@ import time
 
 import httpx
 
+from common.service_auth import service_auth_headers
+
 SEMANTIC = os.getenv("SEMANTIC_BASE_URL", "http://semantic-svc:8003")
+SEMANTIC_HTTP = httpx.Client(headers=service_auth_headers("semantic"), trust_env=False)
 AGENT = os.getenv("AGENT_BASE_URL", "http://agent-svc:8080")
 
 
@@ -40,7 +43,7 @@ def wait_for(url: str, path: str = "/health", timeout_s: int = 120):
 
 def test_domain_category_news():
     """News domains get 'news' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://reuters.com/article/test-123",
@@ -50,15 +53,13 @@ def test_domain_category_news():
         timeout=120,
     )
     assert resp.status_code == 201
-    # Retrieve the point and check the payload
-    point_id = _url_hash("https://reuters.com/article/test-123")
-    stats = httpx.get(SEMANTIC + "/index/stats", timeout=30).json()
+    stats = SEMANTIC_HTTP.get(SEMANTIC + "/index/stats", timeout=30).json()
     assert stats["total_docs"] > 0
 
 
 def test_domain_category_docs():
     """docs.* domains get 'docs' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://docs.docker.com/get-started/",
@@ -72,7 +73,7 @@ def test_domain_category_docs():
 
 def test_domain_category_reference():
     """Wikipedia gets 'reference' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://en.wikipedia.org/wiki/Vector_database",
@@ -86,7 +87,7 @@ def test_domain_category_reference():
 
 def test_domain_category_social():
     """Reddit gets 'social' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://reddit.com/r/programming/test",
@@ -100,7 +101,7 @@ def test_domain_category_social():
 
 def test_domain_category_blog():
     """Medium gets 'blog' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://medium.com/some-article",
@@ -114,7 +115,7 @@ def test_domain_category_blog():
 
 def test_domain_category_api():
     """api.* domains get 'api' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://api.github.com/repos/test",
@@ -128,7 +129,7 @@ def test_domain_category_api():
 
 def test_domain_category_unknown():
     """Unrecognized domains get 'unknown' category."""
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={
             "url": "https://someobscuresite.example.com/page",
@@ -148,7 +149,7 @@ def test_reindex_increments_crawl_count():
     url = "https://fixture.test/crawl-count-test"
     # Index twice
     for i in range(3):
-        resp = httpx.post(
+        resp = SEMANTIC_HTTP.post(
             SEMANTIC + "/index",
             json={
                 "url": url,
@@ -161,7 +162,7 @@ def test_reindex_increments_crawl_count():
 
     # Crawl count should be 3 (indexed 3 times)
     # We verify by checking that the point exists and can be searched
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/search/vector",
         json={"query": "crawl count version 2", "limit": 5},
         timeout=120,
@@ -180,7 +181,7 @@ def test_search_tracks_access():
     url = "https://fixture.test/access-track-test"
     content = "Unique content for access tracking verification."
     # Index the page
-    idx_resp = httpx.post(
+    idx_resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/index",
         json={"url": url, "title": "Access Track", "content": content},
         timeout=120,
@@ -189,7 +190,7 @@ def test_search_tracks_access():
 
     # Search for it multiple times
     for _ in range(3):
-        httpx.post(
+        SEMANTIC_HTTP.post(
             SEMANTIC + "/search/vector",
             json={"query": "unique access tracking", "limit": 10},
             timeout=120,
@@ -199,7 +200,7 @@ def test_search_tracks_access():
     time.sleep(1)
 
     # Search again — the page should still be findable
-    resp = httpx.post(
+    resp = SEMANTIC_HTTP.post(
         SEMANTIC + "/search/vector",
         json={"query": "unique access tracking", "limit": 10},
         timeout=120,
@@ -235,7 +236,7 @@ def test_news_evicted_before_docs_on_capacity():
 
 def test_index_stats_reports_correctly():
     """GET /index/stats returns total_docs and max_docs."""
-    resp = httpx.get(SEMANTIC + "/index/stats", timeout=30)
+    resp = SEMANTIC_HTTP.get(SEMANTIC + "/index/stats", timeout=30)
     assert resp.status_code == 200
     data = resp.json()
     assert data["total_docs"] >= 7  # at least our domain test pages
@@ -254,19 +255,19 @@ def test_index_stats_reports_correctly():
 #     # Index 10 pages — only 5 should survive
 #     urls = [f"https://fixture.test/evict-{i}.com/page" for i in range(10)]
 #     for i, url in enumerate(urls):
-#         httpx.post(SEMANTIC + "/index", json={
+#         SEMANTIC_HTTP.post(SEMANTIC + "/index", json={
 #             "url": url,
 #             "title": f"Evict Test {i}",
 #             "content": f"Eviction test page number {i}. " * 20,
 #         }, timeout=120)
 #
-#     stats = httpx.get(SEMANTIC + "/index/stats").json()
+#     stats = SEMANTIC_HTTP.get(SEMANTIC + "/index/stats").json()
 #     assert stats["total_docs"] <= 6  # 5 max + 2% buffer = ~5.1 → at most 6
 #
 #     # News domain pages should be evicted before unknown domain pages
 #     # (the URL pattern matcher would classify .com as unknown by default,
 #     # since fixture.test doesn't match any known category)
-#     remaining = httpx.post(SEMANTIC + "/search/vector", json={
+#     remaining = SEMANTIC_HTTP.post(SEMANTIC + "/search/vector", json={
 #         "query": "eviction test", "limit": 10,
 #     }, timeout=120).json()["results"]
 #     remaining_urls = {r["url"] for r in remaining}

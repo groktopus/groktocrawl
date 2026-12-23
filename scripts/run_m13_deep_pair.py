@@ -48,7 +48,11 @@ def _read_json(client: httpx.Client, method: str, path: str, **kwargs) -> dict:
 
 def _verify_revision(client: httpx.Client, expected: str) -> None:
     runtime = _read_json(client, "GET", "/health").get("runtime")
-    if not isinstance(runtime, dict) or runtime.get("revision") != expected:
+    if not isinstance(runtime, dict):
+        raise ValueError(
+            "Authenticated runtime diagnostics are required for revision verification"
+        )
+    if runtime.get("revision") != expected:
         raise ValueError("disposable service does not report its allocated revision")
 
 

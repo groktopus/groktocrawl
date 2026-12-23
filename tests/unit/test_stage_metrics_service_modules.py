@@ -159,8 +159,7 @@ async def test_resolved_challenge_omits_stale_navigation_status(monkeypatch):
     bapp._sessions.clear()
     monkeypatch.setattr(bapp, "_owners", {})
     monkeypatch.setattr(bapp, "_shutting_down", False)
-    monkeypatch.setattr(bapp, "_protected_renderer_enabled", lambda: False)
-    monkeypatch.setattr(bapp, "is_private_host", lambda _url: False)
+    monkeypatch.setattr(bapp, "_inject_cookies", AsyncMock())
     monkeypatch.setattr(bapp, "_store_cookies", AsyncMock())
     bapp._sessions["sid"] = SessionData(
         object(), object(), Page(), ttl=300, playwright=object()
@@ -208,6 +207,8 @@ async def test_browser_create_success_records_active_sessions(monkeypatch):
     bapp._sessions.clear()
     monkeypatch.setattr(bapp, "_owners", {})
     monkeypatch.setattr(bapp, "_shutting_down", False)
+    monkeypatch.setenv("BROWSER_CAPTURE_FIREWALL_READY", "1")
+    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://172.31.254.10:8080")
 
     page = MagicMock()
     page.add_init_script = AsyncMock()
@@ -260,6 +261,8 @@ async def test_browser_create_failure_does_not_count_as_destroyed(monkeypatch):
     bapp._sessions.clear()
     monkeypatch.setattr(bapp, "_owners", {})
     monkeypatch.setattr(bapp, "_shutting_down", False)
+    monkeypatch.setenv("BROWSER_CAPTURE_FIREWALL_READY", "1")
+    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://172.31.254.10:8080")
     bapp._update_active_sessions_gauge()
 
     def fail_start(*_args, **_kwargs):

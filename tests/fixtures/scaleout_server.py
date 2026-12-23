@@ -7,6 +7,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from common.service_auth import SERVICE_AUTH_HEADER, service_authorized
+
 slots = threading.BoundedSemaphore(16)
 
 
@@ -15,14 +17,19 @@ class Handler(BaseHTTPRequestHandler):
         self.respond({"status": "ok"})
 
     def do_POST(self):
+        if not service_authorized("scraper", self.headers.get(SERVICE_AUTH_HEADER)):
+            self.respond(
+                {"detail": "Invalid or missing service credential"}, status=401
+            )
+            return
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
         with slots:
             time.sleep(min(float(self.headers.get("X-Test-Delay", "0.1")), 5.0))
             self.respond({"success": True, "backend": socket.gethostname()})
 
-    def respond(self, body):
+    def respond(self, body, *, status=200):
         encoded = json.dumps(body).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()

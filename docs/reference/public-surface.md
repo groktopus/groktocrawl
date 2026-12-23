@@ -119,11 +119,22 @@ POST /experimental/research/v1/workspace/{run_id}/actions
 
 ## Compose services
 
+`browser-svc` is the internal controller for `browser-renderer-svc`. The
+renderer reaches eligible public sources through `capture-egress-svc`. The
+`flare-solverr` and `protected-flare` profiles use the isolated
+`flare-renderer-svc`, the `flare-control-svc` socket broker, and
+`flare-control-socket-init` to prepare their shared socket permissions.
+`service-auth-init` provisions the internal scraper and semantic service credentials.
+
 <!-- service-inventory:start -->
 - agent-svc
 - agent-svc-fixture
+- browser-renderer-svc
 - browser-svc
-- flare-solverr
+- capture-egress-svc
+- flare-control-socket-init
+- flare-control-svc
+- flare-renderer-svc
 - llm-svc
 - mcp-svc
 - ofelia
@@ -134,6 +145,7 @@ POST /experimental/research/v1/workspace/{run_id}/actions
 - research-postgres
 - scraper-svc
 - semantic-svc
+- service-auth-init
 - slopsearx
 - slopsearx-fixture
 - slopsearx-mcp
@@ -182,6 +194,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - CIRCUIT_BREAKER_FAILURE_THRESHOLD
 - CRAWL_IDLE_TIMEOUT_SECONDS
 - CRAWL_MAX_DURATION_SECONDS
+- CRAWL_MAX_NESTED_SITEMAP_TARGETS
 - DURABLE_RESEARCH_POSTGRES_DSN
 - DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE
 - DURABLE_RESEARCH_REDIS_URL
@@ -189,7 +202,6 @@ configured private model endpoint; it does not permit private scrape targets.
 - EMBED_MODEL_NAME
 - ENGINE_SEMANTICSCHOLAR_API_KEY
 - FEATURE_EXPERIMENTAL_RESEARCH_FIXTURE_RUNS
-- FLARE_SOLVERR_URL
 - GITHUB_TOKEN
 - GROKTOCRAWL_API_KEY
 - GROKTOCRAWL_MIGRATIONS
@@ -301,6 +313,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - SCRAPER_POLITENESS_ROBOTS_TIMEOUT
 - SCRAPER_POLITENESS_ROBOTS_TTL
 - SCRAPER_PRIVATE_URL_ALLOWLIST
+- SCRAPER_PROXY_MAX_TEXT_BYTES
 - SCRAPER_PROXY_URL
 - SCRAPER_URL
 - SCRAPE_CACHE_DOMAIN_TTLS
@@ -317,6 +330,7 @@ configured private model endpoint; it does not permit private scrape targets.
 - SEMANTIC_INFERENCE_ADMISSION_TIMEOUT_SECONDS
 - SEMANTIC_INFERENCE_QUEUE_SIZE
 - SEMANTIC_INFERENCE_WORKERS
+- SEMANTIC_MIGRATION_TARGETS
 - SEMANTIC_URL
 - SESSION_SWEEP_INTERVAL
 - SESSION_TTL

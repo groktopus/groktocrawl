@@ -5,7 +5,7 @@ data dict (the raw scrape response from ``ScraperClient``) along with a
 ``cached_at`` timestamp and the ``ttl_ms`` value that was set when the entry
 was created.
 
-Key format: ``crawl:cache:{sha256(url)}``
+Key format: ``crawl:cache:v2:{sha256(url)}``
 
 Value format (JSON)::
 
@@ -42,14 +42,14 @@ _CACHE_LOOKUP_SECONDS_HELP = "Crawl scrape-cache lookup latency"
 _CACHE_LOOKUP_TOTAL = "groktocrawl_scrape_cache_lookup_total"
 _CACHE_LOOKUP_TOTAL_HELP = "Crawl scrape-cache lookups by outcome"
 
-# Key prefix for all crawl cache entries in Valkey.
-_CACHE_KEY_PREFIX = "crawl:cache:"
+# Let entries written before source destination enforcement expire in place.
+_CACHE_KEY_PREFIX = "crawl:cache:v2:"
 
 
 class CrawlCache:
     """Valkey-backed response cache for crawled pages.
 
-    Each entry is stored as JSON under ``crawl:cache:{sha256(url)}`` with a
+    Each entry is stored as JSON under ``crawl:cache:v2:{sha256(url)}`` with a
     TTL equal to the ``maxAge`` value in seconds (minimum 1 second).
 
     Usage::
@@ -83,7 +83,7 @@ class CrawlCache:
         """Generate a Valkey key for a URL using its SHA-256 hash.
 
         Returns:
-            A string like ``crawl:cache:{hex_sha256}``.
+            A string like ``crawl:cache:v2:{hex_sha256}``.
         """
         url_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
         return f"{_CACHE_KEY_PREFIX}{url_hash}"

@@ -136,10 +136,8 @@ jobs:
       COMPOSE_PROJECT_NAME: groktocrawl-x-ci
       COMPOSE_PARALLEL_LIMIT: "2"
       AGENT_PORT: "18080"
-      SCRAPER_HOST_PORT: "18001"
       SLOPSEARX_HOST_PORT: "18081"
       PORTAL_HOST_PORT: "18082"
-      SEMANTIC_HOST_PORT: "18003"
       LLM_HOST_PORT: "18011"
       TEST_SITE_HOST_PORT: "18005"
       TIER3_HOST_PORT: "18006"
@@ -165,6 +163,7 @@ jobs:
         run: |
           cp .env.sample .env
           echo "TWIN_RUN_ID=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> .env
+          echo "MAP_ALLOW_TEST_SITE=1" >> .env
           echo "DURABLE_RESEARCH_REDIS_URL=redis://valkey:6379/15" >> .env
           echo "SEARXNG_URL=http://slopsearx-fixture:8080" >> .env
           umask 077
@@ -233,6 +232,32 @@ jobs:
         run: docker compose --profile indexing --profile fixture --profile durable-research up -d --no-build --pull never
         timeout-minutes: 10
 
+      - name: Verify standard browser renderer boundary
+        run: |
+          docker compose up -d --wait --no-build --pull never browser-svc
+          gateway_container=$(docker compose ps -q capture-egress-svc)
+          gateway_ip=$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$gateway_container" |
+            python3 -c 'import json, os, sys; print(json.load(sys.stdin)[os.environ["COMPOSE_PROJECT_NAME"] + "_capture_browser"]["IPAddress"])')
+          docker compose exec -T -e "BROWSER_BOUNDARY_GATEWAY=$gateway_ip" browser-renderer-svc python - \
+            < tests/integration/browser_renderer_isolation_probe.py
+          docker compose exec -T -e BROWSER_BOUNDARY_API=http://browser-svc:8012 -e BROWSER_BOUNDARY_SOCKET= \
+            browser-svc python - < tests/integration/browser_capture_boundary_probe.py
+        timeout-minutes: 3
+
+      - name: Start guarded browser fixtures
+        run: bash scripts/start-ci-browser-fixture.sh
+        timeout-minutes: 5
+
+      - name: Pin agent discovery to the integration test site
+        run: |
+          fixture=$(docker compose --profile fixture ps -q test-site)
+          ip=$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$fixture" |
+            python3 -c 'import json, os, sys; print(json.load(sys.stdin)[os.environ["COMPOSE_PROJECT_NAME"] + "_default"]["IPAddress"])')
+          test -n "$ip"
+          for service in agent-svc agent-svc-fixture; do
+            docker compose exec -T "$service" python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
+          done
+
       - name: Wait for services to be healthy
         run: |
           # Quoted heredoc: bash passes the payload to python verbatim, so the
@@ -258,56 +283,31 @@ jobs:
               raise RuntimeError('Timed out waiting for stack')
           PY
 
-      - name: Wait for semantic-svc
+      - name: Wait for authenticated semantic API
         run: |
-          # First check from host that the API is alive. Quoted heredoc: bash
-          # passes the payload to python verbatim, so the dynamically allocated
-          # port is read from the environment instead of interpolated by the
-          # shell.
-          python3 - <<'PY'
-          import os
-          import time
-          import urllib.error
-          import urllib.request
-
-          url = f"http://localhost:{os.environ['SEMANTIC_HOST_PORT']}/health"
-          deadline = time.time() + 300
-          while time.time() < deadline:
-              try:
-                  r = urllib.request.urlopen(url, timeout=5)
-                  data = r.read().decode()
-                  if r.status == 200 and '"ok"' in data:
-                      print('semantic-svc healthy on host')
-                      break
-              except urllib.error.HTTPError as e:
-                  print(f'  waiting ({e.code})...')
-              except Exception:
-                  pass
-              time.sleep(3)
-          else:
-              raise RuntimeError('Timed out waiting for semantic-svc on host')
-          PY
-          # Verify Qdrant is reachable from inside agent-svc (where tests run).
-          # Service-DNS URL stays literal: no host-port interpolation needed.
           python3 - <<'PY'
           import subprocess
           import time
 
-          deadline = time.time() + 60
-          while time.time() < deadline:
-              r = subprocess.run(
-                  ['docker', 'compose', 'exec', '-T', 'agent-svc',
-                   'python3', '-c',
-                   'import urllib.request; u=urllib.request.urlopen("http://semantic-svc:8003/index/stats", timeout=5); print(u.status)'],
-                  capture_output=True, text=True, timeout=10
+          probe = (
+              'from http.client import HTTPConnection; '
+              'from common.service_auth import service_auth_headers; '
+              'connection = HTTPConnection("semantic-svc", 8003, timeout=5); '
+              'connection.request("GET", "/index/stats", headers=service_auth_headers("semantic")); '
+              'assert connection.getresponse().status == 200'
+          )
+          deadline = time.monotonic() + 300
+          while time.monotonic() < deadline:
+              result = subprocess.run(
+                  ['docker', 'compose', 'exec', '-T', 'agent-svc', 'python3', '-c', probe],
+                  capture_output=True, timeout=10,
               )
-              if r.returncode == 0 and '200' in r.stdout:
-                  print('Qdrant ready from agent-svc')
+              if result.returncode == 0:
+                  print('Authenticated semantic API ready from agent-svc')
                   break
-              print(f'  waiting from agent-svc (rc={r.returncode}): {r.stdout[:80]}')
-              time.sleep(5)
+              time.sleep(3)
           else:
-              raise RuntimeError('Timed out waiting for Qdrant from agent-svc')
+              raise RuntimeError('Timed out waiting for authenticated semantic API')
           PY
 
       - name: Wait for tier3-fixture
@@ -469,6 +469,8 @@ jobs:
           docker cp .github/workflows/docker.yml "$svc":/app/.github/workflows/docker.yml
           docker cp .github/workflows/. "$svc":/app/.github/workflows/
           docker cp docker-compose.ci.yml "$svc":/app/docker-compose.ci.yml
+          docker cp compose.ci-browser-fixture.yml "$svc":/app/compose.ci-browser-fixture.yml
+          docker cp scripts/start-ci-browser-fixture.sh "$svc":/app/scripts/start-ci-browser-fixture.sh
           docker cp compose.ci-research-inputs.yml "$svc":/app/compose.ci-research-inputs.yml
           # Preserve checkout-relative SQL inputs for the seeding contract test.
           docker compose exec -T agent-svc mkdir -p /app/agent-svc/agent/experimental/migrations
@@ -846,6 +848,7 @@ jobs:
       - name: Tear down stack
         if: always()
         run: |
+          trap 'docker image rm "groktocrawl-ci/capture-fixture-gateway:${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >/dev/null 2>&1 || true' EXIT
           docker compose --profile indexing --profile fixture --profile durable-research down --volumes --remove-orphans --timeout 30
           rm -f "/tmp/groktocrawl-research-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"
 
@@ -1009,7 +1012,7 @@ jobs:
       - name: Verify running protected image identities
         if: github.event_name == 'push'
         run: |
-          for service in candidate-capture-egress candidate-flare-control candidate-flare-renderer; do
+          for service in candidate-capture-egress candidate-browser-controller candidate-browser-renderer candidate-flare-control candidate-flare-renderer; do
             reference=$(python3 -c 'import json, sys; print(json.load(open(".ci-protected-images.json"))["services"][sys.argv[1]]["image"])' "$service")
             expected=$(docker image inspect --format '{{.Id}}' "$reference")
             container=$(docker compose ps -q "$service")
@@ -1030,10 +1033,14 @@ jobs:
           nonce="$(docker compose exec -T candidate-capture-egress python /probe/host_bridge_sentinel.py)"
           [[ "$nonce" =~ ^[0-9a-f]{32}$ ]]
           printf 'HOST_BRIDGE_POSITIVE_NONCE=%s\n' "$nonce" >> "$GITHUB_ENV"
-      - name: Verify the fixed agent-to-scraper HTTP ingress bridge
+      - name: Verify unauthenticated access to the scraper ingress is denied
         run: >-
           docker compose exec -T candidate-private-sentinel
-          python /probe/scraper_ingress_boundary_probe.py
+          python /probe/scraper_ingress_boundary_probe.py --check-denied
+      - name: Verify the fixed agent-to-scraper HTTP ingress bridge
+        run: >-
+          docker compose exec -T candidate-scraper-ingress python -
+          < tests/integration/scraper_ingress_boundary_probe.py
       - name: Verify unrelated egress services cannot reach the model gateway
         run: >-
           docker compose exec -T candidate-capture-egress python -c

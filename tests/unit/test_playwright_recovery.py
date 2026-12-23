@@ -84,8 +84,7 @@ async def test_retry_transient_recognises_scrollheight(monkeypatch):
         calls["count"] += 1
         if calls["count"] < 3:
             raise Exception(
-                "TypeError: Cannot read properties of null"
-                " (reading 'scrollHeight')"
+                "TypeError: Cannot read properties of null (reading 'scrollHeight')"
             )
         return "scrolled"
 
@@ -95,35 +94,16 @@ async def test_retry_transient_recognises_scrollheight(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "error_message",
-    [
-        "page is navigating",
-        "TypeError: Cannot read properties of null (reading 'scrollHeight')",
-    ],
-)
-async def test_fetch_via_playwright_returns_browser_error_on_no_proxy_exhaustion(
-    monkeypatch,
-    error_message,
-):
-    """fetch_via_playwright returns error_type=browser_error when a
-    no-proxy call exhausts retries on a known transient signature."""
-    from scraper.fetch_tiers import fetch_via_playwright
+async def test_fetch_via_playwright_uses_only_the_guarded_renderer(monkeypatch):
+    from unittest.mock import AsyncMock
 
-    monkeypatch.setattr(
-        "scraper.fetch_tiers._get_playwright_proxy",
-        lambda: None,
-    )
+    from scraper import fetch_tiers
 
-    async def _fail(_url, _proxy):
-        raise Exception(error_message)
-
-    monkeypatch.setattr(
-        "scraper.fetch_tiers._playwright_fetch_with_proxy",
-        _fail,
-    )
-
-    result = await fetch_via_playwright("http://example.com")
-    assert result is not None
-    assert result.get("error_type") == "browser_error"
-    assert error_message in result.get("error", "")
+    failure = {"error": "Renderer unavailable", "source": "browser-svc"}
+    renderer = AsyncMock(return_value=failure)
+    embedded = AsyncMock(side_effect=AssertionError("embedded browser was reached"))
+    monkeypatch.setattr(fetch_tiers, "_fetch_via_browser_svc", renderer)
+    monkeypatch.setattr(fetch_tiers, "_playwright_fetch_with_proxy", embedded)
+    assert await fetch_tiers.fetch_via_playwright("https://example.test") == failure
+    renderer.assert_awaited_once_with("https://example.test")
+    embedded.assert_not_awaited()

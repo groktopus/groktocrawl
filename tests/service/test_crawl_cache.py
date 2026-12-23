@@ -71,7 +71,7 @@ class TestCacheKey:
 
     def test_key_prefix(self, cache):
         key = cache._cache_key("https://example.com/page")
-        assert key.startswith("crawl:cache:")
+        assert key.startswith("crawl:cache:v2:")
 
     def test_same_url_same_key(self, cache):
         key1 = cache._cache_key("https://example.com/page")
@@ -85,8 +85,8 @@ class TestCacheKey:
 
     def test_key_is_sha256_hex_length(self, cache):
         key = cache._cache_key("https://example.com/page")
-        # prefix "crawl:cache:" = 12 chars, SHA-256 hex = 64 chars
-        assert len(key) == 12 + 64
+        # prefix "crawl:cache:v2:" = 15 chars, SHA-256 hex = 64 chars
+        assert len(key) == 15 + 64
 
 
 # ── Get / Set / Delete lifecycle ─────────────────────────────────

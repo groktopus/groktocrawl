@@ -18,12 +18,14 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from agent.sitemap_parser import SitemapParser
+from agent.discovery import DiscoveryClient
+from agent.sitemap_parser import SitemapLimits, SitemapParser
 
 # ── Fixtures ─────────────────────────────────────────────────────
 
@@ -79,24 +81,26 @@ def _mock_response(
     status_code: int = 200,
     content_type: str = "application/xml",
     content_encoding: str | None = None,
-) -> AsyncMock:
-    """Create a mock httpx.Response."""
+) -> httpx.Response:
+    """Create a response with an unread bounded fixture stream."""
     if isinstance(content, str):
         content = content.encode("utf-8")
-    resp = AsyncMock(spec=httpx.Response)
-    resp.status_code = status_code
-    resp.content = content
-    resp.headers = {"content-type": content_type}
+    headers = {"content-type": content_type}
     if content_encoding:
-        resp.headers["content-encoding"] = content_encoding
-    return resp
+        headers["content-encoding"] = content_encoding
+    return httpx.Response(
+        status_code,
+        request=httpx.Request("GET", "https://example.com/"),
+        headers=headers,
+        stream=httpx.ByteStream(content),
+    )
 
 
 def _mock_gzipped_response(
     xml: str,
     status_code: int = 200,
     content_type: str = "application/xml",
-) -> AsyncMock:
+) -> httpx.Response:
     """Create a mock gzipped httpx.Response."""
     compressed = gzip.compress(xml.encode("utf-8"))
     return _mock_response(
@@ -116,8 +120,8 @@ class TestParseUrlSet:
     @pytest.mark.asyncio
     async def test_parse_basic_sitemap(self, xml_sitemap):
         """A standard <urlset> sitemap is parsed correctly."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response(xml_sitemap)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response(xml_sitemap)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -132,8 +136,8 @@ class TestParseUrlSet:
     @pytest.mark.asyncio
     async def test_parse_empty_sitemap(self, empty_sitemap):
         """An empty <urlset> returns an empty list."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response(empty_sitemap)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response(empty_sitemap)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -143,8 +147,8 @@ class TestParseUrlSet:
     @pytest.mark.asyncio
     async def test_parse_malformed_xml(self):
         """Malformed XML logs a warning and returns empty list."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response("This is not XML at all")
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response("This is not XML at all")
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -161,8 +165,8 @@ class TestParseUrlSet:
   <url><loc>mailto:admin@example.com</loc></url>
   <url><loc>https://example.com/page2</loc></url>
 </urlset>"""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response(xml)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response(xml)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -185,9 +189,9 @@ class TestSitemapIndex:
         self, sitemap_index, child_sitemap1, child_sitemap2
     ):
         """A sitemap index file is recursively parsed."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "sitemap_index.xml" in url:
                 return _mock_response(sitemap_index)
             elif "sitemap1.xml" in url:
@@ -196,7 +200,7 @@ class TestSitemapIndex:
                 return _mock_response(child_sitemap2)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap_index.xml")
@@ -220,9 +224,9 @@ class TestSitemapIndex:
   <sitemap><loc>https://example.com/sitemap1.xml</loc></sitemap>
 </sitemapindex>"""
 
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "nested1.xml" in url:
                 return _mock_response(nested_index1)
             elif "nested2.xml" in url:
@@ -231,7 +235,7 @@ class TestSitemapIndex:
                 return _mock_response(child_sitemap1)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(
             client=mock_client,
@@ -258,16 +262,16 @@ class TestSitemapIndex:
   <sitemap><loc>https://example.com/sitemap1.xml</loc></sitemap>
 </sitemapindex>"""
 
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "sitemap_index_dup.xml" in url:
                 return _mock_response(sitemap_index_dup)
             elif "sitemap1.xml" in url:
                 return _mock_response(child_sitemap1)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url(
@@ -288,8 +292,8 @@ class TestGzipSitemaps:
     @pytest.mark.asyncio
     async def test_gzip_content_encoding(self, xml_sitemap):
         """Sitemaps with Content-Encoding: gzip are decompressed."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_gzipped_response(xml_sitemap)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_gzipped_response(xml_sitemap)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -301,8 +305,8 @@ class TestGzipSitemaps:
     async def test_gzip_with_gz_extension(self, xml_sitemap):
         """Sitemaps with .xml.gz extension are decompressed."""
         compressed = gzip.compress(xml_sitemap.encode("utf-8"))
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response(
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response(
             compressed,
             content_type="application/gzip",
         )
@@ -323,8 +327,8 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_404_returns_empty(self):
         """A sitemap returning 404 returns an empty list."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response("Not Found", status_code=404)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response("Not Found", status_code=404)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -334,8 +338,8 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_500_returns_empty(self):
         """A sitemap returning 500 returns an empty list."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response("Server Error", status_code=500)
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response("Server Error", status_code=500)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -345,8 +349,8 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_connection_error_returns_empty(self):
         """A connection error when fetching sitemap returns empty."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.side_effect = httpx.ConnectError("Connection refused")
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.side_effect = httpx.ConnectError("Connection refused")
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -356,8 +360,8 @@ class TestErrorHandling:
     @pytest.mark.asyncio
     async def test_timeout_returns_empty(self):
         """A timeout fetching sitemap returns empty."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.side_effect = httpx.TimeoutException("Timeout after 15s")
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.side_effect = httpx.TimeoutException("Timeout after 15s")
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.parse_sitemap_url("https://example.com/sitemap.xml")
@@ -368,8 +372,8 @@ class TestErrorHandling:
     async def test_text_sitemap_unsupported(self):
         """A plain text sitemap is detected and returns empty."""
         text_sitemap = "https://example.com/page1\nhttps://example.com/page2\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
-        mock_client.get.return_value = _mock_response(
+        mock_client = AsyncMock(spec=DiscoveryClient)
+        mock_client.fetch.return_value = _mock_response(
             text_sitemap,
             content_type="text/plain",
         )
@@ -390,16 +394,16 @@ class TestGetUrls:
     async def test_get_urls_from_robots_txt(self, xml_sitemap):
         """get_urls discovers sitemaps from robots.txt first."""
         robots_txt = "User-agent: *\nSitemap: https://example.com/sitemap.xml\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif "sitemap.xml" in url:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -412,16 +416,16 @@ class TestGetUrls:
     async def test_get_urls_fallback_to_common_paths(self, xml_sitemap):
         """get_urls falls back to common paths when robots.txt has no sitemap directives."""
         robots_txt = "User-agent: *\nDisallow: /admin/\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif "sitemap.xml" in url:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -432,16 +436,16 @@ class TestGetUrls:
     @pytest.mark.asyncio
     async def test_get_urls_robots_txt_404_falls_back(self, xml_sitemap):
         """get_urls falls back to common paths when robots.txt is 404."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response("Not Found", status_code=404)
             elif "sitemap.xml" in url:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -452,16 +456,16 @@ class TestGetUrls:
     async def test_get_urls_with_limit(self, xml_sitemap):
         """get_urls respects the limit parameter."""
         robots_txt = "User-agent: *\nSitemap: https://example.com/sitemap.xml\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif "sitemap.xml" in url:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com", limit=3)
@@ -472,15 +476,15 @@ class TestGetUrls:
     async def test_get_urls_no_sitemap_returns_empty(self):
         """get_urls returns empty list when no sitemaps are found."""
         robots_txt = "User-agent: *\nDisallow: /\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             # Simulate 404 on all common paths
             return _mock_response("Not Found", status_code=404)
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -495,9 +499,9 @@ class TestGetUrls:
             "Sitemap: https://example.com/sitemap.xml\n"
             "Sitemap: https://example.com/sitemap2.xml\n"
         )
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif "sitemap.xml" in url:
@@ -506,7 +510,7 @@ class TestGetUrls:
                 return _mock_response(xml_sitemap)  # Same URLs
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -516,16 +520,16 @@ class TestGetUrls:
     @pytest.mark.asyncio
     async def test_get_urls_robots_txt_unreachable_falls_back(self, xml_sitemap):
         """get_urls falls back to common paths when robots.txt is unreachable."""
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 raise httpx.ConnectError("Connection refused")
             elif "sitemap.xml" in url:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -542,9 +546,9 @@ class TestGetUrls:
             "Sitemap: https://example.com/sitemap.xml\n"
             "Sitemap: https://example.com/extra-sitemap.xml\n"
         )
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif url.endswith("extra-sitemap.xml"):
@@ -553,7 +557,7 @@ class TestGetUrls:
                 return _mock_response(xml_sitemap)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -567,9 +571,9 @@ class TestGetUrls:
     ):
         """get_urls follows nested sitemap indexes."""
         robots_txt = "User-agent: *\nSitemap: https://example.com/sitemap_index.xml\n"
-        mock_client = AsyncMock(spec=httpx.AsyncClient)
+        mock_client = AsyncMock(spec=DiscoveryClient)
 
-        async def mock_get(url: str, **kwargs) -> AsyncMock:
+        async def mock_get(url: str, **kwargs) -> httpx.Response:
             if "robots.txt" in url:
                 return _mock_response(robots_txt)
             elif "sitemap_index.xml" in url:
@@ -580,7 +584,7 @@ class TestGetUrls:
                 return _mock_response(child_sitemap2)
             return _mock_response("")
 
-        mock_client.get = AsyncMock(side_effect=mock_get)
+        mock_client.fetch = AsyncMock(side_effect=mock_get)
 
         parser = SitemapParser(client=mock_client)
         urls = await parser.get_urls("example.com")
@@ -616,3 +620,544 @@ class TestUrlNormalization:
         """HTTPS URLs are preserved."""
         result = SitemapParser._normalize_sitemap_url("https://example.com/page")
         assert result == "https://example.com/page"
+
+
+class _TrackedStream(httpx.AsyncByteStream):
+    def __init__(self, *chunks: bytes):
+        self.chunks = chunks
+        self.read = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.read += 1
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+def _document(stream, **headers):
+    return httpx.Response(200, stream=stream, headers=headers)
+
+
+def _indexed_maps(*paths):
+    entries = "".join(
+        f"<sitemap><loc>https://fixture.test/{path}</loc></sitemap>" for path in paths
+    )
+    return f"<sitemapindex>{entries}</sitemapindex>".encode()
+
+
+def _pages(*paths):
+    entries = "".join(
+        f"<url><loc>https://fixture.test/{path}</loc></url>" for path in paths
+    )
+    return f"<urlset>{entries}</urlset>".encode()
+
+
+@pytest.fixture
+def controlled_client(monkeypatch):
+    from ipaddress import IPv4Address
+
+    monkeypatch.delenv("MAP_ALLOW_TEST_SITE", raising=False)
+    monkeypatch.setattr(
+        "common.source_http.resolve_and_validate",
+        AsyncMock(return_value=(None, [IPv4Address("8.8.8.8")])),
+    )
+
+    def client(handler):
+        return DiscoveryClient(transport=httpx.MockTransport(handler))
+
+    return client
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+async def test_oversized_document_closes_without_reading_rest(
+    controlled_client, encoding
+):
+    payload = b"<!--" + b" " * 160 + b"-->" + _pages("valid")
+    first = gzip.compress(payload) if encoding == "gzip" else payload
+    stream = _TrackedStream(first, b"unread tail")
+    omissions = set()
+    async with controlled_client(
+        lambda _req: _document(stream, **{"content-encoding": encoding})
+    ) as client:
+        parser = SitemapParser(
+            client, limits=SitemapLimits(document_bytes=128), on_omission=omissions.add
+        )
+        assert await parser.parse_sitemap_url("https://fixture.test/main.xml") == []
+    assert stream.closed and stream.read == 1
+    assert omissions == {"sitemap_document_rejected"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "headers", [{"content-length": "999"}, {"content-encoding": "br"}]
+)
+async def test_rejected_headers_are_closed_before_body_read(controlled_client, headers):
+    stream = _TrackedStream(_pages("fixture"))
+    async with controlled_client(lambda _req: _document(stream, **headers)) as client:
+        parser = SitemapParser(client, limits=SitemapLimits(document_bytes=128))
+        assert await parser.parse_sitemap_url("https://fixture.test/main.xml") == []
+    assert stream.closed and stream.read == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("truncation", ["gzip", "length", "xml", "doctype"])
+async def test_invalid_documents_release_neither_urls_nor_index_children(
+    controlled_client, truncation
+):
+    data = _indexed_maps("next.xml")
+    headers = {}
+    if truncation == "gzip":
+        data = gzip.compress(data)[:-1]
+    elif truncation == "length":
+        headers["content-length"] = str(len(data) + 1)
+    elif truncation == "xml":
+        data = data.removesuffix(b"</sitemapindex>")
+    else:
+        data = b"<!DOCTYPE sitemapindex>" + data
+    stream = _TrackedStream(data)
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        return _document(stream, **headers)
+
+    async with controlled_client(handler) as client:
+        assert (
+            await SitemapParser(client).parse_sitemap_url(
+                "https://fixture.test/main.xml"
+            )
+            == []
+        )
+    assert requests == ["/main.xml"]
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_raw_redirect_body_is_not_read_and_nested_gzip_file_is_decoded(
+    controlled_client,
+):
+    redirect = _TrackedStream(b"unused redirect body")
+    gzip_file = gzip.compress(_pages("page"))
+    encoded = gzip.compress(gzip_file)
+    final = _TrackedStream(encoded[:1], encoded[1:5], encoded[5:])
+    requests = []
+
+    def handler(request):
+        requests.append((request.headers["host"], request.url.path))
+        if request.url.path == "/redirect.xml":
+            return httpx.Response(
+                302,
+                stream=redirect,
+                headers={"location": "https://cdn.test/sitemap.xml.gz"},
+            )
+        return _document(final, **{"content-encoding": "gzip"})
+
+    async with controlled_client(handler) as client:
+        result = await SitemapParser(client).parse_sitemap_url(
+            "https://fixture.test/redirect.xml"
+        )
+    assert result == ["https://fixture.test/page"]
+    assert requests == [
+        ("fixture.test", "/redirect.xml"),
+        ("cdn.test", "/sitemap.xml.gz"),
+    ]
+    assert redirect.closed and redirect.read == 0
+    assert final.closed
+
+
+@pytest.mark.asyncio
+async def test_valid_compressed_sitemap_retains_all_3000_ordered_urls(
+    controlled_client,
+):
+    paths = [f"page-{index}" for index in range(3_000)]
+    encoded = gzip.compress(_pages(*paths))
+    stream = _TrackedStream(encoded[:1], encoded[1:4], encoded[4:])
+    async with controlled_client(lambda _request: _document(stream)) as client:
+        result = await SitemapParser(client).parse_sitemap_url(
+            "https://fixture.test/main.xml.gz"
+        )
+    assert result == [f"https://fixture.test/{path}" for path in paths]
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_robots_truncation_discards_directives_and_falls_back_once(
+    controlled_client,
+):
+    robots = _TrackedStream(
+        gzip.compress(b"Sitemap: https://fixture.test/untrusted.xml")[:-1]
+    )
+    requests = []
+
+    def handler(request):
+        requests.append((request.url.scheme, request.headers["host"], request.url.path))
+        if request.url.path == "/robots.txt":
+            return _document(robots)
+        if request.url.path == "/sitemap.xml":
+            return _document(_TrackedStream(_pages("valid")))
+        return httpx.Response(404, stream=_TrackedStream())
+
+    async with controlled_client(handler) as client:
+        result = await SitemapParser(client).get_urls(
+            "http://fixture.test:8080/initial"
+        )
+    assert result == ["https://fixture.test/valid"]
+    assert requests == [
+        ("http", "fixture.test:8080", "/robots.txt"),
+        ("http", "fixture.test:8080", "/sitemap.xml"),
+        ("http", "fixture.test:8080", "/sitemap_index.xml"),
+    ]
+    assert robots.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", ["total_wire_bytes", "total_decoded_bytes"])
+async def test_explicit_cumulative_byte_budget_keeps_completed_documents(
+    controlled_client, budget
+):
+    index = _indexed_maps("one.xml", "two.xml", "three.xml")
+    first = _pages("good")
+    second = _TrackedStream(_pages("too-much"), b"unread tail")
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/index.xml":
+            return _document(_TrackedStream(index))
+        if request.url.path == "/one.xml":
+            return _document(_TrackedStream(first))
+        return _document(second)
+
+    limits = SitemapLimits(**{budget: len(index) + len(first) + 4})
+    async with controlled_client(handler) as client:
+        assert await SitemapParser(client, limits=limits).parse_sitemap_url(
+            "https://fixture.test/index.xml"
+        ) == ["https://fixture.test/good"]
+    assert requests == ["/index.xml", "/one.xml", "/two.xml"]
+    assert second.closed and second.read == 1
+
+
+@pytest.mark.asyncio
+async def test_url_budget_stops_child_traversal_after_a_valid_document(
+    controlled_client,
+):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        body = (
+            _indexed_maps("one.xml", "two.xml")
+            if request.url.path == "/index.xml"
+            else _pages("one", "two")
+        )
+        return _document(_TrackedStream(body))
+
+    async with controlled_client(handler) as client:
+        result = await SitemapParser(client).parse_sitemap_url(
+            "https://fixture.test/index.xml", limit=1
+        )
+    assert result == ["https://fixture.test/one"]
+    assert requests == ["/index.xml", "/one.xml"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_discovery_closes_the_active_body(controlled_client):
+    entered = asyncio.Event()
+
+    class WaitingStream(_TrackedStream):
+        async def __aiter__(self):
+            yield b"<urlset>"
+            entered.set()
+            await asyncio.Event().wait()
+
+    stream = WaitingStream()
+    async with controlled_client(lambda _request: _document(stream)) as client:
+        parser = SitemapParser(client)
+        task = asyncio.create_task(
+            parser.parse_sitemap_url("https://fixture.test/main.xml")
+        )
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_unlimited_nested_sitemap_does_not_cap_multiple_valid_documents(
+    controlled_client,
+):
+    child_maps = [f"part-{part}.xml" for part in range(66)]
+    requests = []
+
+    def handler(request):
+        path = request.url.path
+        requests.append(path)
+        if path == "/robots.txt":
+            body = b"Sitemap: https://fixture.test/index.xml"
+        elif path == "/index.xml":
+            body = _indexed_maps("child-index.xml")
+        elif path == "/child-index.xml":
+            body = _indexed_maps(*child_maps)
+        elif path in {"/part-0.xml", "/part-1.xml"}:
+            part = path[6]
+            body = _pages(*(f"{part}-{entry}" for entry in range(25_000)))
+        else:
+            body = _pages(path.removeprefix("/").removesuffix(".xml"))
+        return _document(
+            _TrackedStream(
+                *(body[offset : offset + 8192] for offset in range(0, len(body), 8192))
+            )
+        )
+
+    async with controlled_client(handler) as client:
+        result = await SitemapParser(client).get_urls("fixture.test", limit=0)
+    assert len(result) == 50_064
+    assert result[0] == "https://fixture.test/0-0"
+    assert result[-1] == "https://fixture.test/part-65"
+    assert requests == [
+        "/robots.txt",
+        "/index.xml",
+        "/child-index.xml",
+        *(f"/{path}" for path in child_maps),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_nested_work_budget_charges_failed_targets_once_and_keeps_flat_siblings(
+    controlled_client,
+):
+    requests = []
+
+    def handler(request):
+        path = request.url.path
+        requests.append(path)
+        if path == "/index.xml":
+            return _document(
+                _TrackedStream(
+                    _indexed_maps("nested.xml", "flat.xml", "later-index.xml")
+                )
+            )
+        if path == "/nested.xml":
+            body = (
+                b"<sitemapindex>"
+                b"<sitemap><loc>https://fixture.test/first.xml</loc></sitemap>"
+                b"<sitemap><loc>https://fixture.test:443/first.xml#duplicate</loc></sitemap>"
+                b"<sitemap><loc>https://fixture.test/unavailable.xml</loc></sitemap>"
+                b"<sitemap><loc>https://fixture.test/skipped.xml</loc></sitemap>"
+                b"</sitemapindex>"
+            )
+            return _document(_TrackedStream(body))
+        if path == "/unavailable.xml":
+            raise httpx.ConnectError("fixture unavailable")
+        if path == "/later-index.xml":
+            return _document(_TrackedStream(_indexed_maps("later.xml")))
+        return _document(_TrackedStream(_pages(path.removeprefix("/"))))
+
+    omissions = set()
+    async with controlled_client(handler) as client:
+        parser = SitemapParser(
+            client,
+            limits=SitemapLimits(nested_no_progress_targets=1),
+            on_omission=omissions.add,
+        )
+        result = await parser.parse_sitemap_url("https://fixture.test/index.xml")
+    assert result == [
+        "https://fixture.test/first.xml",
+        "https://fixture.test/flat.xml",
+        "https://fixture.test/later.xml",
+    ]
+    assert requests == [
+        "/index.xml",
+        "/nested.xml",
+        "/first.xml",
+        "/unavailable.xml",
+        "/flat.xml",
+        "/later-index.xml",
+        "/later.xml",
+    ]
+    assert "sitemap_nested_no_progress_limit" in omissions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("configured_max", [0, 1])
+async def test_productive_nested_targets_reset_stall_budget_but_not_operator_total(
+    controlled_client,
+    configured_max,
+):
+    requests = []
+
+    def handler(request):
+        path = request.url.path
+        requests.append(path)
+        if path == "/index.xml":
+            return _document(_TrackedStream(_indexed_maps("nested.xml", "flat.xml")))
+        if path == "/nested.xml":
+            return _document(
+                _TrackedStream(_indexed_maps("leaf-one.xml", "leaf-two.xml"))
+            )
+        return _document(_TrackedStream(_pages(path.removeprefix("/"))))
+
+    omissions = set()
+    async with controlled_client(handler) as client:
+        parser = SitemapParser(
+            client,
+            limits=SitemapLimits(
+                nested_no_progress_targets=1, max_nested_targets=configured_max
+            ),
+            on_omission=omissions.add,
+        )
+        result = await parser.parse_sitemap_url("https://fixture.test/index.xml")
+    expected = ["leaf-one.xml", "flat.xml"]
+    if configured_max == 0:
+        expected.insert(1, "leaf-two.xml")
+    assert result == [f"https://fixture.test/{path}" for path in expected]
+    assert requests == ["/index.xml", "/nested.xml", *(f"/{path}" for path in expected)]
+    assert omissions == ({"sitemap_nested_target_limit"} if configured_max else set())
+
+
+@pytest.mark.asyncio
+async def test_independent_flat_indexes_do_not_charge_nested_limits(controlled_client):
+    documents = {
+        "/robots.txt": (
+            b"Sitemap: https://fixture.test/first-index.xml\n"
+            b"Sitemap: https://fixture.test/second-index.xml\n"
+        ),
+        "/first-index.xml": _indexed_maps("one.xml", "two.xml"),
+        "/second-index.xml": _indexed_maps("three.xml", "four.xml"),
+        **{f"/{page}.xml": _pages(page) for page in ("one", "two", "three", "four")},
+    }
+    omissions = set()
+    async with controlled_client(
+        lambda request: _document(_TrackedStream(documents[request.url.path]))
+    ) as client:
+        parser = SitemapParser(
+            client,
+            limits=SitemapLimits(nested_no_progress_targets=1, max_nested_targets=1),
+            on_omission=omissions.add,
+        )
+        result = await parser.get_urls("fixture.test")
+    assert result == [
+        f"https://fixture.test/{page}" for page in ("one", "two", "three", "four")
+    ]
+    assert not omissions
+
+
+@pytest.mark.asyncio
+async def test_idle_window_renews_only_on_new_pages(controlled_client, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent import sitemap_parser
+
+    clock = 0.0
+    monkeypatch.setattr(
+        sitemap_parser, "time", SimpleNamespace(monotonic=lambda: clock)
+    )
+    requests = []
+
+    def handler(request):
+        nonlocal clock
+        path = request.url.path
+        requests.append(path)
+        if path == "/index.xml":
+            body = _indexed_maps(
+                "one.xml",
+                "two.xml",
+                "empty.xml",
+                "duplicate.xml",
+                "late-empty.xml",
+                "skipped.xml",
+            )
+            clock += 0.2
+        elif path in {"/one.xml", "/two.xml"}:
+            body = _pages(path.removeprefix("/"))
+            clock += 0.6
+        elif path in {"/empty.xml", "/late-empty.xml"}:
+            body = _pages()
+            clock += 0.4
+        elif path == "/duplicate.xml":
+            body = _pages("two.xml")
+            clock += 0.4
+        else:
+            pytest.fail("discovery fetched a document after its idle deadline")
+        return _document(_TrackedStream(body))
+
+    omissions = set()
+    async with controlled_client(handler) as client:
+        parser = SitemapParser(client, on_omission=omissions.add)
+        result = await parser.parse_sitemap_url(
+            "https://fixture.test/index.xml", idle_timeout=1
+        )
+    assert result == ["https://fixture.test/one.xml", "https://fixture.test/two.xml"]
+    assert requests == [
+        "/index.xml",
+        "/one.xml",
+        "/two.xml",
+        "/empty.xml",
+        "/duplicate.xml",
+        "/late-empty.xml",
+    ]
+    assert omissions == {"sitemap_discovery_idle_timeout"}
+
+
+@pytest.mark.asyncio
+async def test_idle_watchdog_closes_a_waiting_body(controlled_client):
+    entered = asyncio.Event()
+
+    class WaitingStream(_TrackedStream):
+        async def __aiter__(self):
+            entered.set()
+            yield b"<urlset>"
+            await asyncio.Event().wait()
+
+    stream = WaitingStream()
+    omissions = set()
+    async with controlled_client(lambda _request: _document(stream)) as client:
+        parser = SitemapParser(client, on_omission=omissions.add)
+        result = await parser.parse_sitemap_url(
+            "https://fixture.test/index.xml", idle_timeout=0.2
+        )
+    assert result == []
+    assert entered.is_set() and stream.closed
+    assert omissions == {"sitemap_discovery_idle_timeout"}
+
+
+@pytest.mark.asyncio
+async def test_productive_discovery_respects_the_caller_deadline(
+    controlled_client, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from agent import sitemap_parser
+
+    clock = 0.0
+    monkeypatch.setattr(
+        sitemap_parser, "time", SimpleNamespace(monotonic=lambda: clock)
+    )
+    requests = []
+
+    def handler(request):
+        nonlocal clock
+        path = request.url.path
+        requests.append(path)
+        clock += 0.2
+        body = (
+            _indexed_maps("first.xml", "second.xml", "third.xml")
+            if path == "/index.xml"
+            else _pages(path.removeprefix("/"))
+        )
+        return _document(_TrackedStream(body))
+
+    omissions = set()
+    async with controlled_client(handler) as client:
+        parser = SitemapParser(client, on_omission=omissions.add)
+        result = await parser.parse_sitemap_url(
+            "https://fixture.test/index.xml", deadline=0.5, idle_timeout=1
+        )
+    assert result == ["https://fixture.test/first.xml"]
+    assert requests == ["/index.xml", "/first.xml", "/second.xml"]
+    assert omissions == {"sitemap_discovery_deadline"}

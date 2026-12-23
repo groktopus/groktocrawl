@@ -35,7 +35,7 @@ def _install_transport(monkeypatch, handler):
     async_client = httpx.AsyncClient
 
     def client_factory(**kwargs):
-        return async_client(transport=transport, **kwargs)
+        return async_client(**{**kwargs, "transport": transport})
 
     monkeypatch.setattr(github.httpx, "AsyncClient", client_factory)
     monkeypatch.setattr(github._rate_tracker, "can_call", lambda endpoint: True)

@@ -109,6 +109,8 @@ jobs:
           --output /tmp/capability-runtime-measurements
 
       - name: Run mcp-svc unit tests
+        env:
+          PYTHONPATH: ..
         run: >-
           cd mcp-svc &&
           uv run --with pytest --with pytest-asyncio --with pytest-cov
