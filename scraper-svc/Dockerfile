@@ -11,8 +11,14 @@ RUN pip install --no-cache-dir -e .
 
 # Install with playwright extras for Tier 3
 RUN pip install --no-cache-dir -e ".[playwright]"
-RUN python -m playwright install chromium
-RUN python -m playwright install-deps chromium
+ARG BUILDARCH
+ARG TARGETARCH
+# Avoid the bundled Node JIT during Playwright installation on emulated ARM64.
+RUN if [ "$TARGETARCH" = arm64 ] && [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+        export NODE_OPTIONS=--jitless; \
+    fi \
+    && python -m playwright install chromium \
+    && python -m playwright install-deps chromium
 RUN chmod -R a+rX /ms-playwright \
     && mkdir -p /home/scraper \
     && chown 10001:20000 /home/scraper
