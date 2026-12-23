@@ -94,3 +94,5 @@ We thank the following individuals for their responsible disclosures:
   reported redirect and sitemap destination issues.
 - **Flavaflap** independently reported scraper redirect handling and browser
   navigation risks.
+- **Alfa Haedar Ali** independently reported redirects on the scraper and
+  metadata endpoints and direct exposure of the scraper service.

@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from scraper import app as application
-from scraper import cache, fetch, public_source
+from scraper import cache, fetch, fetch_tiers, public_source
 
 from common.capture_destination import DestinationDeniedError, resolve_and_validate
 
@@ -275,23 +275,98 @@ async def test_get_only_article_with_a_loading_widget_keeps_static_content(
 
 
 @pytest.mark.parametrize("path", ["/captcha-hcaptcha-grid", "/captcha-unresolved"])
+@pytest.mark.parametrize("lightweight_only", [False, True])
 @pytest.mark.asyncio
-async def test_get_only_challenge_fixture_cannot_succeed_via_lightweight_html(
-    isolated_source, fixture_source, monkeypatch, path
+async def test_get_only_challenge_fixture_is_refused(
+    isolated_source, fixture_source, monkeypatch, path, lightweight_only
 ):
     url = await fixture_source(path)
+    html = isolated_source.bodies["GET", url]
+    barrier = fetch._classify_barrier("", url, "", html)
     monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
     write = AsyncMock()
     monkeypatch.setattr(fetch, "_set_cache", write)
+    render = AsyncMock(
+        side_effect=lambda url: fetch_tiers._barrier_result(url, "browser-svc", barrier)
+    )
+    monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+    monkeypatch.setattr(fetch, "_fetch_via_browser_svc", render)
+
+    result = await fetch.smart_scrape(url, lightweight_only=lightweight_only)
+
+    assert result["error"]
+    assert result["markdown"] == ""
+    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
+    if lightweight_only:
+        render.assert_not_awaited()
+    else:
+        render.assert_awaited()
+        assert result["error_code"] == "BARRIER_DETECTED"
+        assert result["barrier"]["provider"] == "hcaptcha"
+    write.assert_not_awaited()
+
+
+@pytest.mark.parametrize("lightweight_only", [False, True])
+@pytest.mark.parametrize(
+    "optional_markup",
+    [
+        '<script src="https://www.google.com/recaptcha/api.js" async></script>',
+        '<form><label>Your comment <textarea name="comment"></textarea></label>'
+        '<div class="h-captcha"><textarea name="h-captcha-response"></textarea></div>'
+        "<button>Post comment</button></form>",
+        '<form><label>Email <input type="email" name="email"></label>'
+        '<div class="cf-turnstile"></div><button>Send message</button></form>',
+    ],
+    ids=["provider-asset", "comment-widget", "contact-widget"],
+)
+@pytest.mark.asyncio
+async def test_static_article_remains_available_with_incidental_captcha(
+    isolated_source, monkeypatch, lightweight_only, optional_markup
+):
+    url = "https://origin.example/article"
+    article = (
+        "This article explains how to maintain and inspect a garden irrigation "
+        "system. Check the emitter and check that the upstream valve opens fully."
+    )
+    isolated_source.routes["GET", url] = (200, {"content-type": "text/html"})
+    isolated_source.bodies["GET", url] = (
+        f"<html><body><article><h1>Irrigation maintenance</h1><p>{article}</p>"
+        f"{optional_markup}</article></body></html>"
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
     render = AsyncMock()
     monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+
+    result = await fetch.smart_scrape(url, lightweight_only=lightweight_only)
+
+    assert result["source"] == "content-negotiation"
+    assert article in result["markdown"]
+    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
+    render.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_captcha_in_primary_form_keeps_page_challenge(
+    isolated_source, monkeypatch
+):
+    url = "https://origin.example/article"
+    isolated_source.routes["GET", url] = (200, {"content-type": "text/html"})
+    isolated_source.bodies["GET", url] = (
+        "<html><body><form><h1>Continue to the page</h1>"
+        "<p>Enter the email address associated with your account. If you have "
+        "more than one account, use the address linked to this request.</p>"
+        '<input type="email" name="email"><div class="h-captcha"></div>'
+        "<button>Continue</button></form></body></html>"
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    write = AsyncMock()
+    monkeypatch.setattr(fetch, "_set_cache", write)
 
     result = await fetch.smart_scrape(url, lightweight_only=True)
 
     assert result["error"]
     assert result["markdown"] == ""
-    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
-    render.assert_not_awaited()
     write.assert_not_awaited()
 
 

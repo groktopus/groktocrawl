@@ -18,12 +18,14 @@ import re
 from .barrier import (
     BarrierInfo,  # noqa: F401
     _classify_barrier,
-    _is_bot_challenge,  # noqa: F401
+    _is_bot_challenge,
     _is_substack_redirect,  # noqa: F401
 )
 from .extract import (
     MIN_LOW_YIELD_SOURCE_CHARS,  # noqa: F401  (re-exported; see extract.py)
     VOLUME_YIELD_RATIO_FLOOR,
+    _check_block_page,
+    _check_boilerplate,
     _missing_repeated_content_blocks,
     assess_quality,
     is_low_yield_text,
@@ -153,6 +155,47 @@ def _structural_text_extraction(html: str) -> str:
 
     result = "\n\n".join(parts)
     return result[:10000]
+
+
+def has_page_captcha(url: str, html: str) -> bool:
+    """Distinguish a page challenge from an asset or an embedded form widget."""
+    barrier = _classify_barrier("", url, "", html)
+    if barrier.barrier_type != "captcha":
+        return False
+    if barrier.provider == "datadome":
+        return True
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    if _is_bot_challenge(title, url):
+        return True
+    for asset in soup(["script", "link"]):
+        asset.decompose()
+
+    paragraphs = "\n\n".join(
+        paragraph.get_text(" ", strip=True)
+        for paragraph in soup.find_all("p")
+        if paragraph.find_parent(["form", "header", "nav", "footer", "aside"]) is None
+    )
+    if (
+        _check_boilerplate(paragraphs)[1] != "fail"
+        and _check_block_page(paragraphs)[1] == "pass"
+    ):
+        for form in soup.find_all("form"):
+            fields = form.select(
+                "input:not([type=hidden]):not([type=submit]), textarea, select"
+            )
+            if any(
+                (name := str(field.get("name") or "").lower())
+                and "captcha" not in name
+                and "turnstile" not in name
+                for field in fields
+            ):
+                form.decompose()
+
+    return _classify_barrier("", url, "", str(soup)).barrier_type == "captcha"
 
 
 _LOADING_PLACEHOLDER = re.compile(r"(?:also\s+)?loading(?:\.{3}|…)?", re.IGNORECASE)

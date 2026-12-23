@@ -36,7 +36,11 @@ from .barrier import (
 )
 from .browser_recovery import schedule_container_recycle
 from .cache import _is_binary_content_type, _make_download_payload
-from .fetch_quality import has_only_loading_placeholders, html_to_markdown
+from .fetch_quality import (
+    has_only_loading_placeholders,
+    has_page_captcha,
+    html_to_markdown,
+)
 from .operator_proxy import source_body_size
 from .playwright_retry import retry_transient
 from .process_health import (
@@ -864,10 +868,7 @@ async def fetch_via_content_negotiation(
                     "_source_destination": destination,
                 }
             is_html = "text/html" in ct
-            if (
-                is_html
-                and _classify_barrier("", url, "", resp.text).barrier_type == "captcha"
-            ):
+            if is_html and has_page_captcha(url, resp.text):
                 # Widget markup can disappear during HTML-to-Markdown conversion.
                 return None
             # Standard markdown detection
