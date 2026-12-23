@@ -47,6 +47,89 @@ def _text(result: Any) -> str:
     return result.content[0].text
 
 
+@pytest.mark.asyncio
+async def test_logging_middleware_passes_streams_through_without_reading_payload(
+    caplog,
+):
+    from mcp_server import _LoggingMiddleware
+
+    chunks = [
+        {"type": "http.request", "body": b'{"params":', "more_body": True},
+        {"type": "http.request", "body": b'"fixture payload"}'},
+    ]
+    responses = [
+        {"type": "http.response.start", "status": 200},
+        {"type": "http.response.body", "body": b"first", "more_body": True},
+        {"type": "http.response.body", "body": b"last"},
+    ]
+    incoming = iter(chunks)
+    outgoing = []
+
+    async def receive():
+        return next(incoming)
+
+    async def send(message):
+        outgoing.append(message)
+
+    async def app(_scope, downstream_receive, downstream_send):
+        assert downstream_receive is receive
+        await downstream_send(responses[0])
+        for chunk, response in zip(chunks, responses[1:], strict=True):
+            assert await downstream_receive() is chunk
+            await downstream_send(response)
+
+    with caplog.at_level("INFO", logger="grokto_crawl.mcp"):
+        await _LoggingMiddleware(app)(
+            {
+                "type": "http",
+                "path": "/mcp",
+                "method": "POST",
+                "headers": [(b"mcp-session-id", b"fixture123456")],
+            },
+            receive,
+            send,
+        )
+
+    assert outgoing == responses
+    assert "method=POST session='fixture1' status=200" in caplog.text
+    assert "fixture payload" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_offline_resource_requires_private_gate_before_client_request(
+    monkeypatch,
+):
+    import mcp_server as server
+
+    async def unavailable(*_args):
+        pytest.fail("Unexpected private export request")
+
+    monkeypatch.setattr(server, "API_KEY", None)
+    monkeypatch.setenv("MCP_PRIVATE_EXPORTS", "single-principal")
+    monkeypatch.setattr(server._client, "offline_bytes", unavailable)
+    with pytest.raises(ValueError, match="dedicated authenticated MCP server"):
+        await server.offline_archive("ce814c5e-b0ee-404f-a74e-c12a4eb1811d")
+
+
+@pytest.mark.asyncio
+async def test_offline_resource_uses_bounded_archive_client_when_gate_allows(
+    monkeypatch,
+):
+    import mcp_server as server
+
+    export_id = "ce814c5e-b0ee-404f-a74e-c12a4eb1811d"
+
+    async def download(identity, limit):
+        assert identity == export_id
+        assert limit == 2 * 1024 * 1024
+        return b"fixture archive"
+
+    monkeypatch.setattr(server, "_private_enabled", lambda: True)
+    monkeypatch.setattr(server._client, "offline_bytes", download)
+
+    assert await server.offline_archive(export_id) == b"fixture archive"
+
+
 # ── Transport Security (regression: issue #524) ────────────────────
 
 

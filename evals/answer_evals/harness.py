@@ -45,6 +45,7 @@ from .routing import (
     LLM_BASE_URL,
     SCRAPER_BASE_URL,
     build_runtime,
+    fixture_retrieval_mode,
     run_pipeline,
     scenario_usage,
     validate_endpoint_allowlist,
@@ -143,6 +144,10 @@ def validate_case(case: dict, manifest: dict | None = None) -> list[str]:
         errors.append(f"unknown target {case.get('target')!r}")
     if case.get("kind") not in {"positive", "negative", "boundary"}:
         errors.append(f"unknown kind {case.get('kind')!r}")
+    try:
+        fixture_retrieval_mode(case)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     search = case.get("search_fixture") or {}
     if search.get("service") != "slopsearx-fixture":

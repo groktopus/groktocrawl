@@ -533,6 +533,22 @@ def test_validation_failure_record_contains_expected_observed_and_its_own_path(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["semantic", "hybrid", "vector", "hybrid_vector", None]
+)
+async def test_nonfixture_retrieval_is_rejected_before_dispatch(monkeypatch, mode):
+    case = _case(retrieval_mode=mode)
+    case["content_hash"] = harness.canonical_case_hash(case)
+    dispatch = mock.AsyncMock(side_effect=AssertionError("Unexpected fixture dispatch"))
+    monkeypatch.setattr(harness, "_run_case_pipeline", dispatch)
+    result = await harness.run_case(case, "unsupported-retrieval")
+
+    assert result["outcome"] == "fail"
+    assert "retrieval_mode must be 'keyword'" in result["error"]
+    dispatch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_run_case_invalid_hash_persists_failure_artifact(tmp_path):
     case = _load_corpus_case("positive-001-answer-grounded")
     case["query"] = "mutated query"

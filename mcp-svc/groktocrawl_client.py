@@ -4,6 +4,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 import time
 from contextlib import aclosing
 from typing import Any
@@ -35,6 +36,43 @@ _MIN_RETRY_WAIT_SECONDS = 1.0
 # SSRF guard limits for server-side document downloads (parse tool).
 _MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 _MAX_REDIRECTS = 5
+# Match the retained research artifact authority's manifest and report limits.
+_MAX_MANIFEST_BYTES = 1024 * 1024
+_MAX_ARTIFACT_BYTES = 10 * 1024 * 1024
+
+
+def _id_segment(value: str) -> str:
+    """Encode an opaque resource identifier as a single path segment."""
+    if (
+        not value
+        or value in {".", ".."}
+        or re.search(r"%[0-9a-fA-F]{2}", value)
+        or any(ch in "/\\" or ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    ):
+        raise ValueError("Invalid resource identifier")
+    return quote(value, safe="")
+
+
+async def _bounded_research_response(
+    client: httpx.AsyncClient, path: str, limit: int
+) -> httpx.Response:
+    async with client.stream(
+        "GET", path, headers={"Accept-Encoding": "identity"}, follow_redirects=False
+    ) as response:
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Unexpected encoding for bounded research response")
+        # Count bytes actually delivered, including responses without a length.
+        body = bytearray()
+        async for chunk in response.aiter_bytes():
+            if len(body) + len(chunk) > limit:
+                raise ValueError("Research response exceeds its byte limit")
+            body.extend(chunk)
+        return httpx.Response(
+            response.status_code,
+            headers=response.headers,
+            content=bytes(body),
+            request=response.request,
+        )
 
 
 def _retry_after_seconds(response: httpx.Response) -> float:
@@ -191,7 +229,12 @@ class GroktocrawlClient:
         return result
 
     async def _request(
-        self, method: str, path: str, json_data: dict | None = None
+        self,
+        method: str,
+        path: str,
+        json_data: dict | None = None,
+        *,
+        response_limit: int | None = None,
     ) -> dict:
         """Unified request helper with structured error handling.
 
@@ -209,7 +252,12 @@ class GroktocrawlClient:
         start = time.monotonic()
         for attempt in range(_MAX_429_RETRIES + 1):
             try:
-                resp = await client.request(method, path, json=json_data)
+                if response_limit is not None:
+                    resp = await _bounded_research_response(
+                        client, path, response_limit
+                    )
+                else:
+                    resp = await client.request(method, path, json=json_data)
                 resp.raise_for_status()
                 return resp.json()
             except httpx.HTTPStatusError as exc:
@@ -320,7 +368,7 @@ class GroktocrawlClient:
         }
         if expected_digest is not None:
             params["expected_digest"] = expected_digest
-        path = f"/v2/session/{quote(session_id, safe='')}/evidence/{quote(ref_id, safe='')}"
+        path = f"/v2/session/{_id_segment(session_id)}/evidence/{_id_segment(ref_id)}"
         return await self._get(path + "?" + urlencode(params))
 
     async def followup_preview(self, body: dict) -> dict:
@@ -505,7 +553,7 @@ class GroktocrawlClient:
         # Poll for completion (max 120 seconds)
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            status = await self._get(f"/v2/agent/{job_id}")
+            status = await self._get(f"/v2/agent/{_id_segment(job_id)}")
             if "error" in status:
                 return status
             st = status.get("status", "processing")
@@ -566,7 +614,7 @@ class GroktocrawlClient:
     ) -> dict:
         """Import an already acquired immutable source snapshot."""
         return await self._post(
-            f"/v2/session/{quote(session_id, safe='')}/evidence/import",
+            f"/v2/session/{_id_segment(session_id)}/evidence/import",
             {"sources": sources},
         )
 
@@ -584,26 +632,26 @@ class GroktocrawlClient:
             body["parallel"] = True
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
-        return await self._post(f"/v2/session/{session_id}/step", body)
+        return await self._post(f"/v2/session/{_id_segment(session_id)}/step", body)
 
     async def get_research_session(self, session_id: str) -> dict:
         """Get session status, history, and artifact counts."""
-        return await self._get(f"/v2/session/{session_id}")
+        return await self._get(f"/v2/session/{_id_segment(session_id)}")
 
     async def export_research_session(self, session_id: str) -> dict:
         """Export the complete accumulated session artifact tree."""
-        return await self._post(f"/v2/session/{session_id}/export", {})
+        return await self._post(f"/v2/session/{_id_segment(session_id)}/export", {})
 
     async def delete_research_session(self, session_id: str) -> dict:
         """Delete a research session and all associated state."""
-        return await self._delete(f"/v2/session/{session_id}")
+        return await self._delete(f"/v2/session/{_id_segment(session_id)}")
 
     async def resolve_research_session(
         self, session_id: str, ref_ids: list[str]
     ) -> dict:
         """Resolve session references to full source content."""
         return await self._post(
-            f"/v2/session/{session_id}/resolve", {"ref_ids": ref_ids}
+            f"/v2/session/{_id_segment(session_id)}/resolve", {"ref_ids": ref_ids}
         )
 
     async def create_research_plan(
@@ -622,7 +670,7 @@ class GroktocrawlClient:
 
     async def get_research_plan(self, plan_id: str) -> dict:
         """Retrieve a generated research plan without executing it."""
-        return await self._get(f"/v2/agent/plan/{plan_id}")
+        return await self._get(f"/v2/agent/plan/{_id_segment(plan_id)}")
 
     async def execute_research_plan(
         self,
@@ -665,15 +713,15 @@ class GroktocrawlClient:
 
     async def delete_research_memory_artifact(self, artifact_id: str) -> dict:
         """Delete an artifact by the ID returned from memory storage."""
-        return await self._delete(f"/v2/research-memory/{artifact_id}")
+        return await self._delete(f"/v2/research-memory/{_id_segment(artifact_id)}")
 
     async def get_research_memory(self, memory_id: str) -> dict:
         """Retrieve one complete research-memory artifact."""
-        return await self._get(f"/v2/memory/{memory_id}")
+        return await self._get(f"/v2/memory/{_id_segment(memory_id)}")
 
     async def delete_research_memory(self, memory_id: str) -> dict:
         """Delete one research-memory artifact by memory ID."""
-        return await self._delete(f"/v2/memory/{memory_id}")
+        return await self._delete(f"/v2/memory/{_id_segment(memory_id)}")
 
     async def sweep_research_memory(self) -> dict:
         """Remove expired research-memory index entries."""
@@ -821,7 +869,7 @@ class GroktocrawlClient:
 
     async def get_llmstxt_status(self, job_id: str) -> dict:
         """Get the current status of an llms.txt generation job."""
-        return await self._get(f"/v2/generate-llmstxt/{job_id}")
+        return await self._get(f"/v2/generate-llmstxt/{_id_segment(job_id)}")
 
     async def crawl(
         self,
@@ -845,7 +893,7 @@ class GroktocrawlClient:
 
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
-            status = await self._get(f"/v2/crawl/{job_id}")
+            status = await self._get(f"/v2/crawl/{_id_segment(job_id)}")
             if "error" in status:
                 return status
             st = status.get("status", "processing")
@@ -884,7 +932,7 @@ class GroktocrawlClient:
 
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            status = await self._get(f"/v2/extract/{job_id}")
+            status = await self._get(f"/v2/extract/{_id_segment(job_id)}")
             if "error" in status:
                 return status
             st = status.get("status", "processing")
@@ -1005,7 +1053,7 @@ class GroktocrawlClient:
 
         deadline = time.monotonic() + 300
         while time.monotonic() < deadline:
-            status = await self._get(f"/v2/batch/scrape/{job_id}")
+            status = await self._get(f"/v2/batch/scrape/{_id_segment(job_id)}")
             if "error" in status:
                 return status
             st = status.get("status", "processing")
@@ -1068,7 +1116,7 @@ class GroktocrawlClient:
 
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
-            status = await self._get(f"/v2/generate-llmstxt/{job_id}")
+            status = await self._get(f"/v2/generate-llmstxt/{_id_segment(job_id)}")
             if "error" in status:
                 return status
             st = status.get("status", "processing")
@@ -1129,7 +1177,7 @@ class GroktocrawlClient:
             ``data``, and other crawl-specific fields.
         """
         return await self._get(
-            f"/v2/crawl/{quote(job_id, safe='')}?" + urlencode({"offset": offset})
+            f"/v2/crawl/{_id_segment(job_id)}?" + urlencode({"offset": offset})
         )
 
     async def get_active_crawls(self) -> dict:
@@ -1151,7 +1199,7 @@ class GroktocrawlClient:
         Returns:
             Confirmation dict with ``success`` and ``status`` fields.
         """
-        return await self._delete(f"/v2/crawl/{job_id}")
+        return await self._delete(f"/v2/crawl/{_id_segment(job_id)}")
 
     async def get_crawl_errors(self, job_id: str) -> dict:
         """Get per-URL errors for a crawl job.
@@ -1163,7 +1211,7 @@ class GroktocrawlClient:
             Error listing with ``errors`` array and
             ``robots_blocked`` array.
         """
-        return await self._get(f"/v2/crawl/{job_id}/errors")
+        return await self._get(f"/v2/crawl/{_id_segment(job_id)}/errors")
 
     async def get_agent_status(self, job_id: str) -> dict:
         """Get the current status of an agent research job.
@@ -1175,7 +1223,7 @@ class GroktocrawlClient:
             Status dict with ``status``, ``data``, ``source_details``,
             and other agent-specific fields.
         """
-        return await self._get(f"/v2/agent/{job_id}")
+        return await self._get(f"/v2/agent/{_id_segment(job_id)}")
 
     async def cancel_agent(self, job_id: str) -> dict:
         """Cancel an in-progress agent research job.
@@ -1186,7 +1234,7 @@ class GroktocrawlClient:
         Returns:
             Confirmation dict with ``success`` set to True.
         """
-        return await self._delete(f"/v2/agent/{job_id}")
+        return await self._delete(f"/v2/agent/{_id_segment(job_id)}")
 
     async def get_extract_status(self, job_id: str) -> dict:
         """Get the current status of an extract job.
@@ -1197,13 +1245,12 @@ class GroktocrawlClient:
         Returns:
             Status dict with ``status``, ``data``, and extraction results.
         """
-        return await self._get(f"/v2/extract/{job_id}")
+        return await self._get(f"/v2/extract/{_id_segment(job_id)}")
 
     async def get_batch_scrape_status(self, job_id: str, offset: int = 0) -> dict:
         """Get the current status of a batch scrape job."""
         return await self._get(
-            f"/v2/batch/scrape/{quote(job_id, safe='')}?"
-            + urlencode({"offset": offset})
+            f"/v2/batch/scrape/{_id_segment(job_id)}?" + urlencode({"offset": offset})
         )
 
     async def cancel_batch_scrape(self, job_id: str) -> dict:
@@ -1215,7 +1262,7 @@ class GroktocrawlClient:
         Returns:
             Confirmation dict with ``success`` set to True.
         """
-        return await self._delete(f"/v2/batch/scrape/{job_id}")
+        return await self._delete(f"/v2/batch/scrape/{_id_segment(job_id)}")
 
     async def get_batch_scrape_errors(self, job_id: str) -> dict:
         """Get per-URL errors for a batch scrape job.
@@ -1226,7 +1273,7 @@ class GroktocrawlClient:
         Returns:
             Error listing with ``errors`` array.
         """
-        return await self._get(f"/v2/batch/scrape/{job_id}/errors")
+        return await self._get(f"/v2/batch/scrape/{_id_segment(job_id)}/errors")
 
     async def get_activity(self) -> dict:
         """Get recent API activity / job queue status.
@@ -1285,14 +1332,14 @@ class GroktocrawlClient:
             if run_id
             else {"offset": offset, "limit": limit, "run_offset": run_offset}
         )
-        path = f"{path}/{run_id}" if run_id else path
+        path = f"{path}/{_id_segment(run_id)}" if run_id else path
         return await self._get(path + ("?" + urlencode(params) if params else ""))
 
     async def experimental_research_resume(
         self, run_id: str, action: str, **options
     ) -> dict:
         return await self._post(
-            f"/experimental/research/v1/workspace/{run_id}/actions",
+            f"/experimental/research/v1/workspace/{_id_segment(run_id)}/actions",
             {
                 "action": action,
                 **{key: value for key, value in options.items() if value is not None},
@@ -1374,7 +1421,12 @@ class GroktocrawlClient:
             raise ValueError(
                 "Offline storage unavailable. Check offline_schema in /health."
             )
-        if status.get("delivery") != "available" or not 0 < status["size"] <= limit:
+        size = status.get("size")
+        if (
+            status.get("delivery") != "available"
+            or type(size) is not int
+            or not 0 < size <= limit
+        ):
             raise ValueError(
                 "Resource unavailable or too large. Use authenticated CLI download."
             )
@@ -1382,38 +1434,55 @@ class GroktocrawlClient:
         async with client.stream(
             "GET",
             f"/experimental/research/v1/exports/{UUID(export_id)}/download",
+            headers={"Accept-Encoding": "identity"},
             follow_redirects=False,
         ) as response:
             response.raise_for_status()
+            if (
+                response.headers.get("content-encoding", "identity").lower()
+                != "identity"
+            ):
+                raise ValueError("Unexpected encoding for archive response")
             data = bytearray()
-            async for chunk in response.aiter_bytes(65536):
-                if len(data) + len(chunk) > status["size"]:
+            async for chunk in response.aiter_bytes():
+                if len(data) + len(chunk) > size:
                     raise ValueError("Archive size exceeded")
                 data.extend(chunk)
-            if (
-                len(data) != status["size"]
-                or hashlib.sha256(data).hexdigest() != status["digest"]
+            if len(data) != size or hashlib.sha256(data).hexdigest() != status.get(
+                "digest"
             ):
                 raise ValueError("Archive integrity failure")
             return bytes(data)
 
     async def experimental_research_status(self, run_id: str) -> dict:
-        return await self._get(f"/experimental/research/v1/runs/{run_id}")
+        return await self._get(f"/experimental/research/v1/runs/{_id_segment(run_id)}")
 
     async def experimental_research_cancel(self, run_id: str) -> dict:
-        return await self._post(f"/experimental/research/v1/runs/{run_id}/cancel")
+        return await self._post(
+            f"/experimental/research/v1/runs/{_id_segment(run_id)}/cancel"
+        )
 
     async def experimental_research_artifact_set(self, artifact_set_id: str) -> dict:
-        return await self._get(
-            f"/experimental/research/v1/artifact-sets/{artifact_set_id}"
+        try:
+            segment = _id_segment(artifact_set_id)
+        except ValueError as exc:
+            return self._error_result(str(exc))
+        return await self._request(
+            "GET",
+            f"/experimental/research/v1/artifact-sets/{segment}",
+            response_limit=_MAX_MANIFEST_BYTES,
         )
 
     async def experimental_research_artifact(self, artifact_id: str) -> dict:
         """Return exact artifact bytes as a typed base64 projection for MCP."""
-        client = await self._client_ctx()
-        path = f"/experimental/research/v1/artifacts/{artifact_id}"
         try:
-            response = await client.get(path)
+            segment = _id_segment(artifact_id)
+            client = await self._client_ctx()
+            response = await _bounded_research_response(
+                client,
+                f"/experimental/research/v1/artifacts/{segment}",
+                _MAX_ARTIFACT_BYTES,
+            )
             response.raise_for_status()
             return {
                 "artifact_id": artifact_id,
@@ -1431,18 +1500,22 @@ class GroktocrawlClient:
     async def experimental_research_evidence(
         self, research_id: str, snapshot_id: str
     ) -> dict:
+        research = _id_segment(research_id)
+        snapshot = _id_segment(snapshot_id)
         return await self._get(
-            f"/experimental/research/v1/research/{research_id}/evidence/{snapshot_id}"
+            f"/experimental/research/v1/research/{research}/evidence/{snapshot}"
         )
 
     async def experimental_research_delete(self, research_id: str) -> dict:
-        return await self._delete(f"/experimental/research/v1/research/{research_id}")
+        return await self._delete(
+            f"/experimental/research/v1/research/{_id_segment(research_id)}"
+        )
 
     async def experimental_research_attach(
         self, session_id: str, run_id: str, expected_revision: int
     ) -> dict:
         return await self._post(
-            f"/experimental/research/v1/sessions/{session_id}/attachments",
+            f"/experimental/research/v1/sessions/{_id_segment(session_id)}/attachments",
             {"run_id": run_id, "expected_revision": expected_revision},
         )
 
@@ -1465,15 +1538,15 @@ class GroktocrawlClient:
         if ref_ids is not None:
             params["ref_ids"] = ref_ids
         return await self._post(
-            f"/v2/session/{quote(session_id, safe='')}/step",
+            f"/v2/session/{_id_segment(session_id)}/step",
             {"action": "query", "params": params},
         )
 
     async def session_export(self, session_id: str) -> dict:
-        return await self._post(f"/v2/session/{quote(session_id, safe='')}/export")
+        return await self._post(f"/v2/session/{_id_segment(session_id)}/export")
 
     async def session_delete(self, session_id: str) -> dict:
-        return await self._delete(f"/v2/session/{quote(session_id, safe='')}")
+        return await self._delete(f"/v2/session/{_id_segment(session_id)}")
 
     async def document_attach(
         self,
@@ -1489,7 +1562,7 @@ class GroktocrawlClient:
         client = await self._client_ctx()
         if upload_id is not None:
             response = await client.post(
-                f"/v2/session/{quote(session_id, safe='')}/documents",
+                f"/v2/session/{_id_segment(session_id)}/documents",
                 data={"upload_id": upload_id},
                 timeout=float(os.getenv("PARSE_DOCUMENT_MAX_SECONDS", "1800")) + 60,
             )
@@ -1502,7 +1575,7 @@ class GroktocrawlClient:
             if len(content) > 10 * 1024 * 1024:
                 raise ValueError("Document exceeds 10 MiB admission limit")
             response = await client.post(
-                f"/v2/session/{quote(session_id, safe='')}/documents",
+                f"/v2/session/{_id_segment(session_id)}/documents",
                 files={"file": (filename, content, media_type)},
                 timeout=float(os.getenv("PARSE_DOCUMENT_MAX_SECONDS", "1800")) + 60,
             )
@@ -1514,7 +1587,7 @@ class GroktocrawlClient:
         return response.json()
 
     async def document_list(self, session_id: str) -> dict:
-        return await self._get(f"/v2/session/{quote(session_id, safe='')}/documents")
+        return await self._get(f"/v2/session/{_id_segment(session_id)}/documents")
 
     async def document_read(
         self,
@@ -1530,12 +1603,12 @@ class GroktocrawlClient:
         }
         suffix = "?" + urlencode(params) if params else ""
         return await self._get(
-            f"/v2/session/{quote(session_id, safe='')}/documents/{quote(ref_id, safe='')}{suffix}"
+            f"/v2/session/{_id_segment(session_id)}/documents/{_id_segment(ref_id)}{suffix}"
         )
 
     async def document_detach(self, session_id: str, ref_id: str) -> dict:
         return await self._delete(
-            f"/v2/session/{quote(session_id, safe='')}/documents/{quote(ref_id, safe='')}"
+            f"/v2/session/{_id_segment(session_id)}/documents/{_id_segment(ref_id)}"
         )
 
     async def browser_create(self, ttl: int = 300) -> dict:
@@ -1550,11 +1623,11 @@ class GroktocrawlClient:
         """Execute an action in a browser session."""
         body: dict[str, Any] = {"action": action}
         body.update(kwargs)
-        return await self._post(f"/v2/browser/{session_id}/execute", body)
+        return await self._post(f"/v2/browser/{_id_segment(session_id)}/execute", body)
 
     async def browser_destroy(self, session_id: str) -> dict:
         """Destroy a browser session."""
-        return await self._delete(f"/v2/browser/{session_id}")
+        return await self._delete(f"/v2/browser/{_id_segment(session_id)}")
 
     async def monitor_create(
         self,
@@ -1588,7 +1661,7 @@ class GroktocrawlClient:
 
     async def monitor_get(self, monitor_id: str) -> dict:
         """Get a single monitor's details and last check result."""
-        return await self._get(f"/v2/monitor/{monitor_id}")
+        return await self._get(f"/v2/monitor/{_id_segment(monitor_id)}")
 
     async def monitor_update(
         self,
@@ -1608,12 +1681,12 @@ class GroktocrawlClient:
             body["webhook"] = webhook
         if search_config:
             body["search_config"] = search_config
-        return await self._patch(f"/v2/monitor/{monitor_id}", body)
+        return await self._patch(f"/v2/monitor/{_id_segment(monitor_id)}", body)
 
     async def monitor_run(self, monitor_id: str) -> dict:
         """Manually trigger a monitor check immediately."""
-        return await self._post(f"/v2/monitor/{monitor_id}/run", {})
+        return await self._post(f"/v2/monitor/{_id_segment(monitor_id)}/run", {})
 
     async def monitor_delete(self, monitor_id: str) -> dict:
         """Delete a monitor."""
-        return await self._delete(f"/v2/monitor/{monitor_id}")
+        return await self._delete(f"/v2/monitor/{_id_segment(monitor_id)}")

@@ -12,7 +12,16 @@ services:
   portal-sessions:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
-    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "always"]
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --maxmemory
+      - "${PORTAL_RESEARCH_SESSION_MAXMEMORY:-32mb}"
+      - --maxmemory-policy
+      - noeviction
     networks: [portal_private]
     volumes:
       - portal_sessions:/data

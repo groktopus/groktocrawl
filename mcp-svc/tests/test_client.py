@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from typing import Any
 
+import groktocrawl_client
 import httpx
 import pytest
 from groktocrawl_client import GroktocrawlClient, _extract_response_detail
@@ -62,6 +64,116 @@ def _make_matched_client(
         transport=transport,
     )
     return client
+
+
+@pytest.mark.asyncio
+async def test_opaque_resource_ids_are_sent_as_single_segments():
+    artifact_key = "Fixture.1 + #?"
+    manifest_path = b"/experimental/research/v1/artifact-sets/Fixture.1%20%2B%20%23%3F"
+    status_path = b"/v2/agent/Fixture.1%20%2B%20%23%3F"
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.raw_path)
+        return httpx.Response(200, json={"id": artifact_key})
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        assert await client.experimental_research_artifact_set(artifact_key) == {
+            "id": artifact_key
+        }
+        assert await client.get_agent_status(artifact_key) == {"id": artifact_key}
+    assert requests == [manifest_path, status_path]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identifier", ["", ".", "folder/name", "name\nline"])
+async def test_malformed_resource_ids_fail_before_dispatch(identifier):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        pytest.fail("Unexpected upstream request")
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        for load in (
+            client.experimental_research_artifact,
+            client.experimental_research_artifact_set,
+        ):
+            assert (await load(identifier))["error"] == "Invalid resource identifier"
+        with pytest.raises(ValueError, match="Invalid resource identifier"):
+            await client.get_agent_status(identifier)
+
+
+class _ResearchFixtureStream(httpx.AsyncByteStream):
+    closed = False
+
+    async def __aiter__(self):
+        yield b"1234"
+        yield b"5"
+        pytest.fail("Response was not stopped at its byte limit")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "limit_name"),
+    [
+        ("experimental_research_artifact", "_MAX_ARTIFACT_BYTES"),
+        ("experimental_research_artifact_set", "_MAX_MANIFEST_BYTES"),
+    ],
+)
+async def test_bounded_research_artifacts_close_oversize_streams(
+    monkeypatch, method, limit_name
+):
+    monkeypatch.setattr(groktocrawl_client, limit_name, 4)
+    stream = _ResearchFixtureStream()
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture",
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream)),
+        )
+        result = await getattr(client, method)("fixture-1")
+    assert result["error"] == "Research response exceeds its byte limit"
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_offline_download_checks_limit_before_dispatch_and_during_stream():
+    export = "ce814c5e-b0ee-404f-a74e-c12a4eb1811d"
+    endpoint = f"/experimental/research/v1/exports/{export}"
+    stream = _ResearchFixtureStream()
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == endpoint:
+            return httpx.Response(
+                200,
+                json={
+                    "delivery": "available",
+                    "size": 4,
+                    "digest": hashlib.sha256(b"1234").hexdigest(),
+                },
+            )
+        assert request.url.path == f"{endpoint}/download"
+        return httpx.Response(200, stream=stream)
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        with pytest.raises(ValueError, match="too large"):
+            await client.offline_bytes(export, 3)
+        assert calls == [endpoint]
+        with pytest.raises(ValueError, match="Archive size exceeded"):
+            await client.offline_bytes(export, 4)
+    assert calls == [endpoint, endpoint, f"{endpoint}/download"]
+    assert stream.closed
 
 
 # ── _extract_response_detail ──
@@ -913,6 +1025,7 @@ class TestExpandedSurface:
         client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
 
         def _handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.raw_path == b"/experimental/research/v1/artifacts/a-1"
             return httpx.Response(
                 200,
                 content=b"# exact artifact",
@@ -929,7 +1042,7 @@ class TestExpandedSurface:
 
         assert result["artifact_id"] == "a-1"
         assert result["content_type"] == "text/markdown"
-        assert result["content_base64"]
+        assert base64.b64decode(result["content_base64"]) == b"# exact artifact"
 
     def test_experimental_research_attach_posts_expected_revision(self):
         captured: dict[str, Any] = {}

@@ -163,6 +163,26 @@ restoring an older agent without that isolation, close its public job and
 activity routes until the portal export jobs have expired. No stored owner
 identities need to change during a bridge rollback.
 
+#### Browser session capacity
+
+The bundled `portal-sessions` Valkey uses `noeviction` and a 32 MiB
+`PORTAL_RESEARCH_SESSION_MAXMEMORY` budget. When the store reaches its budget,
+the portal returns HTTP 503 for new browser sessions. Existing sessions keep
+their original 90-day expiry and can still be used or revoked. Legacy Ask and
+Deep proxies and the main Valkey use their existing resource settings.
+
+Size the budget for the number of browser sessions that will be active during
+the 90-day lifetime, including browsers that do not return. In a local Valkey
+9.1.2 sample of 512 inert expiring entries, each entry added about 306 bytes on
+average and the empty instance used about 1.2 MB. Allowing 512 bytes per entry
+leaves room in the default budget for around 50,000 active credentials plus
+server overhead. This is a planning estimate. Check `used_memory` and
+`maxmemory` on your installation because the Valkey build and allocator affect
+memory use. Leave additional host memory and disk space for append-only
+persistence and rewrites. Set `PORTAL_RESEARCH_SESSION_MAXMEMORY` to a Valkey
+size such as `64mb` to increase the bundled store budget. For a separate session
+store, configure its memory budget and `noeviction` directly.
+
 ### Direct SlopSearX MCP grants
 
 `slopsearx-mcp` is an opt-in companion started with `docker compose --profile mcp up`. It requires a non-empty
