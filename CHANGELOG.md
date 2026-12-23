@@ -2,6 +2,100 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.4](https://github.com/groktopus/groktocrawl/compare/v1.2.3...v1.2.4) (2026-12-23)
+
+
+### Security
+
+* Web acquisition now checks destinations at connection time and across redirects. Browser sessions use an isolated renderer with guarded network access. Redirect checks also apply before recording crawl audit metadata. Older scrape and crawl cache entries expire without being reused.
+* Compose keeps the scraper and semantic services internal and authenticates private requests separately from the public agent API. Clients connecting directly to host ports 8001 and 8003 should review the [migration guide](https://github.com/groktopus/groktocrawl/blob/v1.2.4/docs/guides/deployment.md#migrating-direct-scraper-and-semantic-clients) before upgrading.
+* Batch scraping schedules at most 50 workers at a time, with a default of 3. This controls parallelism while retaining all submitted URLs.
+* Metrics use route templates to avoid recording job and session identifiers. When agent authentication is enabled, supply the agent key to read metrics and detailed health information.
+* Sitemap discovery reads compressed input incrementally and enforces the Sitemaps protocol’s uncompressed size limit per file. Discovery records omissions after 50,000 distinct nested targets without a new page URL or when the crawl idle timeout expires. Each new page URL resets the no-progress count. The optional cumulative limit `CRAWL_MAX_NESTED_SITEMAP_TARGETS` defaults to 0 (unlimited).
+* Semantic migration checks full model identifiers and dimensions against an operator-approved list before starting a backfill. Cutover remains a separate action.
+
+* The GitHub adapter confines authenticated Contents requests to the selected repository. It refuses ambiguous paths and redirects on that request.
+
+* MCP resource identifiers stay within the requested route. Private exports retain their separate permission and size checks. Request logging no longer copies the entire MCP body.
+* Application log redaction covers child loggers, structured fields and exception text.
+
+### Compatibility
+
+The dedicated browser session store now defaults to a 32 MiB Valkey memory budget. Set `PORTAL_RESEARCH_SESSION_MAXMEMORY` to size it for your workload. When full, the service refuses new credentials instead of evicting active sessions. Existing session lifetimes are unchanged.
+
+Malformed queued jobs in the current execution format can finish with `OUTCOME_UNKNOWN` and a subscribed failure notification. Workers leave unknown future formats for a compatible version.
+
+Crawl cache lookups now distinguish response options. Older entries expire in place. Cache-only callers may see misses until matching entries are populated. Enrichment preserves requested rows and fields while scheduling up to three workers. Substack source checks no longer block the event loop during network requests.
+
+Webhook event filters must be arrays of event names, null or omitted. Empty arrays retain the existing unfiltered behavior. Invalid filters on stored jobs suppress notification so terminal status can still be recorded.
+
+The CLI refuses to replace an existing file when it infers a download name. Choose an explicit `--output` path to replace a file intentionally. Existing extracted text sidecars are preserved.
+
+Collectors scraping private service metrics need each service’s own credential. See the [monitoring guide](https://github.com/groktopus/groktocrawl/blob/v1.2.4/docs/observability.md).
+
+Configure `SEMANTIC_MIGRATION_TARGETS` before starting a new model migration. Existing indexing and search do not need it. Legacy HTTP source proxies must support numeric CONNECT tunnels. If the configured proxy fails, acquisition stops without a direct retry. The legacy proxy text buffer defaults to 8 MiB. Raise `SCRAPER_PROXY_MAX_TEXT_BYTES` for larger pages.
+
+The bundled `flare-solverr` profile still supports GroktoCrawl acquisition through private control sockets. It no longer publishes a host port. Clients using the former `FLARE_SOLVERR_PORT` mapping (default 8191) need a separately managed endpoint.
+
+Standard browser rendering uses an isolated renderer. Its gateway allows ports 80 and 443. Pages that require browser access to other ports may lose content. The embedded CAPTCHA solver is unavailable on this path, even when `CAPTCHA_VISION_*` is configured. Pages that require it may return a challenge instead of content.
+
+### Security acknowledgments
+
+The GroktoCrawl maintainers developed the patches for these reports.
+
+“First report” means the earliest actionable report we received.
+We credit independent reports and local validation of the same issue.
+Validation refers to the original behavior. It does not imply that a
+researcher tested the release candidate.
+
+- **Ahmad Hidayat** discovered and first reported the scraper redirect,
+  browser script, llms.txt and sitemap discovery issues. He supplied local
+  reproductions, including a simulated sitemap response.
+- **An independent researcher** first reported unauthenticated scraper and
+  semantic service exposure and supplied configuration and code evidence.
+- **Rizhan** independently reported and locally reproduced redirect and
+  discovery issues. Rizhan also reported service exposure, destination
+  policy inconsistencies and diagnostic data exposure.
+- **Nyxrowen** independently reported service exposure and redirects and
+  supplied local validation of excessive batch worker allocation. Nyxrowen
+  also reported semantic migration target selection, sitemap request growth,
+  webhook filters, download overwrites, cache identity, job recovery, GitHub
+  request scope, Substack responsiveness and enrichment scheduling.
+  Nyxrowen also supplied local evidence on MCP export handling, request
+  logging, portal capacity, credential scope, redaction and eval isolation.
+- **Putri Laila** identified the sitemap decompression concern and supplied
+  local evidence for redirects, nested sitemap requests and direct scraper
+  access. She also reported semantic service exposure.
+- **Flavaflap** independently discovered and reported scraper redirects,
+  browser navigation risks and direct llms.txt fetching. Flavaflap identified
+  the crawl audit disclosure and supplied local evidence for scraper redirects,
+  audit metadata and links in generated output.
+- **Alfa Haedar Ali** independently discovered and reported scraper redirects,
+  including the metadata endpoint, and reported direct scraper exposure.
+  He supplied local redirect test results.
+
+### Bug Fixes
+
+* **build:** disable Node JIT during emulated ARM64 Playwright installation ([#927](https://github.com/groktopus/groktocrawl/issues/927)) ([9ae06dc](https://github.com/groktopus/groktocrawl/commit/9ae06dc995126ed0c025af043f5a32b1c743e437))
+* **ci:** validate main merge queue candidates ([#901](https://github.com/groktopus/groktocrawl/issues/901)) ([807a360](https://github.com/groktopus/groktocrawl/commit/807a36051f6fee8cb99a989e5b56db0bff22184f))
+* **deps:** upgrade AnyIO to 4.14.2 ([#895](https://github.com/groktopus/groktocrawl/issues/895)) ([6324c31](https://github.com/groktopus/groktocrawl/commit/6324c31c7dab633f76a6c33ff89a18132571e389))
+* **deps:** upgrade certifi to 2026.10.19 (CVE-2026-144304) ([#894](https://github.com/groktopus/groktocrawl/issues/894)) ([b2bf55b](https://github.com/groktopus/groktocrawl/commit/b2bf55bd2aacaa6cf4254098753a95e7aa65aa7c))
+* **deps:** upgrade filelock to 4.3.0 ([#899](https://github.com/groktopus/groktocrawl/issues/899)) ([07e6b63](https://github.com/groktopus/groktocrawl/commit/07e6b63e194610fa2beaa5e89d5b29995abf6e06))
+* **deps:** upgrade h2 to 4.4.1 (CVE-2026-71554) ([#906](https://github.com/groktopus/groktocrawl/issues/906)) ([9c27142](https://github.com/groktopus/groktocrawl/commit/9c2714298e4912f66144631d56520c3675008955))
+* **deps:** upgrade lxml-html-clean to 0.4.7 ([#905](https://github.com/groktopus/groktocrawl/issues/905)) ([67895b8](https://github.com/groktopus/groktocrawl/commit/67895b8b7ff6f4946f062a7ef145a0c5e1edb546))
+* **deps:** upgrade MCP SDK to 1.30.0 ([#896](https://github.com/groktopus/groktocrawl/issues/896)) ([01ff9c6](https://github.com/groktopus/groktocrawl/commit/01ff9c65f14e50915df71db5d2391933f7028697))
+* **deps:** upgrade Pillow to 13.0.0 ([#897](https://github.com/groktopus/groktocrawl/issues/897)) ([483cd79](https://github.com/groktopus/groktocrawl/commit/483cd7979e6e5c9fe6df2d8177ef0a836c9553d6))
+* **deps:** upgrade pypdf to 7.2.0 (CVE-2026-150312) ([#893](https://github.com/groktopus/groktocrawl/issues/893)) ([7b1671b](https://github.com/groktopus/groktocrawl/commit/7b1671bc0b7629cf46776b9a4049dc7905e4fc85))
+* **deps:** upgrade soupsieve to 4.0.1 (CVE-2026-126190) ([#898](https://github.com/groktopus/groktocrawl/issues/898)) ([a47feea](https://github.com/groktopus/groktocrawl/commit/a47feeaa1fd8fe3674990c46a9be0d40fba2c5e5))
+* **deps:** upgrade transformers to 5.25.0 (CVE-2026-145808) ([#900](https://github.com/groktopus/groktocrawl/issues/900)) ([2a044bf](https://github.com/groktopus/groktocrawl/commit/2a044bf12962c51a821981f15b786dfa96bb83c8))
+* **deps:** upgrade urllib3 to 2.8.0 ([#892](https://github.com/groktopus/groktocrawl/issues/892)) ([6aab7e9](https://github.com/groktopus/groktocrawl/commit/6aab7e99facdb0f0a658a080c95ee9cd0af03347))
+* **security:** enforce destination and service access policies and bound resource use ([#914](https://github.com/groktopus/groktocrawl/issues/914)) ([8e969a7](https://github.com/groktopus/groktocrawl/commit/8e969a762229fd09ab5d02b696e952620782d633))
+
+
+### CI/CD
+
+* add Droid Wiki refresh action ([#911](https://github.com/groktopus/groktocrawl/issues/911)) ([b1c9262](https://github.com/groktopus/groktocrawl/commit/b1c9262a278ed5ae6041ba6a8f3cc0f57665cd74))
+
 ## [1.2.3](https://github.com/groktopus/groktocrawl/compare/v1.2.2...v1.2.3) (2026-12-21)
 
 
