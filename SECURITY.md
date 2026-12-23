@@ -93,14 +93,20 @@ researcher tested the release candidate.
   reproductions, including a simulated sitemap response.
 - **An independent researcher** first reported unauthenticated scraper and
   semantic service exposure and supplied configuration and code evidence.
+  They tested the semantic service’s authentication function in isolation
+  with and without a configured key. They did not run the full service.
 - **Rizhan** independently reported and locally reproduced redirect and
-  discovery issues. Rizhan also reported service exposure, destination
-  policy inconsistencies and diagnostic data exposure.
+  discovery issues. Rizhan identified redirect risks in the browser,
+  metadata fetcher and crawler through code review. Rizhan also reported
+  service exposure, destination policy inconsistencies and diagnostic
+  data exposure.
 - **Nyxrowen** independently reported service exposure and redirects and
   supplied local validation of excessive batch worker allocation. Nyxrowen
-  also reported semantic migration target selection, sitemap request growth,
-  webhook filters, download overwrites, cache identity, job recovery, GitHub
-  request scope, Substack responsiveness and enrichment scheduling.
+  reported sitemap request amplification and measured both request growth
+  and gzip expansion in local tests. Nyxrowen also reported semantic
+  migration target selection, webhook filters, download overwrites, cache
+  identity, job recovery, GitHub request scope, Substack responsiveness
+  and enrichment scheduling.
   Nyxrowen also supplied local evidence on MCP export handling, request
   logging, portal capacity, credential scope, redaction and eval isolation.
 - **Putri Laila** identified the sitemap decompression concern and supplied
