@@ -5,7 +5,7 @@ WORKDIR /app
 # Install pinned dependencies
 COPY pyproject.toml .
 RUN pip install --no-cache-dir \
-    mcp==1.27.0 \
+    mcp==1.30.0 \
     httpx==0.28.1 \
     pydantic==2.11.4 \
     "uvicorn[standard]==0.34.3"
