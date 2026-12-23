@@ -91,6 +91,7 @@ services:
         required: false
     volumes: !override
       - scraper_api_socket:/run/scraper
+      - scraper_service_auth:/run/service-auth/scraper:ro
       - scraper_state_socket:/run/scraper-state:ro
       - scraper_llm_socket:/run/scraper-llm:ro
       - browser_controller_socket:/run/browser-control:ro
@@ -134,15 +135,13 @@ services:
         setup_socket_dir /run/scraper-state 10002:20000 2710;
         setup_socket_dir /run/scraper-llm 10002:20000 2710;
         setup_socket_dir /run/browser 10001:20000 2710;
-        setup_socket_dir /run/browser-control 0:20000 2710;
-        setup_socket_dir /run/flare-control 10003:20000 2710
+        setup_socket_dir /run/browser-control 0:20000 2710
     volumes:
       - scraper_api_socket:/run/scraper
       - scraper_state_socket:/run/scraper-state
       - scraper_llm_socket:/run/scraper-llm
       - browser_renderer_socket:/run/browser
       - browser_controller_socket:/run/browser-control
-      - flare_control_socket:/run/flare-control
     network_mode: none
     cap_drop: [ALL]
     cap_add: [CHOWN, FOWNER, FSETID]
@@ -158,14 +157,13 @@ services:
       SCRAPER_API_SOCKET: /run/scraper/app.sock
     volumes:
       - scraper_api_socket:/run/scraper:ro
+      - scraper_service_auth:/run/service-auth/scraper:ro
     depends_on:
       scraper-socket-init:
         condition: service_completed_successfully
       scraper-svc:
         condition: service_healthy
     networks: [scraper_private]
-    ports:
-      - "${SCRAPER_HOST_PORT:-8001}:8010"
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=3)"]
       interval: 10s
@@ -214,12 +212,7 @@ services:
     pids_limit: 64
 
   capture-egress-svc:
-    build:
-      context: .
-      dockerfile: capture-egress-svc/Dockerfile
-    image: ghcr.io/groktopus/groktocrawl-capture-egress
-    restart: unless-stopped
-    networks:
+    networks: !override
       capture_egress:
         gw_priority: 1
       capture_source:
@@ -228,85 +221,36 @@ services:
         ipv4_address: ${PROTECTED_CAPTURE_BROWSER_GATEWAY_IP:-10.240.254.10}
       capture_flare:
         ipv4_address: ${PROTECTED_CAPTURE_FLARE_GATEWAY_IP:-10.240.254.18}
+
+  flare-renderer-svc:
+    networks: !override
+      capture_flare:
+        ipv4_address: ${PROTECTED_CAPTURE_FLARE_RENDERER_IP:-10.240.254.19}
     environment:
-      CAPTURE_PROXY_BIND_HOST: 0.0.0.0
-    healthcheck:
-      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    mem_limit: 512m
-    cpus: 1.0
-    pids_limit: 128
+      FLARE_CAPTURE_GATEWAY_IP: ${PROTECTED_CAPTURE_FLARE_GATEWAY_IP:-10.240.254.18}
+      FLARE_CAPTURE_GATEWAY_SUBNET: ${PROTECTED_CAPTURE_FLARE_SUBNET:-10.240.254.16/29}
+      FLARE_CAPTURE_PROXY_URL: http://${PROTECTED_CAPTURE_FLARE_GATEWAY_IP:-10.240.254.18}:8080
 
   browser-renderer-svc:
-    image: ghcr.io/groktopus/groktocrawl-browser
-    command: [python, -m, browser_svc.renderer_entrypoint]
-    restart: unless-stopped
-    group_add: ["20000"]
     networks:
       capture_browser:
         ipv4_address: ${PROTECTED_CAPTURE_BROWSER_RENDERER_IP:-10.240.254.11}
     environment:
-      BROWSER_PROTECTED_RENDERER: "1"
       BROWSER_CAPTURE_PROXY_URL: http://${PROTECTED_CAPTURE_BROWSER_GATEWAY_IP:-10.240.254.10}:8080
-      BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
-      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-    volumes:
-      - browser_renderer_socket:/run/browser
-    cap_drop: [ALL]
-    cap_add: [CHOWN, NET_ADMIN, SETUID, SETGID, SETPCAP]
-    security_opt: [no-new-privileges:true]
     depends_on:
       scraper-socket-init:
         condition: service_completed_successfully
-      capture-egress-svc:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - >-
-          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
-          s.connect('/run/browser/renderer.sock');
-          s.sendall(b'GET /health HTTP/1.1\r\nHost: renderer.local\r\nConnection: close\r\n\r\n');
-          assert b'200 OK' in s.recv(1024)
-      interval: 10s
-      timeout: 5s
-      start_period: 20s
-      retries: 20
-    mem_limit: 1500m
-    cpus: 1.0
-    pids_limit: 256
 
   browser-svc:
     command: [python, -m, browser_svc.controller_entrypoint]
-    restart: unless-stopped
     networks: !override [control_private]
-    environment: !override
-      BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
-      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
+    environment:
       BROWSER_CONTROLLER_SOCKET: /run/browser-control/controller.sock
-      VALKEY_HOST: valkey
-      VALKEY_PORT: "6379"
     volumes:
-      - browser_renderer_socket:/run/browser
       - browser_controller_socket:/run/browser-control
-    group_add: ["20000"]
-    cap_drop: [ALL]
-    cap_add: [CHOWN]
-    security_opt: [no-new-privileges:true]
     depends_on:
       scraper-socket-init:
         condition: service_completed_successfully
-      browser-renderer-svc:
-        condition: service_healthy
-      valkey:
-        condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -317,9 +261,6 @@ services:
           s.connect('/run/browser-control/controller.sock');
           s.sendall(b'GET /health HTTP/1.1\r\nHost: browser.local\r\nConnection: close\r\n\r\n');
           assert b'200 OK' in s.recv(2048)
-    mem_limit: 256m
-    cpus: 0.5
-    pids_limit: 128
 
   scraper-model-control:
     image: ghcr.io/groktopus/groktocrawl-scraper
@@ -403,90 +344,6 @@ services:
       browser-svc:
         condition: service_healthy
 
-  flare-renderer-svc:
-    build:
-      context: .
-      dockerfile: flare-protected/Dockerfile
-    image: ghcr.io/groktopus/groktocrawl-protected-flare
-    restart: unless-stopped
-    profiles: [protected-flare]
-    group_add: ["20000"]
-    networks:
-      capture_flare:
-        ipv4_address: ${PROTECTED_CAPTURE_FLARE_RENDERER_IP:-10.240.254.19}
-    environment:
-      FLARE_API_UNIX_SOCKET: /run/flaresolverr/api.sock
-      FLARE_CAPTURE_GATEWAY_IP: ${PROTECTED_CAPTURE_FLARE_GATEWAY_IP:-10.240.254.18}
-      FLARE_CAPTURE_GATEWAY_SUBNET: ${PROTECTED_CAPTURE_FLARE_SUBNET:-10.240.254.16/29}
-      FLARE_CAPTURE_PROXY_URL: http://${PROTECTED_CAPTURE_FLARE_GATEWAY_IP:-10.240.254.18}:8080
-      LOG_LEVEL: ${FLARE_SOLVERR_LOG_LEVEL:-info}
-      LOG_HTML: "false"
-      CAPTCHA_SOLVER: ${FLARE_SOLVERR_CAPTCHA_SOLVER:-none}
-    volumes:
-      - flare_socket:/run/flaresolverr
-    cap_drop: [ALL]
-    cap_add: [CHOWN, NET_ADMIN, SETUID, SETGID, SETPCAP]
-    security_opt: [no-new-privileges:true]
-    depends_on:
-      scraper-socket-init:
-        condition: service_completed_successfully
-      capture-egress-svc:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - >-
-          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
-          s.connect('/run/flaresolverr/api.sock');
-          s.sendall(b'GET /health HTTP/1.1\r\nHost: flaresolverr.local\r\nConnection: close\r\n\r\n');
-          assert b'200 OK' in s.recv(2048)
-      interval: 10s
-      timeout: 5s
-      start_period: 45s
-      retries: 20
-    mem_limit: 1500m
-    cpus: 1.0
-    pids_limit: 256
-
-  flare-control-svc:
-    build:
-      context: .
-      dockerfile: flare-control/Dockerfile
-    image: ghcr.io/groktopus/groktocrawl-flare-control
-    restart: unless-stopped
-    profiles: [protected-flare]
-    environment:
-      FLARE_CONTROL_UNIX_SOCKET: /run/flare-control/control.sock
-    user: "10003:10003"
-    group_add: ["20000"]
-    volumes:
-      - flare_socket:/run/flaresolverr:ro
-      - flare_control_socket:/run/flare-control
-    network_mode: none
-    depends_on:
-      scraper-socket-init:
-        condition: service_completed_successfully
-      flare-renderer-svc:
-        condition: service_healthy
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - >-
-          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
-          s.connect('/run/flare-control/control.sock');
-          s.sendall(b'GET /health HTTP/1.1\r\nHost: flare.local\r\nConnection: close\r\n\r\n');
-          assert b'200 OK' in s.recv(2048)
-      interval: 10s
-      timeout: 5s
-      start_period: 5s
-      retries: 20
-    mem_limit: 256m
-    cpus: 0.25
-    pids_limit: 64
 
 networks:
   capture_egress:

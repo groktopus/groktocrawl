@@ -12,7 +12,16 @@ services:
   portal-sessions:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
-    command: ["valkey-server", "--appendonly", "yes", "--appendfsync", "always"]
+    command:
+      - valkey-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --maxmemory
+      - "${PORTAL_RESEARCH_SESSION_MAXMEMORY:-32mb}"
+      - --maxmemory-policy
+      - noeviction
     networks: [portal_private]
     volumes:
       - portal_sessions:/data
@@ -208,44 +217,79 @@ services:
       - ENABLE_DYNAMIC=1
       - SITE_NAME=Tier 3 Fixture
 
+  service-auth-init:
+    build: &scraper-build
+      context: .
+      dockerfile: scraper-svc/Dockerfile
+    image: &scraper-image ghcr.io/groktopus/groktocrawl-scraper
+    command: [python, -m, common.service_auth_init]
+    volumes:
+      - scraper_service_auth:/run/service-auth/scraper
+      - semantic_service_auth:/run/service-auth/semantic
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
   scraper-svc:
     # Dedicated single-process container: exit after uncertain embedded browser cleanup.
     init: true
     mem_limit: 2500m
     cpus: 2.0
     pids_limit: 512
-    build:
-      context: .
-      dockerfile: scraper-svc/Dockerfile
-    image: ghcr.io/groktopus/groktocrawl-scraper
+    build: *scraper-build
+    image: *scraper-image
     restart: unless-stopped
-    # SCRAPER_HOST_PORT moves only the published HOST side; the container
-    # stays on 8001 (see slopsearx note re: shared-host port collisions).
-    ports:
-      - "${SCRAPER_HOST_PORT:-8001}:8001"
     env_file:
       - .env
     environment:
       - SCRAPER_CONTAINER_RECYCLE_ON_QUARANTINE=1
+      - SCRAPER_DOWNLOADER_EGRESS_PROXY_URL=http://capture-egress-svc:8080
+      - FLARE_SOLVERR_URL=http://flare-control-svc:8191/v1
+      - FLARE_CONTROL_SOCKET=/run/flare-control/control.sock
       - VALKEY_HOST=valkey
       - VALKEY_PORT=6379
       - VALKEY_DB=0
     volumes:
       - cloakbrowser_cache:/root/.cloakbrowser
+      - scraper_service_auth:/run/service-auth/scraper:ro
+      - flare_control_socket:/run/flare-control:ro
+    depends_on:
+      service-auth-init:
+        condition: service_completed_successfully
+      capture-egress-svc:
+        condition: service_healthy
+    networks: [default, capture_scraper_downloader]
 
   browser-svc:
-    # Dedicated single-process container: exit on quarantine lets Docker reap descendants.
-    environment:
-      BROWSER_CONTAINER_RECYCLE_ON_QUARANTINE: "1"
+    # Trusted control plane. Chromium runs in the separate renderer namespace.
     init: true
-    mem_limit: 1500m
-    cpus: 1.0
-    pids_limit: 256
-    build:
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    build: &browser-build
       context: .
       dockerfile: browser-svc/Dockerfile
-    image: ghcr.io/groktopus/groktocrawl-browser
+    image: &browser-image ghcr.io/groktopus/groktocrawl-browser
+    command: [uvicorn, browser_svc.controller:app, --host, 0.0.0.0, --port, "8012"]
     restart: unless-stopped
+    environment:
+      BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
+      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
+      VALKEY_HOST: valkey
+      VALKEY_PORT: "6379"
+    volumes:
+      - browser_renderer_socket:/run/browser
+    group_add: ["20000"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      browser-renderer-svc:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8012/health', timeout=3)"]
       interval: 10s
@@ -253,19 +297,176 @@ services:
       start_period: 20s
       retries: 10
 
-  flare-solverr:
-    image: ghcr.io/flaresolverr/flaresolverr:latest
+  browser-renderer-svc:
+    # Dedicated single-process container: exit on quarantine lets Docker reap descendants.
+    build: *browser-build
+    image: *browser-image
+    command: [python, -m, browser_svc.renderer_entrypoint]
     restart: unless-stopped
+    environment:
+      BROWSER_CONTAINER_RECYCLE_ON_QUARANTINE: "1"
+      BROWSER_PROTECTED_RENDERER: "1"
+      BROWSER_CAPTURE_PROXY_URL: http://capture-egress-svc:8080
+      BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
+      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - browser_renderer_socket:/run/browser
+    networks:
+      capture_browser: {}
+    group_add: ["20000"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_ADMIN, SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      capture-egress-svc:
+        condition: service_healthy
+        restart: true
+    init: true
     mem_limit: 1500m
     cpus: 1.0
     pids_limit: 256
-    ports:
-      - "${FLARE_SOLVERR_PORT:-8191}:8191"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
+          s.connect('/run/browser/renderer.sock');
+          s.sendall(b'GET /health HTTP/1.1\r\nHost: renderer.local\r\nConnection: close\r\n\r\n');
+          assert b'200 OK' in s.recv(1024)
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 20
+
+  capture-egress-svc:
+    build:
+      context: .
+      dockerfile: capture-egress-svc/Dockerfile
+    image: ghcr.io/groktopus/groktocrawl-capture-egress
+    restart: unless-stopped
+    networks:
+      capture_egress: {}
+      capture_browser: {}
+      capture_scraper_downloader: {}
+      capture_flare: {}
     environment:
-      - LOG_LEVEL=${FLARE_SOLVERR_LOG_LEVEL:-info}
-      - CAPTCHA_SOLVER=${FLARE_SOLVERR_CAPTCHA_SOLVER:-none}
-    profiles:
-      - flare-solverr
+      CAPTURE_PROXY_BIND_HOST: 0.0.0.0
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 128
+
+  flare-renderer-svc:
+    build:
+      context: .
+      dockerfile: flare-protected/Dockerfile
+    image: ghcr.io/groktopus/groktocrawl-protected-flare
+    restart: unless-stopped
+    profiles: [flare-solverr, protected-flare]
+    group_add: ["20000"]
+    networks: [capture_flare]
+    environment:
+      FLARE_API_UNIX_SOCKET: /run/flaresolverr/api.sock
+      FLARE_CAPTURE_PROXY_URL: http://capture-egress-svc:8080
+      LOG_LEVEL: ${FLARE_SOLVERR_LOG_LEVEL:-info}
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: ${FLARE_SOLVERR_CAPTCHA_SOLVER:-none}
+    volumes:
+      - flare_socket:/run/flaresolverr
+    cap_drop: [ALL]
+    cap_add: [CHOWN, NET_ADMIN, SETUID, SETGID, SETPCAP]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      capture-egress-svc:
+        condition: service_healthy
+        restart: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
+          s.connect('/run/flaresolverr/api.sock');
+          s.sendall(b'GET /health HTTP/1.1\r\nHost: flaresolverr.local\r\nConnection: close\r\n\r\n');
+          assert b'200 OK' in s.recv(2048)
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 20
+    mem_limit: 1500m
+    cpus: 1.0
+    pids_limit: 256
+
+  flare-control-svc:
+    build:
+      context: .
+      dockerfile: flare-control/Dockerfile
+    image: ghcr.io/groktopus/groktocrawl-flare-control
+    restart: unless-stopped
+    profiles: [flare-solverr, protected-flare]
+    environment:
+      FLARE_CONTROL_UNIX_SOCKET: /run/flare-control/control.sock
+    user: "10003:10003"
+    group_add: ["20000"]
+    volumes:
+      - flare_socket:/run/flaresolverr:ro
+      - flare_control_socket:/run/flare-control
+    network_mode: none
+    depends_on:
+      flare-control-socket-init:
+        condition: service_completed_successfully
+      flare-renderer-svc:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import socket; s=socket.socket(socket.AF_UNIX); s.settimeout(2);
+          s.connect('/run/flare-control/control.sock');
+          s.sendall(b'GET /health HTTP/1.1\r\nHost: flare.local\r\nConnection: close\r\n\r\n');
+          assert b'200 OK' in s.recv(2048)
+      interval: 10s
+      timeout: 5s
+      start_period: 5s
+      retries: 20
+    mem_limit: 256m
+    cpus: 0.25
+    pids_limit: 64
+
+  flare-control-socket-init:
+    build:
+      context: .
+      dockerfile: flare-control/Dockerfile
+    image: ghcr.io/groktopus/groktocrawl-flare-control
+    profiles: [flare-solverr, protected-flare]
+    user: "0:0"
+    command:
+      - /bin/sh
+      - -c
+      - >-
+        mkdir -p /run/flare-control || { echo 'failed to create Flare control socket directory' >&2; exit 1; };
+        chown 10003:20000 /run/flare-control || { echo 'failed to set Flare control socket ownership' >&2; exit 1; };
+        chmod 2710 /run/flare-control || { echo 'failed to set Flare control socket mode' >&2; exit 1; };
+        test "$$(stat -c '%u:%g:%a' /run/flare-control)" = '10003:20000:2710' || { echo 'Flare control socket directory ownership or mode mismatch' >&2; exit 1; }
+    volumes:
+      - flare_control_socket:/run/flare-control
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, FSETID]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
 
   semantic-svc:
     build:
@@ -292,15 +493,12 @@ services:
         exec uvicorn app:app --host 0.0.0.0 --port 8003
     secrets:
       - research_postgres_password
-    # SEMANTIC_HOST_PORT moves only the published HOST side; the container
-    # stays on 8003 (see slopsearx note re: shared-host collisions).
-    ports:
-      - "${SEMANTIC_HOST_PORT:-8003}:8003"
     environment:
       - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
       - VECTOR_INDEX_MAX_DOCS=${VECTOR_INDEX_MAX_DOCS:-250000}
       - EMBED_MODEL_NAME=${EMBED_MODEL_NAME:-BAAI/bge-m3}
       - EMBED_DIM=${EMBED_DIM:-1024}
+      - SEMANTIC_MIGRATION_TARGETS=${SEMANTIC_MIGRATION_TARGETS:-}
       - ACTIVE_EMBED_MODEL=${ACTIVE_EMBED_MODEL:-v_bge-m3}
       # Keep model/device work bounded. Increase workers only after measuring
       # native model memory and throughput on the deployment hardware.
@@ -329,7 +527,10 @@ services:
     volumes:
       - hf-cache:/root/.cache/huggingface
       - research_credentials:/run/research-credentials:ro
+      - semantic_service_auth:/run/service-auth/semantic:ro
     depends_on:
+      service-auth-init:
+        condition: service_completed_successfully
       qdrant:
         condition: service_healthy
         required: false
@@ -414,6 +615,8 @@ services:
       - offline_evidence:/var/lib/groktocrawl
       - research_credentials:/run/research-credentials:ro
       - portal_credentials:/run/portal-credentials
+      - scraper_service_auth:/run/service-auth/scraper:ro
+      - semantic_service_auth:/run/service-auth/semantic:ro
     env_file:
       - .env
     depends_on:
@@ -486,6 +689,9 @@ services:
       - "${AGENT_FIXTURE_HOST_PORT:-8084}:8080"
     env_file:
       - .env
+    volumes:
+      - scraper_service_auth:/run/service-auth/scraper:ro
+      - semantic_service_auth:/run/service-auth/semantic:ro
     depends_on:
       valkey:
         condition: service_healthy
@@ -577,7 +783,8 @@ services:
 
   mcp-svc:
     build:
-      context: ./mcp-svc
+      context: .
+      dockerfile: mcp-svc/Dockerfile
     image: ghcr.io/groktopus/groktocrawl-mcp
     ports:
       - '${MCP_PORT:-8002}:8002'
@@ -600,12 +807,24 @@ services:
 networks:
   portal_private:
     internal: true
+  capture_browser:
+    internal: true
+  capture_scraper_downloader:
+    internal: true
+  capture_egress:
+  capture_flare:
+    internal: true
 
 secrets:
   research_postgres_password:
     file: ${DURABLE_RESEARCH_POSTGRES_PASSWORD_FILE:-/dev/null}
 
 volumes:
+  scraper_service_auth:
+  flare_socket:
+  flare_control_socket:
+  semantic_service_auth:
+  browser_renderer_socket:
   offline_evidence:
   parse_state:
   research_postgres_data:

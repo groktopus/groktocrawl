@@ -3,12 +3,13 @@
 Status: **IN-REPO CONTROLS SHIPPED — PLATFORM-LEVEL (ORG) REMEDIATION DEFERRED BY
 MAINTAINER DECISION, RESIDUAL RISK ACCEPTED.**
 
-This runbook is the canonical in-repo record of how the self-hosted runner lane
-(`runs-on: [self-hosted, groktopus, docker]`) is protected against untrusted fork
-pull requests, what remains deferred at the org level, and the exact steps to
-close that gap. Per ADR-0056 ("Required Protected Configuration"), every
-in-repo mechanism described here is **defense in depth only — not a security
-boundary**.
+Docker Integration Tests run on GitHub-hosted `ubuntu-latest` for eligible
+pull requests, merge groups, and release qualification. The workflow retains
+the fork restrictions below. The organization-level controls also apply to
+the self-hosted runner group used by other workflows, such as the scheduled
+answer evaluation. Per ADR-0056 ("Required Protected Configuration"), the
+in-repo checks provide defense in depth. Runner-group access is enforced by
+GitHub organization settings.
 
 ## Why fork PRs are special
 
@@ -24,14 +25,15 @@ On `pull_request` events GitHub runs workflows from the PR **merge ref**
 ## What is shipped in-repo (defense in depth)
 
 1. **Job-level fork guard** on `integration-tests` (`.github/workflows/
-   docker.yml`): the self-hosted integration job runs only when
-   `format('{0}', github.event.pull_request.head.repo.fork) == 'false'`
-   or the event is a push to main/tag. Best-effort: bypassable by editing
-   the workflow file. Null guard (corrected 2026-08-24, scrutiny round 1 on
+   docker.yml`): runtime pull requests require
+   `format('{0}', github.event.pull_request.head.repo.fork) == 'false'`.
+   Eligible merge groups and release qualification after a successful image
+   build have separate admission conditions. A workflow edit can bypass this
+   check. Null guard (corrected 2026-08-24, scrutiny round 1 on
    #562): loose equality coerces Null->0 and Boolean false->0, so a plain
    `fork == false` was TRUE for deleted forks (null), admitting them onto
    the lane; the string rendering discriminates exactly ('true'/'false'/''),
-   keeping null fail-closed OFF the self-hosted runner.
+   keeping deleted forks out of the integration job.
 2. **Fail-fast workflow-edit detector** (#562): inside the unskippable
    `changes` classification job, the step
    `Detect fork PR modifying GitHub workflows` runs
@@ -93,10 +95,10 @@ Perform all three steps in the GitHub org settings for **groktopus**:
    reach the runner.
 2. **Optionally restrict the group to selected workflows.**
    Same runner-group editor: enable **"Restrict to selected workflows"**
-   (`restricted_to_workflows=true`) and allowlist the repo's own workflow
-   files (e.g. `.github/workflows/docker.yml`,
-   `.github/workflows/answer-evals.yml`). This bounds what a compromised or
-   malicious workflow file can ask the runner group to execute.
+   (`restricted_to_workflows=true`) and allowlist the repo's workflow files
+   that use the self-hosted group, such as `.github/workflows/answer-evals.yml`.
+   This bounds what a compromised or malicious workflow file can ask the
+   runner group to execute.
 3. **Require approval for outside-contributor workflow runs.**
    Org Settings → Actions → General → Fork pull request workflows →
    **"Require approval for all external contributors"** (the strictest of

@@ -1,7 +1,18 @@
 services:
+  service-auth-init:
+    build: !reset null
+    image: python:3.12-alpine
+    working_dir: /fixture
+    volumes:
+      - ./common:/fixture/common:ro
   scraper-svc:
     build: !reset null
     image: python:3.12-alpine
+    working_dir: /fixture
     command: [python, /fixture/server.py]
     volumes:
+      - ./common:/fixture/common:ro
       - ./tests/fixtures/scaleout_server.py:/fixture/server.py:ro
+  scraper-gateway:
+    ports:
+      - "127.0.0.1:${SCRAPER_HOST_PORT:-18091}:8001"

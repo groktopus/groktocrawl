@@ -10,9 +10,13 @@ import re
 
 import httpx
 
+from common.capture_destination import DestinationDeniedError, DestinationError
+from common.service_auth import service_auth_headers
 from common.url import extract_domain
 
+from .discovery import DiscoveryClient
 from .link_extractor import extract_links, filter_links
+from .scraper_client import TERMINAL_SOURCE_ERRORS
 
 logger = logging.getLogger(__name__)
 
@@ -130,8 +134,8 @@ async def discover_pages(url: str, max_pages: int = 50) -> list[str]:
     replacing the previous inline BeautifulSoup parsing.
     """
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url)
+        async with DiscoveryClient() as client:
+            resp = await client.fetch(url, allow_private_origin=True)
             if resp.status_code != 200:
                 logger.warning("Failed to fetch %s: %d", url, resp.status_code)
                 return [url]  # fallback: just return the input URL
@@ -154,6 +158,9 @@ async def discover_pages(url: str, max_pages: int = 50) -> list[str]:
             # Apply max_pages limit (LinkExtractor returns links in discovery order)
             discovered = filtered[:max_pages]
 
+    except DestinationError:
+        # A rejected source must not reach the scraper as a fallback.
+        raise
     except Exception as e:
         logger.warning("Page discovery failed for %s: %s", url, e)
         return [url]
@@ -178,11 +185,19 @@ async def extract_title_and_description(
 
     # Tier 1+2: Try lightweight meta tag extraction first
     meta_url = f"{scraper_url}/scrape/meta"
+    headers = service_auth_headers("scraper")
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(
+            timeout=15, trust_env=False, headers=headers
+        ) as client:
             resp = await client.post(meta_url, json={"url": page_url})
+            meta = resp.json()
+            if (
+                isinstance(meta, dict)
+                and meta.get("error_code") in TERMINAL_SOURCE_ERRORS
+            ):
+                raise DestinationDeniedError()
             if resp.status_code == 200:
-                meta = resp.json()
                 if meta.get("success"):
                     if meta.get("title"):
                         title = meta["title"]
@@ -192,15 +207,24 @@ async def extract_title_and_description(
                         return title or page_url.rstrip("/").split("/")[-1].replace(
                             "-", " "
                         ).title(), meta_desc.strip()
+    except DestinationError:
+        raise
     except Exception as e:
         logger.debug("Meta fetch failed for %s: %s", page_url, e)
 
     # Tier 3+4: Full scrape with sentence-boundary extraction
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with httpx.AsyncClient(
+            timeout=30, trust_env=False, headers=headers
+        ) as client:
             resp = await client.post(f"{scraper_url}/scrape", json={"url": page_url})
+            body = resp.json()
+            if (
+                isinstance(body, dict)
+                and body.get("error_code") in TERMINAL_SOURCE_ERRORS
+            ):
+                raise DestinationDeniedError()
             if resp.status_code == 200:
-                body = resp.json()
                 if body.get("success"):
                     md = body.get("data", {}).get("markdown", "")
                     source = body.get("data", {}).get("source", "")
@@ -223,6 +247,8 @@ async def extract_title_and_description(
 
                     # Extract description: sentence-boundary-aware with boilerplate skipping
                     description = _extract_description(md)
+    except DestinationError:
+        raise
     except Exception as e:
         logger.warning("Failed to scrape %s: %s", page_url, e)
 
@@ -275,7 +301,12 @@ async def generate_llmstxt(
 
     pages = []
     for page_url in discovered_urls[:max_pages]:
-        title, description = await extract_title_and_description(page_url, scraper_url)
+        try:
+            title, description = await extract_title_and_description(
+                page_url, scraper_url
+            )
+        except DestinationError:
+            continue
         pages.append({"url": page_url, "title": title, "description": description})
 
     llms_content = generate_llms_txt(url, pages)

@@ -32,11 +32,12 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from common.capture_destination import DestinationError
 from common.url import extract_domain
 
-from .public_source import PublicSourceClient
+from .public_source import PublicSourceClient, source_client_for
 from .settings import load_settings
-from .source_http import source_httpx_client
+from .source_http import SourceTransportConfigurationError
 from .valkey_control import RESERVE_SLOT_SCRIPT
 
 logger = logging.getLogger(__name__)
@@ -147,7 +148,13 @@ class PolitenessManager:
         return f"{_RATE_KEY_PREFIX}{digest}"
 
     async def _fetch_and_parse_robots(
-        self, domain: str, user_agent: str | None = None, *, public_seed: bool = False
+        self,
+        domain: str,
+        user_agent: str | None = None,
+        *,
+        origin: str,
+        public_seed: bool = False,
+        source_client: PublicSourceClient | None = None,
     ) -> None:
         """Fetch robots.txt for a domain and parse disallowed paths.
 
@@ -171,20 +178,16 @@ class PolitenessManager:
             return
 
         ua = user_agent or USER_AGENT
-        robots_url = f"https://{domain}/robots.txt"
+        robots_url = f"{origin}/robots.txt"
 
         try:
-            if public_seed:
-                public = await PublicSourceClient().get(
-                    robots_url, headers={"User-Agent": ua}, timeout=ROBOTS_TIMEOUT
-                )
-                status, text = public.status_code, public.text
-            else:
-                async with source_httpx_client(
-                    timeout=ROBOTS_TIMEOUT, follow_redirects=True
-                ) as client:
-                    resp = await client.get(robots_url, headers={"User-Agent": ua})
-                    status, text = resp.status_code, resp.text
+            client = source_client or (
+                PublicSourceClient() if public_seed else source_client_for(robots_url)
+            )
+            resp = await client.get(
+                robots_url, headers={"User-Agent": ua}, timeout=ROBOTS_TIMEOUT
+            )
+            status, text = resp.status_code, resp.text
             if status == 200 and text.strip():
                 self._parse_robots_txt(text, state)
                 state.robots_cached_at = time.time()
@@ -198,6 +201,8 @@ class PolitenessManager:
                     len(state.robots_sitemaps),
                 )
                 return
+        except (DestinationError, SourceTransportConfigurationError):
+            raise
         except Exception as e:
             logger.debug("Robots.txt fetch failed for %s: %s", domain, e)
 
@@ -371,6 +376,7 @@ class PolitenessManager:
         rate_limit: bool = True,
         *,
         public_seed: bool = False,
+        source_client: PublicSourceClient | None = None,
     ) -> PolitenessResult:
         """Check whether a URL can be scraped under the current politeness policy.
 
@@ -414,6 +420,8 @@ class PolitenessManager:
                 await self._fetch_and_parse_robots(
                     domain,
                     user_agent=robots_user_agent,
+                    origin=extract_domain(url, include_scheme=True),
+                    source_client=source_client,
                     **({"public_seed": True} if public_seed else {}),
                 )
 

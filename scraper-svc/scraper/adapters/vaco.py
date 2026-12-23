@@ -18,7 +18,7 @@ import re
 
 import httpx
 
-from ..source_http import source_httpx_client
+from ..source_http import source_get, source_httpx_client
 from ._helpers import scrape_page
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
@@ -43,9 +43,9 @@ async def _fetch_html(url: str) -> str | None:
     try:
         async with source_httpx_client(
             timeout=15,
-            follow_redirects=True,
         ) as client:
-            resp = await client.get(
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": (

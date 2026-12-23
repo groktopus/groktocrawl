@@ -14,10 +14,8 @@ import os
 import re
 from urllib.parse import urlparse
 
-import httpx
-from curl_cffi import requests as curl_requests
-
-from common.capture_destination import DestinationError
+from common.capture_destination import DestinationDeniedError, DestinationError
+from common.source_http import parse_source_url
 
 from .adapters.base import AdapterContext, get_registry
 from .barrier_recovery import (
@@ -46,39 +44,57 @@ from .fetch_tiers import (
     fetch_via_llms_txt,
     fetch_via_playwright,
 )
-from .proxy import _get_httpx_proxies, _redact_proxy_url
-from .public_source import PublicSourceClient
-from .settings import load_settings
-from .source_http import (
-    SourceDestinationPolicyUnavailableError,
-    SourceTransportConfigurationError,
-    capture_egress_proxy_url,
-    source_curl_options,
+from .operator_proxy import SourceResponseTooLargeError
+from .public_source import (
+    PublicSourceClient,
+    private_url_allowlisted,
+    source_client_for,
 )
+from .settings import load_settings
+from .source_http import SourceTransportConfigurationError
 
 logger = logging.getLogger(__name__)
 
 _settings = load_settings()
 FLARE_SOLVERR_URL = _settings.flare_solverr_url
 _CVE_IDENTIFIER = re.compile(r"cve:CVE-\d{4}-\d{4,}\Z", re.IGNORECASE)
-
-# ── Proxy configuration ─────────────────────────────────────────
-# SCRAPER_PROXY_URL preserves the compatibility-mode curl and browser proxy.
-# SCRAPER_CAPTURE_EGRESS_PROXY_URL instead forces source HTTPX and curl traffic
-# through the guarded gateway; source_http.py disables environment proxy lookup
-# and refuses nested browser/FlareSolverr source fetches in that mode.
-SCRAPER_PROXY_URL = _settings.scraper_proxy_url
+_DESTINATION_ERRORS = {
+    "PRIVATE_URL_BLOCKED",
+    "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+}
 
 
 def _private_url_allowlisted(url: str) -> bool:
-    """Return whether an exact hostname is explicitly trusted by the operator."""
-    hostname = (urlparse(url).hostname or "").lower()
-    allowed = {
-        host.strip().lower()
-        for host in _settings.scraper_private_url_allowlist.split(",")
-        if host.strip()
+    return private_url_allowlisted(url)
+
+
+def _destination_failure(
+    url: str, exc: Exception, *, reason: str | None = None
+) -> dict:
+    if isinstance(exc, SourceResponseTooLargeError):
+        return {
+            "markdown": "",
+            "source": "blocked",
+            "url": url,
+            "error": exc.detail,
+            "error_code": "SOURCE_RESPONSE_TOO_LARGE",
+        }
+    denied = isinstance(exc, DestinationDeniedError)
+    return {
+        "markdown": "",
+        "source": "blocked",
+        "url": url,
+        "error": (
+            reason or "Private or internal URL"
+            if denied
+            else "Destination validation is temporarily unavailable"
+        ),
+        "error_code": (
+            "PRIVATE_URL_BLOCKED"
+            if denied
+            else "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE"
+        ),
     }
-    return hostname in allowed
 
 
 async def _private_destination_error(
@@ -92,27 +108,18 @@ async def _private_destination_error(
     """
     if allow_adapter_identifier and _CVE_IDENTIFIER.fullmatch(url):
         return None
-    if _private_url_allowlisted(url):
-        return None
     try:
+        parse_source_url(url)
+        if _private_url_allowlisted(url):
+            return None
         is_private, reason = await _is_private_url(url)
-    except SourceDestinationPolicyUnavailableError:
-        return {
-            "markdown": "",
-            "source": "blocked",
-            "url": url,
-            "error": "Destination validation is temporarily unavailable",
-            "error_code": "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
-        }
-    if not is_private:
-        return None
-    return {
-        "markdown": "",
-        "source": "blocked",
-        "url": url,
-        "error": reason,
-        "error_code": "PRIVATE_URL_BLOCKED",
-    }
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        return _destination_failure(url, exc)
+    return (
+        _destination_failure(url, DestinationDeniedError(), reason=reason)
+        if is_private
+        else None
+    )
 
 
 async def _maybe_degrade(
@@ -174,6 +181,7 @@ async def _politeness_check_and_delay(
     robots_user_agent: str | None = None,
     rate_limit: bool = True,
     public_seed: bool = False,
+    source_client: PublicSourceClient | None = None,
 ) -> tuple[bool, dict | None]:
     """Check politeness policy for a URL.
 
@@ -200,13 +208,17 @@ async def _politeness_check_and_delay(
     if not manager.enabled:
         return True, None
 
-    result = await manager.check(
-        url,
-        ignore_robots_txt=ignore_robots_txt,
-        robots_user_agent=robots_user_agent,
-        rate_limit=rate_limit,
-        **({"public_seed": True} if public_seed else {}),
-    )
+    try:
+        result = await manager.check(
+            url,
+            ignore_robots_txt=ignore_robots_txt,
+            robots_user_agent=robots_user_agent,
+            rate_limit=rate_limit,
+            public_seed=public_seed,
+            source_client=source_client,
+        )
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        return False, _destination_failure(url, exc)
     if result.action == "blocked":
         logger.info("Politeness blocked %s: %s", url, result.reason)
         metadata = manager.get_politeness_metadata(url)
@@ -263,7 +275,9 @@ async def _politeness_check_for_tier(url: str, tier_label: str) -> dict | None:
     reserved a slot and slept, so per-tier checks must not reserve another
     slot (which would compound per-scrape latency).
     """
-    _proceed, blocked = await _politeness_check_and_delay(url, rate_limit=False)
+    _proceed, blocked = await _politeness_check_and_delay(
+        url, rate_limit=False, source_client=PublicSourceClient()
+    )
     if blocked:
         logger.info("Politeness blocked %s at %s", url, tier_label)
         return blocked
@@ -298,6 +312,8 @@ async def _recover_from_barrier(
         flare_result = await fetch_via_flaresolverr(url)
         if flare_result is None:
             record_attempt(receipt, "flaresolverr", "unavailable")
+        elif flare_result.get("error_code") in _DESTINATION_ERRORS:
+            return flare_result
         elif flare_result.get("error_code") == "HTTP_STATUS_ERROR":
             record_attempt(receipt, "flaresolverr", "source_http_error")
             retained = (
@@ -358,6 +374,8 @@ async def _recover_from_barrier(
         browser_result = await _fetch_via_browser_svc(url)
         if browser_result is None:
             record_attempt(receipt, "browser-svc", "unavailable")
+        elif browser_result.get("error_code") in _DESTINATION_ERRORS:
+            return browser_result
         elif browser_result.get("error_code") == "HTTP_STATUS_ERROR":
             record_attempt(receipt, "browser-svc", "source_http_error")
             retained = (
@@ -441,7 +459,7 @@ async def _recover_from_barrier(
     return await _enrich_with_politeness(terminal_result, url)
 
 
-async def _head_probe(url: str, client: httpx.AsyncClient) -> dict:
+async def _head_probe(url: str, client: PublicSourceClient) -> dict:
     """Send a lightweight HEAD request to detect routing signals.
 
     Checks response headers for bot protection, redirects, binary content,
@@ -457,19 +475,22 @@ async def _head_probe(url: str, client: httpx.AsyncClient) -> dict:
         content_type: Content-Type header value
     """
     try:
-        resp = await client.head(url, allow_redirects=True, timeout=10)  # type: ignore[call-arg]
+        resp = await client.head(url, timeout=10)
         status_code = resp.status_code
         content_type = resp.headers.get("content-type", "")
         content_length = resp.headers.get("content-length")
         final_url = str(resp.url)
+        if final_url == parse_source_url(url)[0]:
+            final_url = url
 
-        shielded = False
-        if resp.headers.get("cf-mitigated", "").lower() == "challenge":
-            shielded = True
-        if status_code >= 400:
-            shielded = True
+        # A server may implement GET without implementing HEAD. In that case
+        # the error response cannot describe the content that GET will return.
+        head_unavailable = status_code in (405, 501)
+        shielded = resp.headers.get("cf-mitigated", "").lower() == "challenge" or (
+            status_code >= 400 and not head_unavailable
+        )
 
-        is_binary = _is_binary_content_type(content_type)
+        is_binary = not head_unavailable and _is_binary_content_type(content_type)
 
         is_empty = False
         if content_length is not None and status_code == 200:
@@ -497,6 +518,8 @@ async def _head_probe(url: str, client: httpx.AsyncClient) -> dict:
             status_code,
         )
         return result
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as e:
         logger.warning("HEAD probe failed for %s: %s", url, e)
         return {
@@ -516,6 +539,8 @@ async def scrape_public_seed(url: str) -> dict:
         return blocked
     try:
         result = await fetch_via_content_negotiation(url, PublicSourceClient())
+    except SourceResponseTooLargeError as exc:
+        return _destination_failure(url, exc)
     except (DestinationError, SourceTransportConfigurationError, ValueError):
         result = None
     if result and not result.get("error") and result.get("markdown"):
@@ -587,7 +612,10 @@ async def smart_scrape(
                 browser_svc_url=_settings.browser_svc_url,
                 config=dict(os.environ),
             )
-            adapter_result = await registry.dispatch(url, ctx)
+            try:
+                adapter_result = await registry.dispatch(url, ctx)
+            except (DestinationError, SourceTransportConfigurationError) as exc:
+                return _destination_failure(url, exc)
             if adapter_result:
                 logger.info("Adapter hit: %s for %s", adapter_result.source, url)
                 return adapter_result.to_dict()
@@ -603,6 +631,7 @@ async def smart_scrape(
             }
 
     best_effort: list[dict] = []
+    client = source_client_for(url)
 
     # ── force_browser fast path ─────────────────────────────────
     # Skip the adapter, cache, HEAD probe, and lightweight tiers.
@@ -616,6 +645,7 @@ async def smart_scrape(
             url,
             ignore_robots_txt=ignore_robots_txt,
             robots_user_agent=robots_user_agent,
+            source_client=client,
         )
         if blocked:
             return blocked
@@ -628,8 +658,12 @@ async def smart_scrape(
         finally:
             capture_images.reset(token)
         if result:
+            if result.get("error_code") in _DESTINATION_ERRORS:
+                return result
             if result.get("error_code") == "HTTP_STATUS_ERROR":
                 return await _enrich_with_politeness(result, url)
+            if result.get("error_code") == "SCRAPE_FALLBACK_FAILED":
+                return await _recover_from_barrier(url, result, best_effort)
             # Barrier detection
             if "barrier" in result:
                 logger.warning("Barrier detected at force_browser Tier 3 for %s", url)
@@ -689,36 +723,19 @@ async def smart_scrape(
             url,
         )
 
-    # Log proxy status for debugging (per-scrape proxy identity logging)
-    proxy_url = capture_egress_proxy_url() or SCRAPER_PROXY_URL
-    if proxy_url:
-        logger.info("Proxy configured: %s", _redact_proxy_url(proxy_url))
-    else:
-        logger.info("No proxy configured")
-
-    async with curl_requests.AsyncSession(
-        impersonate="chrome131",
-        timeout=30,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            ),
-        },
-        **source_curl_options(compatibility_proxy=_get_httpx_proxies()),
-    ) as client:
+    try:
         # Politeness check: robots.txt + rate limit (before any HTTP)
         _proceed, blocked = await _politeness_check_and_delay(
             url,
             ignore_robots_txt=ignore_robots_txt,
             robots_user_agent=robots_user_agent,
+            source_client=client,
         )
         if blocked:
             return blocked
 
         # Cache check (after adapter, before tier pipeline)
-        cached = await _check_cache(url)
+        cached = await _check_cache(url, source_client=client)
         if cached:
             cached = _add_quality(cached)
             _enrich_with_metadata(cached)
@@ -729,10 +746,12 @@ async def smart_scrape(
         # Phase 0: HEAD probe — detect bot protection, errors, or binary content
         probe = await _head_probe(url, client)
         if probe["redirect_url"] != url:
-            logger.info("HEAD probe: %s redirected to %s", url, probe["redirect_url"])
-            url = probe["redirect_url"]
-            # Re-check cache with redirected URL
-            cached = await _check_cache(url)
+            # The grant was for the original authority only. Revalidate the
+            # HEAD destination before accessing its result cache.
+            redirect_url = probe["redirect_url"]
+            await client.validate(redirect_url, allow_private=False)
+            url = redirect_url
+            cached = await _check_cache(url, source_client=client)
             if cached:
                 cached = _add_quality(cached)
                 _enrich_with_metadata(cached)
@@ -747,6 +766,7 @@ async def smart_scrape(
                 ignore_robots_txt=ignore_robots_txt,
                 robots_user_agent=robots_user_agent,
                 rate_limit=False,
+                source_client=client,
             )
             if blocked:
                 return blocked
@@ -765,6 +785,7 @@ async def smart_scrape(
                 ignore_robots_txt=ignore_robots_txt,
                 robots_user_agent=robots_user_agent,
                 rate_limit=False,
+                source_client=client,
             )
             if blocked:
                 return blocked
@@ -777,6 +798,9 @@ async def smart_scrape(
                     accepted = await _enrich_with_politeness(accepted, url)
                     await _set_cache(url, accepted, prior_entry=cached)
                     return accepted
+
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        return _destination_failure(url, exc)
 
     # ── Lightweight-only short-circuit ──────────────────────────
     # The generic fallback stage must not silently enter the browser tier.
@@ -815,11 +839,14 @@ async def smart_scrape(
         ignore_robots_txt=ignore_robots_txt,
         robots_user_agent=robots_user_agent,
         rate_limit=False,
+        source_client=client,
     )
     if blocked:
         return blocked
     result = await fetch_via_playwright(url)
     if result:
+        if result.get("error_code") in _DESTINATION_ERRORS:
+            return result
         if result.get("error_code") == "HTTP_STATUS_ERROR":
             return await _enrich_with_politeness(result, url)
         # Barrier detection — if page IS a challenge/error, skip remaining tiers
@@ -871,11 +898,14 @@ async def smart_scrape(
         ignore_robots_txt=ignore_robots_txt,
         robots_user_agent=robots_user_agent,
         rate_limit=False,
+        source_client=client,
     )
     if blocked:
         return blocked
     fs_result = await fetch_via_flaresolverr(url)
     if fs_result:
+        if fs_result.get("error_code") in _DESTINATION_ERRORS:
+            return fs_result
         if fs_result.get("error_code") == "HTTP_STATUS_ERROR":
             return await _enrich_with_politeness(fs_result, url)
         if "barrier" in fs_result:
@@ -930,6 +960,8 @@ async def smart_scrape(
             )
             browser_result = await _fetch_via_browser_svc(url)
             if browser_result:
+                if browser_result.get("error_code") in _DESTINATION_ERRORS:
+                    return browser_result
                 if browser_result.get("error_code") == "HTTP_STATUS_ERROR":
                     return await _enrich_with_politeness(browser_result, url)
                 accepted = await _maybe_degrade(

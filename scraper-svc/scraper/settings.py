@@ -39,6 +39,9 @@ class ScraperSettings(BaseModel):
         default="{}", alias="SCRAPE_CACHE_DOMAIN_TTLS"
     )
     scraper_proxy_url: str = Field(default="", alias="SCRAPER_PROXY_URL")
+    scraper_proxy_max_text_bytes: int = Field(
+        default=8 * 1024 * 1024, alias="SCRAPER_PROXY_MAX_TEXT_BYTES", gt=0
+    )
     max_browser_concurrency: int = Field(
         default=4, alias="SCRAPER_MAX_BROWSER_CONCURRENCY", ge=1, le=32
     )

@@ -95,10 +95,12 @@ class TestNormalizeUrlForCache:
 
 
 class TestScrapeCacheKey:
-    def test_uses_sha256_of_normalized_url(self):
+    def test_namespaces_cache_created_under_the_destination_policy(self):
         url = "https://example.com/page"
         normalized = _normalize_url_for_cache(url)
-        expected_digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        expected_digest = hashlib.sha256(
+            f"guarded-source-v1\n{normalized}".encode()
+        ).hexdigest()
         assert _scrape_cache_key(url) == f"scrape_cache:{expected_digest}"
 
     def test_deterministic_for_same_url(self):

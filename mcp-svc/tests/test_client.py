@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 from typing import Any
 
+import groktocrawl_client
 import httpx
 import pytest
 from groktocrawl_client import GroktocrawlClient, _extract_response_detail
@@ -62,6 +64,116 @@ def _make_matched_client(
         transport=transport,
     )
     return client
+
+
+@pytest.mark.asyncio
+async def test_opaque_resource_ids_are_sent_as_single_segments():
+    artifact_key = "Fixture.1 + #?"
+    manifest_path = b"/experimental/research/v1/artifact-sets/Fixture.1%20%2B%20%23%3F"
+    status_path = b"/v2/agent/Fixture.1%20%2B%20%23%3F"
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.raw_path)
+        return httpx.Response(200, json={"id": artifact_key})
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        assert await client.experimental_research_artifact_set(artifact_key) == {
+            "id": artifact_key
+        }
+        assert await client.get_agent_status(artifact_key) == {"id": artifact_key}
+    assert requests == [manifest_path, status_path]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identifier", ["", ".", "folder/name", "name\nline"])
+async def test_malformed_resource_ids_fail_before_dispatch(identifier):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        pytest.fail("Unexpected upstream request")
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        for load in (
+            client.experimental_research_artifact,
+            client.experimental_research_artifact_set,
+        ):
+            assert (await load(identifier))["error"] == "Invalid resource identifier"
+        with pytest.raises(ValueError, match="Invalid resource identifier"):
+            await client.get_agent_status(identifier)
+
+
+class _ResearchFixtureStream(httpx.AsyncByteStream):
+    closed = False
+
+    async def __aiter__(self):
+        yield b"1234"
+        yield b"5"
+        pytest.fail("Response was not stopped at its byte limit")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "limit_name"),
+    [
+        ("experimental_research_artifact", "_MAX_ARTIFACT_BYTES"),
+        ("experimental_research_artifact_set", "_MAX_MANIFEST_BYTES"),
+    ],
+)
+async def test_bounded_research_artifacts_close_oversize_streams(
+    monkeypatch, method, limit_name
+):
+    monkeypatch.setattr(groktocrawl_client, limit_name, 4)
+    stream = _ResearchFixtureStream()
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture",
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, stream=stream)),
+        )
+        result = await getattr(client, method)("fixture-1")
+    assert result["error"] == "Research response exceeds its byte limit"
+    assert stream.closed
+
+
+@pytest.mark.asyncio
+async def test_offline_download_checks_limit_before_dispatch_and_during_stream():
+    export = "ce814c5e-b0ee-404f-a74e-c12a4eb1811d"
+    endpoint = f"/experimental/research/v1/exports/{export}"
+    stream = _ResearchFixtureStream()
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        if request.url.path == endpoint:
+            return httpx.Response(
+                200,
+                json={
+                    "delivery": "available",
+                    "size": 4,
+                    "digest": hashlib.sha256(b"1234").hexdigest(),
+                },
+            )
+        assert request.url.path == f"{endpoint}/download"
+        return httpx.Response(200, stream=stream)
+
+    async with GroktocrawlClient("http://fixture") as client:
+        client._client = httpx.AsyncClient(
+            base_url="http://fixture", transport=httpx.MockTransport(handler)
+        )
+        with pytest.raises(ValueError, match="too large"):
+            await client.offline_bytes(export, 3)
+        assert calls == [endpoint]
+        with pytest.raises(ValueError, match="Archive size exceeded"):
+            await client.offline_bytes(export, 4)
+    assert calls == [endpoint, endpoint, f"{endpoint}/download"]
+    assert stream.closed
 
 
 # ── _extract_response_detail ──
@@ -913,6 +1025,7 @@ class TestExpandedSurface:
         client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
 
         def _handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.raw_path == b"/experimental/research/v1/artifacts/a-1"
             return httpx.Response(
                 200,
                 content=b"# exact artifact",
@@ -929,7 +1042,7 @@ class TestExpandedSurface:
 
         assert result["artifact_id"] == "a-1"
         assert result["content_type"] == "text/markdown"
-        assert result["content_base64"]
+        assert base64.b64decode(result["content_base64"]) == b"# exact artifact"
 
     def test_experimental_research_attach_posts_expected_revision(self):
         captured: dict[str, Any] = {}
@@ -1445,214 +1558,137 @@ class TestRateLimitRetry:
 # ── SSRF guard for server-side downloads (parse tool) ─────────────
 
 
-class TestParseSSRFGuard:
-    """_validate_download_url blocks internal fetches (security review P1)."""
-
-    def test_rejects_non_http_scheme(self):
-        from groktocrawl_client import _validate_download_url
-
-        with pytest.raises(ValueError):
-            _validate_download_url("file:///etc/passwd")
-        with pytest.raises(ValueError):
-            _validate_download_url("ftp://example.com/file")
-
-    def test_rejects_localhost_and_loopback(self):
-        from groktocrawl_client import _validate_download_url
-
-        for url in (
-            "http://localhost:8000/x",
-            "http://127.0.0.1:8000/x",
-            "http://[::1]:8000/x",
-        ):
-            with pytest.raises(ValueError, match="not allowed"):
-                _validate_download_url(url)
-
-    def test_rejects_private_ip_literals(self):
-        from groktocrawl_client import _validate_download_url
-
-        for ip in ("10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254"):
-            with pytest.raises(ValueError, match="private"):
-                _validate_download_url(f"http://{ip}/x")
-
-    def test_rejects_hostname_resolving_to_private_ip(self, monkeypatch):
-        from groktocrawl_client import _validate_download_url
-
-        def _fake_getaddrinfo(host, *args, **kwargs):
-            return [(2, 1, 6, "", ("10.0.0.5", 0))]
-
-        monkeypatch.setattr("groktocrawl_client.socket.getaddrinfo", _fake_getaddrinfo)
-        with pytest.raises(ValueError, match="private"):
-            _validate_download_url("http://internal.example.com/x")
-
-    def test_accepts_public_ip_literal(self):
-        from groktocrawl_client import _validate_download_url
-
-        assert _validate_download_url("http://93.184.216.34/x") == (
-            "http://93.184.216.34/x"
-        )
-
-    def test_accepts_public_hostname(self, monkeypatch):
-        from groktocrawl_client import _validate_download_url
-
-        def _fake_getaddrinfo(host, *args, **kwargs):
-            return [(2, 1, 6, "", ("93.184.216.34", 0))]
-
-        monkeypatch.setattr("groktocrawl_client.socket.getaddrinfo", _fake_getaddrinfo)
-        assert _validate_download_url("https://example.com/doc.pdf") == (
-            "https://example.com/doc.pdf"
-        )
-
-
 class TestParseDownload:
-    """parse() download path: redirect re-validation and happy path."""
+    """The MCP client guards source downloads before contacting the parser."""
 
-    class _FakeResponse:
-        def __init__(
-            self, status_code: int, headers: dict | None = None, content: bytes = b""
-        ):
-            self.status_code = status_code
-            self.headers = headers or {}
-            self._content = content
-
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                req = httpx.Request("GET", "http://placeholder")
-                raise httpx.HTTPStatusError(
-                    f"HTTP {self.status_code}",
-                    request=req,
-                    response=httpx.Response(self.status_code, request=req),
-                )
-
-        async def aiter_bytes(self):
-            for i in range(0, len(self._content), 1024):
-                yield self._content[i : i + 1024]
-
-    class _FakeClient:
-        def __init__(self, handler):
-            self._handler = handler
-            self.headers: dict[str, str] = {}
-            self.closed = False
-
-        async def get(self, url):
-            return self._handler(url)
-
-        async def aclose(self):
-            self.closed = True
-
-    def _patch_download_client(self, monkeypatch, handler):
-        import groktocrawl_client
-
-        monkeypatch.setattr(
-            groktocrawl_client.httpx,
-            "AsyncClient",
-            lambda *args, **kwargs: self._FakeClient(handler),
+    @pytest.fixture
+    def client(self):
+        client = GroktocrawlClient(
+            base_url="http://agent.test:8080", api_key="test-key"
         )
+        uploads = []
 
-    def _set_shared_client(self, client):
-        """Wire the shared client (upload path) BEFORE patching AsyncClient.
+        async def upload(request):
+            uploads.append(request)
+            assert request.url.path == "/v2/parse"
+            assert request.headers["Authorization"] == "Bearer test-key"
+            assert b"%PDF-1.4 fixture" in await request.aread()
+            return httpx.Response(
+                200, json={"success": True, "data": {"markdown": "# parsed"}}
+            )
 
-        parse() uses ``httpx.AsyncClient`` for both the shared client and
-        the download client, so the shared client must exist before the
-        download client is faked.
-        """
         client._client = httpx.AsyncClient(
             base_url=client._base_url,
             headers=client._headers(),
-            transport=httpx.MockTransport(
-                lambda request: httpx.Response(
-                    200,
-                    json={"success": True, "data": {"markdown": "# parsed"}},
-                    request=request,
-                )
-            ),
+            transport=httpx.MockTransport(upload),
         )
+        return client, uploads
 
-    def test_parse_rejects_private_url_without_network(self, monkeypatch):
-        client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
-        self._set_shared_client(client)
+    @pytest.fixture
+    def network(self, monkeypatch):
+        from socket import AF_INET
+        from unittest.mock import AsyncMock
 
-        def _handler(url):
-            raise AssertionError(f"must not download: {url}")
-
-        self._patch_download_client(monkeypatch, _handler)
-
-        async def run():
-            return await client.parse("http://10.0.0.1/secret")
-
-        result = asyncio.run(run())
-        assert "private" in result["error"]
-
-    def test_parse_blocks_redirect_to_private_host(self, monkeypatch):
-        client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
-        self._set_shared_client(client)
-
-        def _fake_getaddrinfo(host, *args, **kwargs):
-            return [(2, 1, 6, "", ("93.184.216.34", 0))]
-
-        monkeypatch.setattr("groktocrawl_client.socket.getaddrinfo", _fake_getaddrinfo)
-
-        def _handler(url):
-            # First hop (public) redirects to an internal host.
-            return self._FakeResponse(302, {"location": "http://10.0.0.1/secret"})
-
-        self._patch_download_client(monkeypatch, _handler)
-
-        async def run():
-            return await client.parse("https://example.com/doc.pdf")
-
-        result = asyncio.run(run())
-        assert "private" in result["error"]
-
-    def test_parse_happy_path(self, monkeypatch):
-        client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
-        self._set_shared_client(client)
-
-        def _fake_getaddrinfo(host, *args, **kwargs):
-            return [(2, 1, 6, "", ("93.184.216.34", 0))]
-
-        monkeypatch.setattr("groktocrawl_client.socket.getaddrinfo", _fake_getaddrinfo)
-
-        def _handler(url):
-            return self._FakeResponse(
+        dns = AsyncMock(return_value=[(AF_INET, 1, 6, "", ("8.8.8.8", 443))])
+        wire = AsyncMock(
+            return_value=httpx.Response(
                 200,
-                {"content-type": "application/pdf"},
-                b"%PDF-1.4 fake content",
+                headers={"content-type": "application/pdf"},
+                content=b"%PDF-1.4 fixture",
             )
+        )
+        monkeypatch.setattr("asyncio.BaseEventLoop.getaddrinfo", dns)
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", wire)
+        return dns, wire
 
-        self._patch_download_client(monkeypatch, _handler)
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "file:///input",
+            "http://localhost/file",
+            "http://127.0.0.1/file",
+            "http://[::1]/file",
+            "http://[fd00::1]/file",
+            "http://100.64.0.1/file",
+            "http://10.0.0.1/file",
+            "http://169.254.169.254/file",
+        ],
+    )
+    async def test_prohibited_destination_stops_before_download_or_upload(
+        self, client, network, url
+    ):
+        mcp, uploads = client
+        dns, wire = network
+        result = await mcp.parse(url)
+        assert "public destinations" in result["error"]
+        dns.assert_not_called()
+        wire.assert_not_called()
+        assert not uploads
 
-        async def run():
-            return await client.parse("https://example.com/doc.pdf")
+    @pytest.mark.asyncio
+    async def test_destination_rechecked_after_redirect(self, client, network):
+        from socket import AF_INET
 
-        result = asyncio.run(run())
-        assert result["success"] is True
+        mcp, uploads = client
+        dns, wire = network
+        dns.side_effect = [dns.return_value, [(AF_INET, 1, 6, "", ("100.64.0.1", 443))]]
+        wire.return_value = httpx.Response(302, headers={"location": "/next.pdf"})
+        result = await mcp.parse("https://document.test/file")
+        assert "public destinations" in result["error"]
+        wire.assert_awaited_once()
+        assert not uploads
+
+    @pytest.mark.asyncio
+    async def test_mixed_dns_answers_fail_closed(self, client, network):
+        from socket import AF_INET
+
+        mcp, uploads = client
+        dns, wire = network
+        dns.return_value.append((AF_INET, 1, 6, "", ("100.64.0.1", 443)))
+        result = await mcp.parse("https://document.test/file")
+        assert "public destinations" in result["error"]
+        wire.assert_not_called()
+        assert not uploads
+
+    @pytest.mark.asyncio
+    async def test_public_ip_download_has_no_dns_lookup(self, client, network):
+        mcp, uploads = client
+        dns, wire = network
+        assert (await mcp.parse("https://8.8.8.8/file"))["success"]
+        dns.assert_not_called()
+        wire.assert_awaited_once()
+        assert len(uploads) == 1
+
+    @pytest.mark.asyncio
+    async def test_public_redirect_and_upload(self, client, network):
+        mcp, uploads = client
+        _, wire = network
+        wire.side_effect = [
+            httpx.Response(302, headers={"location": "https://cdn.test/next.pdf"}),
+            wire.return_value,
+        ]
+        result = await mcp.parse("https://document.test/file")
         assert result["data"]["markdown"] == "# parsed"
+        assert len(uploads) == 1
+        requests = [call.args[0] for call in wire.await_args_list]
+        assert [request.url.host for request in requests] == ["8.8.8.8", "8.8.8.8"]
+        assert [request.extensions["sni_hostname"] for request in requests] == [
+            "document.test",
+            "cdn.test",
+        ]
+        assert all("Authorization" not in request.headers for request in requests)
 
-    def test_parse_rejects_oversized_download(self, monkeypatch):
-        import groktocrawl_client
-
-        client = GroktocrawlClient(base_url="http://test:8080", api_key=None)
-        self._set_shared_client(client)
-
-        def _fake_getaddrinfo(host, *args, **kwargs):
-            return [(2, 1, 6, "", ("93.184.216.34", 0))]
-
-        monkeypatch.setattr("groktocrawl_client.socket.getaddrinfo", _fake_getaddrinfo)
-
-        def _handler(url):
-            return self._FakeResponse(
-                200,
-                {"content-type": "application/pdf"},
-                b"x" * (groktocrawl_client._MAX_DOWNLOAD_BYTES + 1024),
-            )
-
-        self._patch_download_client(monkeypatch, _handler)
-
-        async def run():
-            return await client.parse("https://example.com/huge.pdf")
-
-        result = asyncio.run(run())
-        assert "exceeds" in result["error"]
+    @pytest.mark.asyncio
+    async def test_oversized_download_stops_before_upload(
+        self, client, network, monkeypatch
+    ):
+        mcp, uploads = client
+        _, wire = network
+        monkeypatch.setattr("groktocrawl_client._MAX_DOWNLOAD_BYTES", 4)
+        assert "exceeds" in (await mcp.parse("https://document.test/file"))["error"]
+        wire.assert_awaited_once()
+        assert not uploads
 
 
 # ── VAL-MCP-K04: Recovery after transient outage ──

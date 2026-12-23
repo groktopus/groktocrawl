@@ -36,8 +36,8 @@ Critical
    curl -s http://localhost:<port>/health
    ```
    - agent-svc health: `http://localhost:8080/health`
-   - scraper-svc health: `http://localhost:8001/health`
-   - semantic-svc health: `http://localhost:8003/health`
+   - scraper-svc health: [internal health check](README.md#service-health-check)
+   - semantic-svc health: [internal health check](README.md#service-health-check)
 
 ## Investigation Steps
 

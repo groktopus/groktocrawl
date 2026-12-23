@@ -1,4 +1,4 @@
-"""Deployment contract tests for the opt-in isolated browser profile."""
+"""Deployment contract tests for isolated browser rendering."""
 
 from pathlib import Path
 
@@ -7,11 +7,49 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_default_compose_browser_remains_compatible():
+def test_default_compose_requires_an_isolated_browser_renderer():
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-    browser = compose["services"]["browser-svc"]
-    assert "command" not in browser
-    assert "BROWSER_PROTECTED_RENDERER" not in browser.get("environment", {})
+    services = compose["services"]
+    controller = services["browser-svc"]
+    renderer = services["browser-renderer-svc"]
+    gateway = services["capture-egress-svc"]
+
+    assert "browser_svc.controller:app" in controller["command"]
+    assert controller["command"][-1] == "8012"
+    assert "capture_browser" not in controller.get("networks", {})
+    assert (
+        controller["depends_on"]["browser-renderer-svc"]["condition"]
+        == "service_healthy"
+    )
+    assert "browser_renderer_socket:/run/browser" in controller["volumes"]
+
+    assert renderer["command"] == ["python", "-m", "browser_svc.renderer_entrypoint"]
+    assert renderer["networks"] == {"capture_browser": {}}
+    assert compose["networks"]["capture_browser"]["internal"] is True
+    assert renderer["environment"]["BROWSER_PROTECTED_RENDERER"] == "1"
+    assert (
+        renderer["environment"]["BROWSER_CAPTURE_PROXY_URL"]
+        == "http://capture-egress-svc:8080"
+    )
+    assert renderer["environment"]["BROWSER_CONTAINER_RECYCLE_ON_QUARANTINE"] == "1"
+    assert (
+        renderer["depends_on"]["capture-egress-svc"]["condition"] == "service_healthy"
+    )
+    assert renderer["cap_drop"] == ["ALL"]
+    assert "NET_ADMIN" in renderer["cap_add"]
+    assert "no-new-privileges:true" in renderer["security_opt"]
+    assert (
+        "ports" not in renderer and "ports" not in controller and "ports" not in gateway
+    )
+    private_capture_networks = {
+        "capture_browser",
+        "capture_scraper_downloader",
+        "capture_flare",
+    }
+    assert set(gateway["networks"]) == private_capture_networks | {"capture_egress"}
+    assert all(
+        compose["networks"][name]["internal"] for name in private_capture_networks
+    )
 
 
 def test_candidate_renderer_has_only_internal_gateway_network_and_uds_api():
@@ -46,11 +84,19 @@ def test_candidate_renderer_has_only_internal_gateway_network_and_uds_api():
     assert "candidate_capture" not in controller["networks"]
     assert "candidate_egress" not in controller["networks"]
     assert "candidate_private" in controller["networks"]
-    assert controller["command"][-1] == "exec python -m browser_svc.controller_entrypoint"
+    assert (
+        controller["command"][-1] == "exec python -m browser_svc.controller_entrypoint"
+    )
     assert "candidate-scraper-socket-init" in controller["depends_on"]
     socket_init = services["candidate-scraper-socket-init"]
-    assert "candidate_browser_controller_socket:/run/browser-control" in socket_init["volumes"]
-    assert "setup_socket_dir /run/browser-control 0:20000 2710" in socket_init["command"][-1]
+    assert (
+        "candidate_browser_controller_socket:/run/browser-control"
+        in socket_init["volumes"]
+    )
+    assert (
+        "setup_socket_dir /run/browser-control 0:20000 2710"
+        in socket_init["command"][-1]
+    )
     assert gateway["environment"]["CAPTURE_PROXY_BIND_HOST"] == "0.0.0.0"
     gateway_healthcheck = " ".join(gateway["healthcheck"]["test"])
     assert "http://127.0.0.1:8081/healthz" in gateway_healthcheck

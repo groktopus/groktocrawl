@@ -27,7 +27,13 @@ from typing import Any
 
 import httpx
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
 logger = logging.getLogger(__name__)
@@ -285,7 +291,6 @@ async def _fetch_epub(book_id: str) -> bytes | None:
     try:
         async with source_httpx_client(
             timeout=30,
-            follow_redirects=True,
             headers={
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -294,7 +299,7 @@ async def _fetch_epub(book_id: str) -> bytes | None:
                 ),
             },
         ) as client:
-            resp = await client.get(epub_url)
+            resp = await source_get(client, epub_url)
             if resp.status_code == 200 and len(resp.content) > 100:
                 return resp.content
             logger.debug(
@@ -303,6 +308,8 @@ async def _fetch_epub(book_id: str) -> bytes | None:
                 len(resp.content),
                 epub_url,
             )
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("EPUB download failed for %s: %s", epub_url, exc)
     return None
@@ -354,7 +361,6 @@ async def _fetch_plain_text(book_id: str) -> str | None:
     try:
         async with source_httpx_client(
             timeout=30,
-            follow_redirects=True,
             headers={
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -363,7 +369,7 @@ async def _fetch_plain_text(book_id: str) -> str | None:
                 ),
             },
         ) as client:
-            resp = await client.get(txt_url)
+            resp = await source_get(client, txt_url)
             if resp.status_code == 200 and len(resp.text) > 100:
                 return resp.text
             logger.debug(
@@ -371,6 +377,8 @@ async def _fetch_plain_text(book_id: str) -> str | None:
                 resp.status_code,
                 txt_url,
             )
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Plain text download failed for %s: %s", txt_url, exc)
     return None
@@ -389,9 +397,8 @@ async def _fetch_gutendex_metadata(book_id: str) -> dict[str, Any] | None:
     try:
         async with source_httpx_client(
             timeout=3,
-            follow_redirects=True,
         ) as client:
-            resp = await client.get(url)
+            resp = await source_get(client, url)
             if resp.status_code == 200:
                 data = resp.json()
                 result: dict[str, Any] = {}
@@ -417,6 +424,10 @@ async def _fetch_gutendex_metadata(book_id: str) -> dict[str, Any] | None:
                 return result
     except httpx.TimeoutException:
         logger.debug("Gutendex timed out for book %s", book_id)
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        logger.debug(
+            "Gutendex enrichment omitted for book %s (%s)", book_id, type(exc).__name__
+        )
     except Exception as exc:
         logger.debug("Gutendex request failed for book %s: %s", book_id, exc)
     return None

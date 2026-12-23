@@ -80,9 +80,7 @@ def _install_browser_httpx(monkeypatch, *, status_code: int = 200, error=None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status_code", "expected"), [(200, "ok"), (503, "degraded")]
-)
+@pytest.mark.parametrize(("status_code", "expected"), [(200, "ok"), (503, "degraded")])
 async def test_browser_health_uses_configured_uds_and_preserves_readiness(
     monkeypatch, status_code, expected
 ):
@@ -181,9 +179,7 @@ async def test_browser_proxy_forwards_all_methods_over_fixed_uds(
 ):
     _browser_proxy = _browser_helpers()._browser_proxy
 
-    monkeypatch.setenv(
-        "BROWSER_CONTROL_SOCKET", "/run/browser-control/controller.sock"
-    )
+    monkeypatch.setenv("BROWSER_CONTROL_SOCKET", "/run/browser-control/controller.sock")
     observed = _install_browser_httpx(monkeypatch)
     result = await _browser_proxy(path, method=method, json_data=body)
 
@@ -205,7 +201,9 @@ async def test_browser_proxy_loads_from_active_package_without_checkout_tree(
 ):
     import sys
 
-    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path / "no-checkout-agent-svc")
+    monkeypatch.setattr(
+        sys.modules[__name__], "ROOT", tmp_path / "no-checkout-agent-svc"
+    )
     monkeypatch.setenv("BROWSER_CONTROL_SOCKET", "/run/browser-control/controller.sock")
     observed = _install_browser_httpx(monkeypatch)
 
@@ -237,9 +235,7 @@ async def test_browser_proxy_keeps_legacy_http_when_socket_is_unset(monkeypatch)
 async def test_browser_proxy_uds_failure_does_not_retry_over_tcp(monkeypatch):
     _browser_proxy = _browser_helpers()._browser_proxy
 
-    monkeypatch.setenv(
-        "BROWSER_CONTROL_SOCKET", "/run/browser-control/controller.sock"
-    )
+    monkeypatch.setenv("BROWSER_CONTROL_SOCKET", "/run/browser-control/controller.sock")
     observed = _install_browser_httpx(
         monkeypatch, error=httpx.ConnectError("UDS unavailable")
     )
@@ -301,9 +297,7 @@ async def test_real_uds_roundtrip_covers_health_and_browser_methods(monkeypatch)
             post_result = await _browser_proxy(
                 "/browsers", method="POST", json_data={"ttl": 30}
             )
-            delete_result = await _browser_proxy(
-                "/browsers/session-1", method="DELETE"
-            )
+            delete_result = await _browser_proxy("/browsers/session-1", method="DELETE")
 
             assert get_result == {"method": "GET", "path": "/browsers", "body": None}
             assert post_result == {
@@ -350,9 +344,7 @@ async def test_missing_configured_socket_does_not_attempt_tcp_or_dns(monkeypatch
 
 
 def test_candidate_agent_receives_only_the_controller_socket_with_group_access():
-    compose = yaml.safe_load(
-        (ROOT / "compose.experimental-candidate.yml").read_text()
-    )
+    compose = yaml.safe_load((ROOT / "compose.experimental-candidate.yml").read_text())
     agent = compose["services"]["candidate-agent"]
     controller = compose["services"]["candidate-browser-controller"]
 
@@ -360,9 +352,11 @@ def test_candidate_agent_receives_only_the_controller_socket_with_group_access()
     assert agent["environment"]["BROWSER_CONTROL_SOCKET"] == (
         "/run/browser-control/controller.sock"
     )
-    assert agent["volumes"] == [
-        "candidate_browser_controller_socket:/run/browser-control:ro"
-    ]
+    assert [
+        mount
+        for mount in agent["volumes"]
+        if mount.split(":")[1].startswith("/run/browser")
+    ] == ["candidate_browser_controller_socket:/run/browser-control:ro"]
     assert agent["depends_on"]["candidate-browser-controller"] == {
         "condition": "service_healthy"
     }

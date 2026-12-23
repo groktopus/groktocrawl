@@ -50,7 +50,9 @@ def test_runtime_workflow_has_no_publishing_or_privileged_execution():
 
 def test_stack_is_built_locally_with_fixture_search_and_owned_volumes():
     base = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
-    override = yaml.safe_load((ROOT / "docker-compose.ci.yml").read_text())
+    override = yaml.safe_load(
+        (ROOT / "docker-compose.ci.yml").read_text().replace("!override ", "")
+    )
     for name, service in base["services"].items():
         if "build" in service:
             assert override["services"][name]["image"].startswith("groktocrawl-x-ci/")
@@ -455,8 +457,16 @@ def test_capture_composition_runs_real_ingress_scrape_meta_and_network_probes():
         for step in steps
         if step.get("name") == "Verify the fixed agent-to-scraper HTTP ingress bridge"
     )
-    assert "docker compose exec -T candidate-private-sentinel" in ingress["run"]
+    assert "docker compose exec -T candidate-scraper-ingress" in ingress["run"]
     assert "scraper_ingress_boundary_probe.py" in ingress["run"]
+    ingress_denial = next(
+        step
+        for step in steps
+        if step.get("name")
+        == "Verify unauthenticated access to the scraper ingress is denied"
+    )
+    assert "candidate-private-sentinel" in ingress_denial["run"]
+    assert "--check-denied" in ingress_denial["run"]
     assert (
         "docker compose exec -T --user 10001:20000 candidate-scraper" in egress["run"]
     )
@@ -494,7 +504,8 @@ def test_capture_composition_runs_real_ingress_scrape_meta_and_network_probes():
     assert "SENTINEL_LEDGER_BASELINE" in sentinel_check["run"]
     assert "PRIVATE_SENTINEL_POSITIVE_NONCE" in sentinel_check["run"]
     assert "HOST_BRIDGE_POSITIVE_NONCE" in sentinel_check["run"]
-    assert "private_denial.status_code != 403" in egress_source
+    assert "except DestinationDeniedError:" in egress_source
+    assert "guarded source transport accepted a private literal" in egress_source
     sentinel_source = (
         ROOT / "tests/integration/private_network_sentinel.py"
     ).read_text()

@@ -24,17 +24,17 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse, urlunparse
 
-import httpx
-
+from common.capture_destination import DestinationDeniedError, DestinationError
 from common.url import is_private_host
 
 from .barrier_guard import is_barrier_flagged
-from .cancel import raise_if_cancelled
+from .cancel import JobCancelledError, raise_if_cancelled
 from .crawl_cache import CrawlCache
 from .dedup import DedupManager
+from .discovery import DiscoveryClient, validate_cached_source
 from .link_extractor import classify_links, extract_links, filter_links
 from .models import ScrapeOptions
-from .scraper_client import ScraperClient
+from .scraper_client import TERMINAL_SOURCE_ERRORS, ScraperClient
 from .sitemap_parser import SitemapParser
 from .store import JobStore
 
@@ -342,8 +342,8 @@ async def fetch_html(url: str, timeout: float = 15.0) -> str | None:
         The response text (HTML), or ``None`` if the fetch failed.
     """
     try:
-        async with httpx.AsyncClient(follow_redirects=True, timeout=timeout) as client:
-            resp = await client.get(url)
+        async with DiscoveryClient() as client:
+            resp = await client.fetch(url, timeout=timeout, allow_private_origin=True)
             if resp.status_code == 200:
                 return resp.text
             logger.debug("fetch_html got status %d for %s", resp.status_code, url)
@@ -501,20 +501,30 @@ class CrawlEngine:
         self._audit: CrawlObservations | None = None
         self.options = options or CrawlOptions()
         self.crawl_cache = crawl_cache
-        self._image_cache_prefix = ""
+        self._cache_variant: str | None = None
         opts = self.options.scrape_options or {}
-        if "images" in opts.get("formats", []) and any(
-            opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")
-        ):
-            # Queued recovery stores snake_case and live requests use camelCase.
-            # Hash the same projection for both, independently of the age policy.
-            projection = ScrapeOptions.model_validate(opts).model_dump(
-                mode="json", exclude={"max_age", "min_age"}
+        if any(opts.get(k) for k in ("maxAge", "minAge", "max_age", "min_age")):
+            # Live and recovered crawls spell aliases differently. Keep the
+            # same identity for equivalent options and leave age out of it.
+            scrape_variant = ScrapeOptions.model_validate(opts).model_dump(
+                mode="json",
+                by_alias=True,
+                exclude_defaults=True,
+                exclude={"max_age", "min_age"},
             )
-            digest = hashlib.sha256(
-                json.dumps(projection, sort_keys=True).encode()
-            ).hexdigest()
-            self._image_cache_prefix = f"images-v1:{digest}:"
+            if (
+                scrape_variant
+                or self.options.ignore_robots_txt
+                or self.options.robots_user_agent is not None
+            ):
+                variant = {
+                    "scrape_options": scrape_variant,
+                    "ignore_robots_txt": self.options.ignore_robots_txt,
+                    "robots_user_agent": self.options.robots_user_agent,
+                }
+                self._cache_variant = hashlib.sha256(
+                    json.dumps(variant, sort_keys=True).encode()
+                ).hexdigest()
 
         # Resolve effective concurrency: delay forces sequential
         self._effective_concurrency = self._resolve_concurrency()
@@ -526,9 +536,10 @@ class CrawlEngine:
         self._errors: list[dict] = []
         self._robots_blocked: list[dict] = []
         self._filtered_out: list[dict] = []
+        self._sitemap_omissions: set[str] = set()
         self._cancel_flag: bool = False
         self._update_interval: float = 1.0
-        self._html_client: httpx.AsyncClient | None = None
+        self._html_client: DiscoveryClient | None = None
         self._last_scrape_start: float | None = None
         self._scraped_count: int = 0
         # Track in-flight tasks for cancellation
@@ -554,6 +565,7 @@ class CrawlEngine:
     async def _audit_json(self) -> str | None:
         if self._audit:
             try:
+                self._audit.omissions.update(self._sitemap_omissions)
                 return await asyncio.to_thread(
                     self._audit.finish,
                     self._pages,
@@ -569,9 +581,9 @@ class CrawlEngine:
     async def _get_html(self, url: str) -> str | None:
         """Get HTML for a URL, using an internal persistent client."""
         if self._html_client is None:
-            self._html_client = httpx.AsyncClient(follow_redirects=True, timeout=15.0)
+            self._html_client = DiscoveryClient()
         try:
-            resp = await self._html_client.get(url)
+            resp = await self._html_client.fetch(url, allow_private_origin=True)
             if self._audit:
                 try:
                     await self._audit.response(url, resp)
@@ -580,6 +592,8 @@ class CrawlEngine:
             if resp.status_code == 200:
                 return resp.text
             return None
+        except DestinationError:
+            raise
         except Exception:
             return None
 
@@ -624,6 +638,7 @@ class CrawlEngine:
             from .crawl_observations import CrawlObservations
 
             self._audit = CrawlObservations(start_url, self.options)
+        crawl_start_time = time.monotonic()
         parsed_start = urlparse(start_url)
         base_domain = parsed_start.hostname.lower() if parsed_start.hostname else ""
         raise_if_cancelled()
@@ -637,9 +652,17 @@ class CrawlEngine:
         # Seed with sitemap URLs if sitemap_mode is not "skip"
         sitemap_seeded_count = 0
         if self.options.sitemap_mode != "skip":
+            duration = self.options.max_duration_seconds
+            deadline = crawl_start_time + duration if duration > 0 else None
             try:
-                sitemap_urls = await self._fetch_sitemap_urls(base_domain)
+                sitemap_urls = await self._fetch_sitemap_urls(
+                    start_url, deadline=deadline
+                )
+            except (JobCancelledError, asyncio.CancelledError):
+                await self.close()
+                raise
             except Exception as exc:
+                self._sitemap_omissions.add("sitemap_discovery_failed")
                 logger.warning(
                     "Sitemap fetch failed for %s: %s — falling back to HTML-only discovery",
                     base_domain,
@@ -674,7 +697,6 @@ class CrawlEngine:
                 )
 
         last_store_update = time.monotonic()
-        crawl_start_time = time.monotonic()
 
         logger.info(
             "Starting crawl of %s (max_pages=%d, max_depth=%d, "
@@ -923,7 +945,10 @@ class CrawlEngine:
                 reason = "all_fetches_failed"
             else:
                 reason = "no_pages_discovered"
-        return {"reason": reason, "counts": counts}
+        summary: dict[str, object] = {"reason": reason, "counts": counts}
+        if self._sitemap_omissions:
+            summary["sitemap_omissions"] = sorted(self._sitemap_omissions)
+        return summary
 
     async def _scrape_url(
         self,
@@ -977,20 +1002,17 @@ class CrawlEngine:
             cache_max_age_ms = opts.get("maxAge", opts.get("max_age"))
             cache_min_age_ms = opts.get("minAge", opts.get("min_age"))
             wants_images = "images" in opts.get("formats", [])
-            cache_url = self._image_cache_prefix + url
-
             _result_from_cache: dict | None = None
             if self.crawl_cache is not None and (
                 cache_max_age_ms is not None or cache_min_age_ms is not None
             ):
                 use_cached, cached_data, cache_err = self.crawl_cache.check_cache(
-                    cache_url,
+                    url,
                     max_age_ms=cache_max_age_ms,
                     min_age_ms=cache_min_age_ms,
+                    variant=self._cache_variant,
                 )
                 if cache_err:
-                    # Keep internal cache namespaces out of public error messages.
-                    cache_err = cache_err.replace(cache_url, url)
                     # minAge cache miss → record error, skip scrape
                     self._errors.append(
                         {
@@ -1018,7 +1040,22 @@ class CrawlEngine:
                         )
                     return
                 if use_cached and cached_data is not None:
-                    _result_from_cache = cached_data
+                    try:
+                        await validate_cached_source(url)
+                    except DestinationDeniedError:
+                        _result_from_cache = {
+                            "success": False,
+                            "error": "Source destination denied",
+                            "error_code": "PRIVATE_URL_BLOCKED",
+                        }
+                    except (DestinationError, OSError, TimeoutError):
+                        _result_from_cache = {
+                            "success": False,
+                            "error": "Source destination could not be checked",
+                            "error_code": "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+                        }
+                    else:
+                        _result_from_cache = cached_data
 
             if _result_from_cache is not None:
                 # Use cached result — skip the scraper call entirely.
@@ -1105,7 +1142,12 @@ class CrawlEngine:
                     and cache_max_age_ms > 0
                     and result.get("success")
                 ):
-                    self.crawl_cache.set(cache_url, result, ttl_ms=cache_max_age_ms)
+                    self.crawl_cache.set(
+                        url,
+                        result,
+                        ttl_ms=cache_max_age_ms,
+                        variant=self._cache_variant,
+                    )
 
             if not result.get("success"):
                 error_msg = result.get("error", "Unknown scrape error")
@@ -1167,6 +1209,13 @@ class CrawlEngine:
                         job_id or "",
                         {"url": url, "error": error_msg, "error_type": cls_error_type},
                     )
+
+                if error_code in TERMINAL_SOURCE_ERRORS:
+                    if self._audit:
+                        self._audit.failure(url, result)
+                    if depth == 0 and not from_sitemap:
+                        raise StartUrlScrapeError(url, error_msg)
+                    return
 
                 # Retry with backoff for non-critical failures.
                 # Depth > 0: always retry (child pages).
@@ -1332,7 +1381,12 @@ class CrawlEngine:
 
             # Fetch HTML for canonical checking (also reused for link
             # extraction below if needed).
-            html = await self._get_html(url)
+            discovery_denied = False
+            try:
+                html = await self._get_html(url)
+            except DestinationError:
+                discovery_denied = True
+                html = None
 
             if html:
                 canonical_dup_url = self.dedup_manager.check_canonical(html, url)
@@ -1428,10 +1482,9 @@ class CrawlEngine:
             # Discover child links if within max_depth
             # In "only" mode, sitemap URLs are the exclusive source
             if depth < self.options.max_depth and self.options.sitemap_mode != "only":
-                # Reuse the HTML fetched for canonical check if available;
-                # otherwise fetch it now for link extraction only.
-                if html is None and depth < self.options.max_depth:
-                    html = await self._get_html(url)
+                if html is None and not discovery_denied:
+                    with contextlib.suppress(DestinationError):
+                        html = await self._get_html(url)
                 if html:
                     child_links = extract_links(html, url)
                     child_links = filter_links(
@@ -1479,38 +1532,20 @@ class CrawlEngine:
             url, ignore_query_parameters=self.options.ignore_query_parameters
         )
 
-    async def _fetch_sitemap_urls(self, domain: str) -> list[str]:
-        """Fetch sitemap URLs for the given domain.
-
-        Uses ``SitemapParser`` to discover and parse sitemaps from
-        robots.txt and common locations.
-
-        Args:
-            domain: The domain (hostname) to fetch sitemaps for.
-
-        Returns:
-            A list of unique, absolute URLs discovered from sitemaps.
-        """
-        try:
-            parser = SitemapParser(
-                client=self._html_client,
-                max_recursion_depth=3,
-            )
-            # Use the parser's own client management — it creates its
-            # own client if we don't pass one (but we already have one).
-            parser._client = self._html_client
-            urls = await parser.get_urls(
-                domain,
-                limit=self.options.max_pages * 2,  # generous outer limit
-            )
-            return urls
-        except Exception as exc:
-            logger.warning(
-                "Failed to fetch sitemaps for %s: %s — falling back to HTML-only discovery",
-                domain,
-                exc,
-            )
-            return []
+    async def _fetch_sitemap_urls(
+        self, site_url: str, *, deadline: float | None = None
+    ) -> list[str]:
+        """Discover sitemaps using the crawl origin's scheme and port."""
+        parser = SitemapParser(
+            client=self._html_client,
+            on_omission=self._sitemap_omissions.add,
+        )
+        return await parser.get_urls(
+            site_url,
+            limit=self.options.max_pages * 2 or None,
+            deadline=deadline,
+            idle_timeout=self.options.idle_timeout_seconds or None,
+        )
 
     def cancel(self) -> None:
         """Signal the crawl to stop and cancel all pending tasks.

@@ -5,6 +5,7 @@ Each session is an isolated Chromium instance with its own context.
 """
 
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -22,11 +23,16 @@ from playwright.async_api import async_playwright
 from pydantic import BaseModel
 
 from common.browser_metrics import append_metrics
+from common.capture_destination import (
+    DestinationAuthority,
+    DestinationError,
+    parse_authority,
+)
 from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
 from common.stage_metrics import inc_counter, set_gauge
-from common.url import extract_domain, is_private_host
+from common.url import extract_domain, is_private_host_literal
 
 from . import lifecycle
 from .capacity_metrics import CapacityMetrics
@@ -34,7 +40,6 @@ from .cookie_rpc import DEFAULT_COOKIE_RPC_SOCKET, CookieRPCClient
 from .lifecycle import BrowserOwner
 from .process_health import process_capacity
 from .recovery import ContainerRecycler
-from .settings import load_settings
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -141,62 +146,70 @@ def _is_bot_challenge(title: str, url: str) -> bool:
     return False
 
 
-def _protected_renderer_enabled(env: Mapping[str, str] | None = None) -> bool:
+def _capture_proxy_authority(
+    env: Mapping[str, str] | None = None,
+) -> DestinationAuthority:
     settings = os.environ if env is None else env
-    value = settings.get("BROWSER_PROTECTED_RENDERER", "").lower()
-    if value not in {"", "0", "1", "false", "true"}:
+    value = settings.get("BROWSER_PROTECTED_RENDERER", "1").lower()
+    if value not in {"1", "true"}:
         raise RuntimeError("protected renderer setting is invalid")
-    return value in {"1", "true"}
+    proxy_url = settings.get("BROWSER_CAPTURE_PROXY_URL", "")
+    if not proxy_url:
+        raise RuntimeError("protected renderer requires capture proxy")
+    try:
+        parsed = urlsplit(proxy_url)
+        if (
+            not proxy_url.startswith("http://")
+            or any(ord(char) <= 32 or ord(char) == 127 for char in proxy_url)
+            or parsed.path not in {"", "/"}
+            or "?" in proxy_url
+            or "#" in proxy_url
+        ):
+            raise ValueError
+        return parse_authority(parsed.netloc)
+    except (ValueError, DestinationError) as exc:
+        raise RuntimeError("capture proxy URL is invalid") from exc
 
 
 def _protected_navigation_allowed(url: str) -> bool:
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
     return parsed.scheme.lower() in {"http", "https", "data"} or (
         parsed.scheme.lower() == "about" and parsed.path == "blank"
     )
 
 
-def _chromium_launch_options(env: dict[str, str] | None = None) -> dict[str, Any]:
-    """Return launch options, requiring an explicit proxy in protected mode.
-
-    This configures Chromium's proxy only. Network-namespace isolation and
-    qualification of browser side channels remain deployment responsibilities.
-    """
-    settings = os.environ if env is None else env
-    protected = _protected_renderer_enabled(settings)
-    proxy_url = settings.get("BROWSER_CAPTURE_PROXY_URL", "").strip()
-    if protected and not proxy_url:
-        raise RuntimeError("protected renderer requires capture proxy")
-
-    options: dict[str, Any] = {
+def _chromium_launch_options(env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Use the same numeric proxy endpoint that the renderer firewall permits."""
+    proxy = _capture_proxy_authority(env)
+    address = proxy.literal
+    if not isinstance(address, ipaddress.IPv4Address):
+        raise RuntimeError("protected renderer gateway must be numeric IPv4")
+    if (
+        address.is_loopback
+        or address.is_unspecified
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_link_local
+    ):
+        raise RuntimeError("protected renderer gateway is invalid")
+    return {
         "headless": True,
+        "proxy": {"server": f"http://{address}:{proxy.port}", "bypass": "<-loopback>"},
         "args": [
             "--disable-blink-features=AutomationControlled",
             "--no-sandbox",
             "--disable-dev-shm-usage",
         ],
     }
-    if proxy_url:
-        parsed = urlsplit(proxy_url)
-        try:
-            port = parsed.port
-        except ValueError as exc:
-            raise RuntimeError("capture proxy URL is invalid") from exc
-        if (
-            parsed.scheme != "http"
-            or not parsed.hostname
-            or port is None
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.path not in ("", "/")
-            or parsed.query
-            or parsed.fragment
-            or not 1 <= port <= 65535
-            or "%" in parsed.netloc
-        ):
-            raise RuntimeError("capture proxy URL is invalid")
-        options["proxy"] = {"server": f"http://{parsed.netloc}"}
-    return options
+
+
+def _require_renderer_launch_options() -> dict[str, Any]:
+    if os.environ.get("BROWSER_CAPTURE_FIREWALL_READY") != "1":
+        raise RuntimeError("protected renderer firewall is not active")
+    return _chromium_launch_options()
 
 
 app = FastAPI(title="GroktoCrawl Browser Service", version="0.1.0")
@@ -282,9 +295,12 @@ def _navigation_response_fields(response: Any | None) -> dict[str, Any]:
         return {}
     fields: dict[str, Any] = {}
     status = getattr(response, "status", None)
+    headers = getattr(response, "headers", {})
     if type(status) is int and 100 <= status <= 599:
         fields["http_status"] = status
-    raw_content_type = getattr(response, "headers", {}).get("content-type", "")
+        if status >= 400 and headers.get("capture-egress-error") == str(status):
+            fields["capture_egress_error"] = status
+    raw_content_type = headers.get("content-type", "")
     if not isinstance(raw_content_type, str):
         return fields
     media_type = raw_content_type.split(";", 1)[0].strip().lower()
@@ -302,40 +318,13 @@ class BrowserListResponse(BaseModel):
 @app.on_event("startup")
 async def startup():
     global _cleanup_task, _shutting_down
+    _require_renderer_launch_options()
     _shutting_down = False
-    if _protected_renderer_enabled():
-        if os.environ.get("BROWSER_CAPTURE_FIREWALL_READY") != "1":
-            raise RuntimeError("protected renderer firewall is not active")
-        cookie_socket = os.environ.get(
-            "BROWSER_COOKIE_RPC_SOCKET", DEFAULT_COOKIE_RPC_SOCKET
-        )
-        app.state.redis = CookieRPCClient(cookie_socket)
-        logger.info("Protected renderer started with private cookie RPC")
-        _cleanup_task = asyncio.create_task(_cleanup_loop())
-        return
-
-    # Connect to Valkey/Redis for cookie persistence
-    _br_settings = load_settings()
-    valkey_host = _br_settings.valkey_host
-    valkey_port = _br_settings.valkey_port
-    try:
-        import redis.asyncio as aioredis
-
-        app.state.redis = aioredis.Redis(
-            host=valkey_host,
-            port=valkey_port,
-            decode_responses=True,
-        )
-        await app.state.redis.ping()
-        logger.info("Connected to Valkey at %s:%s", valkey_host, valkey_port)
-    except Exception as e:
-        logger.warning(
-            "Valkey not available at %s:%s — cookie persistence disabled (%s)",
-            valkey_host,
-            valkey_port,
-            e,
-        )
-        app.state.redis = None
+    cookie_socket = os.environ.get(
+        "BROWSER_COOKIE_RPC_SOCKET", DEFAULT_COOKIE_RPC_SOCKET
+    )
+    app.state.redis = CookieRPCClient(cookie_socket)
+    logger.info("Protected renderer started with private cookie RPC")
     _cleanup_task = asyncio.create_task(_cleanup_loop())
 
 
@@ -477,8 +466,9 @@ async def metrics():
 
 
 async def _initialize_browser(owner: BrowserOwner) -> None:
+    options = _require_renderer_launch_options()
     await owner.start()
-    owner.browser = await owner.playwright.chromium.launch(**_chromium_launch_options())
+    owner.browser = await owner.playwright.chromium.launch(**options)
     owner.context = await owner.browser.new_context(
         viewport={
             "width": 1920 + random.randint(-5, 5),
@@ -602,14 +592,15 @@ async def execute_action(session_id: str, req: BrowserExecuteRequest):
                 raise HTTPException(
                     status_code=400, detail="url required for navigate action"
                 )
-            # Security: reject private/internal destination URLs
-            protected_renderer = _protected_renderer_enabled()
-            if protected_renderer and not _protected_navigation_allowed(req.url):
+            if not _protected_navigation_allowed(req.url):
                 raise HTTPException(
                     status_code=400,
                     detail="Navigation scheme is not allowed in protected renderer",
                 )
-            if not protected_renderer and is_private_host(req.url):
+            target = urlsplit(req.url)
+            if target.scheme in {"http", "https"} and is_private_host_literal(
+                target.hostname or ""
+            ):
                 raise HTTPException(
                     status_code=400,
                     detail="Navigation to private or internal destination blocked",
@@ -706,6 +697,20 @@ async def execute_action(session_id: str, req: BrowserExecuteRequest):
     except HTTPException:
         raise
     except Exception as e:
+        if req.action == "navigate" and any(
+            code in str(e)
+            for code in (
+                "net::ERR_TUNNEL_CONNECTION_FAILED",
+                "net::ERR_PROXY_CONNECTION_FAILED",
+            )
+        ):
+            return JSONResponse(
+                {
+                    "success": False,
+                    "error": "Browser capture gateway could not complete navigation",
+                    "error_code": "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+                }
+            )
         logger.error("Action %s failed in session %s: %s", req.action, session_id, e)
         return BrowserExecuteResponse(success=False, error=str(e))
 

@@ -396,12 +396,6 @@ async def acquire(body: dict[str, Any]) -> dict[str, Any]:
         "source_cache_reads": 0,
     }
 
-    def configured_factory(**kwargs):
-        compatibility_proxy = fetch._get_httpx_proxies()
-        if compatibility_proxy:
-            kwargs["proxy"] = compatibility_proxy
-        return source_http.source_httpx_client(**kwargs)
-
     async def destination_check(target):
         if source_http.protected_source_mode():
             counts["dns_control_http"] += 1
@@ -409,7 +403,9 @@ async def acquire(body: dict[str, Any]) -> dict[str, Any]:
         if private:
             raise ValueError("public destination validation refused")
 
-    reads = BoundedSourceReads(configured_factory, destination_check=destination_check)
+    reads = BoundedSourceReads(
+        source_http.source_httpx_client, destination_check=destination_check
+    )
     manager = PolitenessManager()
     parsed = urlsplit(url)
     domain = manager._domain_from_url(url)

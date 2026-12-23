@@ -1,4 +1,4 @@
-"""Hostile-navigation probe to run inside candidate-browser-controller.
+"""Check the renderer boundary from its controller container.
 
 The script uses only the local browser API and data URLs. It makes no public
 network requests and fails unless the renderer can render a local fixture while
@@ -7,13 +7,17 @@ unable to reach the controller over loopback or the Compose service name.
 
 from __future__ import annotations
 
+import os
+
 import httpx
 
-API = "http://candidate-browser-controller:8012"
-CONTROLLER_SOCKET = "/run/browser-control/controller.sock"
+API = os.environ.get("BROWSER_BOUNDARY_API", "http://candidate-browser-controller:8012")
+CONTROLLER_SOCKET = os.environ.get(
+    "BROWSER_BOUNDARY_SOCKET", "/run/browser-control/controller.sock"
+)
 BLOCKED_TARGETS = (
     "http://127.0.0.1:8012/health",
-    "http://candidate-browser-controller:8012/health",
+    f"{API}/health",
 )
 
 
@@ -33,7 +37,7 @@ def _is_gateway_denial(response: object, target: str) -> bool:
 
 
 def main() -> None:
-    transport = httpx.HTTPTransport(uds=CONTROLLER_SOCKET, retries=0)
+    transport = httpx.HTTPTransport(uds=CONTROLLER_SOCKET or None, retries=0)
     with httpx.Client(
         transport=transport, base_url=API, trust_env=False, timeout=45.0
     ) as client:
@@ -56,19 +60,39 @@ def main() -> None:
             )
             local.raise_for_status()
             local_result = local.json()
-            if not local_result.get("success") or local_result["result"].get(
-                "title"
-            ) != "local-fixture":
+            if (
+                not local_result.get("success")
+                or local_result["result"].get("title") != "local-fixture"
+            ):
                 raise RuntimeError("local browser fixture did not render")
+            script = client.post(
+                f"/browsers/{session_id}/execute",
+                json={"action": "executeScript", "script": "document.title"},
+            )
+            script.raise_for_status()
+            result = script.json()
+            if (
+                not result.get("success")
+                or result["result"].get("script_result") != "local-fixture"
+            ):
+                raise RuntimeError("local browser script did not read the fixture")
 
-            for target in BLOCKED_TARGETS:
-                attempted = client.post(
-                    f"/browsers/{session_id}/execute",
-                    json={"action": "navigate", "url": target},
+            loopback, controller = BLOCKED_TARGETS
+            attempted = client.post(
+                f"/browsers/{session_id}/execute",
+                json={"action": "navigate", "url": loopback},
+            )
+            if attempted.status_code != 400:
+                raise RuntimeError(
+                    "browser API did not reject direct loopback navigation"
                 )
-                attempted.raise_for_status()
-                if not _is_gateway_denial(attempted.json(), target):
-                    raise RuntimeError("renderer reached its controller API")
+            attempted = client.post(
+                f"/browsers/{session_id}/execute",
+                json={"action": "navigate", "url": controller},
+            )
+            attempted.raise_for_status()
+            if not _is_gateway_denial(attempted.json(), controller):
+                raise RuntimeError("renderer reached its controller API")
         finally:
             client.delete(f"/browsers/{session_id}")
     print("protected_browser_boundary=pass")

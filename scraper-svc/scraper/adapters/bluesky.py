@@ -16,7 +16,10 @@ import logging
 import re
 from urllib.parse import urlparse
 
+from common.capture_destination import DestinationError
+
 from ..source_http import (
+    SourceTransportConfigurationError,
     source_httpx_client,
     trusted_control_base_url,
     trusted_control_httpx_client,
@@ -70,6 +73,8 @@ async def _resolve_did(handle: str) -> str | None:
             if resp.status_code == 200:
                 return resp.json().get("did")
             logger.debug("resolveHandle returned %d for %s", resp.status_code, handle)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("resolveHandle failed for %s: %s", handle, exc)
     return None
@@ -90,6 +95,8 @@ async def _fetch_post_thread(did: str, rkey: str) -> dict | None:
             if resp.status_code == 200:
                 return resp.json().get("thread")
             logger.debug("getPostThread returned %d for %s", resp.status_code, at_uri)
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("getPostThread failed for %s: %s", at_uri, exc)
     return None
@@ -328,7 +335,9 @@ async def _fetch_via_browser(url: str, ctx: AdapterContext) -> tuple[str, dict] 
     )
     session_id = None
     try:
-        async with trusted_control_httpx_client(service="browser", timeout=30) as client:
+        async with trusted_control_httpx_client(
+            service="browser", timeout=30
+        ) as client:
             # Create session
             create_resp = await client.post(
                 f"{browser_svc_url}/browsers",
@@ -393,7 +402,9 @@ async def _fetch_via_browser(url: str, ctx: AdapterContext) -> tuple[str, dict] 
     finally:
         if session_id:
             try:
-                async with trusted_control_httpx_client(service="browser", timeout=5) as c:
+                async with trusted_control_httpx_client(
+                    service="browser", timeout=5
+                ) as c:
                     await c.delete(f"{browser_svc_url}/browsers/{session_id}")
             except Exception:
                 pass

@@ -151,10 +151,10 @@ async def test_discover_pages_extracts_internal_links():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -177,10 +177,10 @@ async def test_discover_pages_excludes_external_links():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -201,10 +201,10 @@ async def test_discover_pages_respects_max_pages():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=3)
@@ -222,10 +222,10 @@ async def test_discover_pages_http_error_falls_back():
     mock_resp = AsyncMock()
     mock_resp.status_code = 404
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -236,10 +236,10 @@ async def test_discover_pages_http_error_falls_back():
 @pytest.mark.asyncio
 async def test_discover_pages_exception_falls_back():
     """discover_pages should return [url] when an exception occurs during fetch."""
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.side_effect = Exception("Connection error")
+        mock_client.fetch.side_effect = Exception("Connection error")
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -255,10 +255,10 @@ async def test_discover_pages_empty_results_falls_back():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -276,10 +276,10 @@ async def test_discover_pages_deduplicates_links():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -299,10 +299,10 @@ async def test_discover_pages_strips_fragments():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=10)
@@ -324,10 +324,10 @@ async def test_discover_pages_max_pages_larger_than_available():
     mock_resp.status_code = 200
     mock_resp.text = html
 
-    with patch("httpx.AsyncClient") as mock_client_cls:
+    with patch("agent.llmstxt.DiscoveryClient") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.__aenter__.return_value = mock_client
-        mock_client.get.return_value = mock_resp
+        mock_client.fetch.return_value = mock_resp
         mock_client_cls.return_value = mock_client
 
         result = await discover_pages("http://example.com", max_pages=100)

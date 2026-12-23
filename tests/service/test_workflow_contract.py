@@ -222,9 +222,15 @@ def test_workflows_have_structured_trusted_and_hosted_contracts():
     )
     assert docker["jobs"]["twin-contracts"]["runs-on"] == "ubuntu-latest"
     integration = docker["jobs"]["integration-tests"]
-    assert integration["runs-on"] == (
-        "${{ fromJSON(github.event_name == 'merge_group' && "
-        """'["ubuntu-latest"]' || '["self-hosted","groktopus","docker"]') }}"""
+    assert integration["runs-on"] == "ubuntu-latest"
+    steps = {step["name"]: step for step in integration["steps"] if "name" in step}
+    mirror_step = "Configure hosted-runner Docker Hub cache"
+    assert (
+        steps[mirror_step]["run"] == "python3 scripts/configure_ci_dockerhub_mirror.py"
+    )
+    assert "if" not in steps[mirror_step]
+    assert list(steps).index(mirror_step) < list(steps).index(
+        "Pull freshly published service images"
     )
     assert integration["concurrency"] == {
         "group": "groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}",

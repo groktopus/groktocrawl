@@ -19,13 +19,23 @@ from urllib.parse import urlsplit
 import httpx
 from curl_cffi.const import CurlOpt
 
-from common.capture_destination import DestinationError, parse_authority
+from common.capture_destination import (
+    DestinationAuthority,
+    DestinationError,
+    IPAddress,
+    parse_authority,
+    resolve_and_validate,
+)
+from common.source_http import SourceHTTPTransport, get_source
+
+from .settings import load_settings
 
 CAPTURE_EGRESS_PROXY_ENV = "SCRAPER_CAPTURE_EGRESS_PROXY_URL"
+DOWNLOADER_EGRESS_PROXY_ENV = "SCRAPER_DOWNLOADER_EGRESS_PROXY_URL"
 MODEL_EGRESS_PROXY_ENV = "MODEL_EGRESS_PROXY_URL"
 _PROTECTED_CONTROL_BASES = {
-    "browser": ("candidate-browser-controller", 8012, ""),
-    "flare": ("candidate-flare-control", 8191, "/v1"),
+    "browser": ({"browser-svc", "candidate-browser-controller"}, 8012, ""),
+    "flare": ({"flare-control-svc", "candidate-flare-control"}, 8191, "/v1"),
 }
 _PROTECTED_CONTROL_SOCKETS = {
     "browser": "/run/browser-control/controller.sock",
@@ -49,14 +59,25 @@ class ProtectedSourceToolUnavailableError(RuntimeError):
 
 def capture_egress_proxy_url() -> str | None:
     """Return a validated HTTP gateway URL, or ``None`` in compatibility mode."""
-    raw = os.environ.get(CAPTURE_EGRESS_PROXY_ENV, "")
+    return _proxy_url(CAPTURE_EGRESS_PROXY_ENV, "capture-egress-proxy-invalid")
+
+
+def downloader_egress_proxy_url() -> str | None:
+    """Route HTTP libraries with their own redirect handling through guarded egress."""
+    return capture_egress_proxy_url() or _proxy_url(
+        DOWNLOADER_EGRESS_PROXY_ENV, "downloader-egress-proxy-invalid"
+    )
+
+
+def _proxy_url(env: str, error: str) -> str | None:
+    raw = os.environ.get(env, "")
     if not raw:
         return None
     try:
         parsed = urlsplit(raw)
         port = parsed.port
     except ValueError as exc:
-        raise SourceTransportConfigurationError("capture-egress-proxy-invalid") from exc
+        raise SourceTransportConfigurationError(error) from exc
     if (
         parsed.scheme.lower() != "http"
         or not parsed.hostname
@@ -68,7 +89,7 @@ def capture_egress_proxy_url() -> str | None:
         or (port is not None and not 1 <= port <= 65535)
         or any(ch.isspace() for ch in raw)
     ):
-        raise SourceTransportConfigurationError("capture-egress-proxy-invalid")
+        raise SourceTransportConfigurationError(error)
     return raw.rstrip("/")
 
 
@@ -100,6 +121,13 @@ def model_egress_proxy_url() -> str | None:
 def protected_source_mode() -> bool:
     """Whether source HTTP traffic is configured to require the gateway."""
     return bool(os.environ.get(CAPTURE_EGRESS_PROXY_ENV, ""))
+
+
+def guarded_flare_control() -> bool:
+    return (
+        protected_source_mode()
+        or os.environ.get("FLARE_CONTROL_SOCKET") == _PROTECTED_CONTROL_SOCKETS["flare"]
+    )
 
 
 async def capture_gateway_hostname_is_public(hostname: str) -> bool:
@@ -210,31 +238,48 @@ async def capture_gateway_hostname_is_public(hostname: str) -> bool:
 
 
 def source_httpx_client(**kwargs) -> httpx.AsyncClient:
-    """Create an HTTPX client for source-selected destinations.
-
-    Default mode leaves HTTPX behavior untouched. Protected mode overrides any
-    caller-supplied proxy and disables environment proxy discovery, so a bad
-    gateway cannot trigger a direct retry. Custom transports and mounts are
-    rejected because they can bypass the configured route.
-    """
+    """Guard source HTTP at connection time, including operator proxy mode."""
     proxy_url = capture_egress_proxy_url()
-    if proxy_url is not None:
-        if "transport" in kwargs or "mounts" in kwargs:
-            raise SourceTransportConfigurationError("custom-source-transport-forbidden")
-        kwargs["proxy"] = proxy_url
-        kwargs["trust_env"] = False
+    if "transport" in kwargs or "mounts" in kwargs:
+        raise SourceTransportConfigurationError("custom-source-transport-forbidden")
+    kwargs.pop("proxy", None)
+    kwargs.update(
+        trust_env=False,
+        follow_redirects=False,
+        transport=SourceHTTPTransport(
+            proxy_url=proxy_url,
+            private_peer=_private_peer if proxy_url is None else None,
+        ),
+    )
     return httpx.AsyncClient(**kwargs)
 
 
-def source_httpx_sync_client(**kwargs) -> httpx.Client:
-    """Create a synchronous HTTPX client for source-selected destinations."""
-    proxy_url = capture_egress_proxy_url()
-    if proxy_url is not None:
-        if "transport" in kwargs or "mounts" in kwargs:
-            raise SourceTransportConfigurationError("custom-source-transport-forbidden")
-        kwargs["proxy"] = proxy_url
-        kwargs["trust_env"] = False
-    return httpx.Client(**kwargs)
+async def _private_peer(
+    authority: DestinationAuthority, _scheme: str
+) -> IPAddress | None:
+    allowed = load_settings().scraper_private_url_allowlist.split(",")
+    if authority.host not in {item.strip().lower() for item in allowed if item.strip()}:
+        return None
+    host = f"[{authority.host}]" if ":" in authority.host else authority.host
+    _, peers = await resolve_and_validate(
+        f"{host}:{authority.port}", allow_private_networks=True
+    )
+    return peers[0]
+
+
+async def source_get(
+    client: httpx.AsyncClient, url: str, *, headers=None, params=None
+) -> httpx.Response:
+    """Follow source redirects with the caller's configured total timeout."""
+    configured = getattr(getattr(client, "timeout", None), "read", None)
+    return await get_source(
+        client,
+        url,
+        headers=headers,
+        params=params,
+        timeout=configured or 15,
+        allow_private_origin=True,
+    )
 
 
 class SourceCurlOptions(TypedDict, total=False):
@@ -256,12 +301,8 @@ def source_curl_options(*, compatibility_proxy: str | None) -> SourceCurlOptions
 
 
 def source_requests_session() -> Any | None:
-    """Return a requests session pinned to the gateway, only in protected mode.
-
-    ``None`` preserves third-party libraries' existing default session
-    construction in compatibility mode.
-    """
-    proxy_url = capture_egress_proxy_url()
+    """Return a guarded requests session for a third-party downloader."""
+    proxy_url = downloader_egress_proxy_url()
     if proxy_url is None:
         return None
     import requests
@@ -289,7 +330,7 @@ def trusted_control_httpx_client(
     """Create a fixed-control client, using a permissioned UDS in protected mode."""
     if "transport" in kwargs or "mounts" in kwargs:
         raise SourceTransportConfigurationError("custom-control-transport-forbidden")
-    if protected_source_mode():
+    if protected_source_mode() or (service == "flare" and guarded_flare_control()):
         socket_path = _PROTECTED_CONTROL_SOCKETS.get(service or "")
         if socket_path is None:
             raise SourceTransportConfigurationError("trusted-control-service-invalid")
@@ -373,9 +414,11 @@ def trusted_control_base_url(value: str, service: str) -> str:
     """
     if service not in _PROTECTED_CONTROL_BASES:
         raise SourceTransportConfigurationError("trusted-control-service-invalid")
-    if not protected_source_mode():
+    if not (
+        protected_source_mode() or (service == "flare" and guarded_flare_control())
+    ):
         return value.rstrip("/")
-    host, port, path = _PROTECTED_CONTROL_BASES[service]
+    hosts, port, path = _PROTECTED_CONTROL_BASES[service]
     try:
         parsed = urlsplit(value)
         parsed_port = parsed.port
@@ -383,7 +426,7 @@ def trusted_control_base_url(value: str, service: str) -> str:
         raise SourceTransportConfigurationError("trusted-control-url-invalid") from exc
     if (
         parsed.scheme != "http"
-        or parsed.hostname != host
+        or parsed.hostname not in hosts
         or parsed_port != port
         or parsed.username is not None
         or parsed.password is not None
@@ -392,7 +435,7 @@ def trusted_control_base_url(value: str, service: str) -> str:
         or parsed.fragment
     ):
         raise SourceTransportConfigurationError("trusted-control-url-invalid")
-    return f"http://{host}:{port}{path}"
+    return f"http://{parsed.hostname}:{port}{path}"
 
 
 def require_unprotected_source_tool(tool_name: str) -> None:

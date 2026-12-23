@@ -6,25 +6,25 @@ import asyncio
 import ctypes
 import ipaddress
 import os
+import socket
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
 
-from .app import _chromium_launch_options, _protected_renderer_enabled
+from .app import (
+    _capture_proxy_authority,
+    _chromium_launch_options,
+    _require_renderer_launch_options,
+)
 from .controller import DEFAULT_RENDERER_SOCKET, _renderer_socket_path
 
 
 async def serve() -> None:
-    # Fail before creating a reachable renderer socket if protected mode is
-    # requested without a complete explicit proxy setting.
-    _chromium_launch_options()
-    if (
-        _protected_renderer_enabled()
-        and os.environ.get("BROWSER_CAPTURE_FIREWALL_READY") != "1"
-    ):
-        raise RuntimeError("protected renderer firewall is not active")
+    _require_renderer_launch_options()
+    if os.getuid() != 10001 or _net_admin_capability_present():
+        raise RuntimeError("protected renderer did not drop its privileges")
     socket_path = _renderer_socket_path(
         os.environ.get("BROWSER_RENDERER_SOCKET", DEFAULT_RENDERER_SOCKET)
     )
@@ -68,20 +68,29 @@ def _run_firewall_command(command: list[str]) -> None:
         raise RuntimeError("protected renderer firewall setup failed") from exc
 
 
-def _install_firewall() -> None:
+def _pin_capture_proxy() -> str:
+    """Resolve the deployment's gateway once, before opening the renderer API."""
+    proxy = _capture_proxy_authority()
+    gateway = proxy.literal
+    if gateway is None:
+        try:
+            records = socket.getaddrinfo(
+                proxy.host, proxy.port, type=socket.SOCK_STREAM
+            )
+            addresses = {ipaddress.ip_address(record[4][0]) for record in records}
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("protected renderer gateway is unavailable") from exc
+        if len(addresses) != 1:
+            raise RuntimeError("protected renderer gateway must resolve to one address")
+        gateway = addresses.pop()
+    if not isinstance(gateway, ipaddress.IPv4Address):
+        raise RuntimeError("protected renderer gateway must be numeric IPv4")
+    return f"http://{gateway}:{proxy.port}"
+
+
+def _install_firewall(proxy_url: str) -> None:
     """Allow only established responses and the configured gateway socket."""
-    options = _chromium_launch_options()
-    proxy_server = options.get("proxy", {}).get("server")
-    if not isinstance(proxy_server, str):
-        raise RuntimeError("protected renderer requires capture proxy")
-    parsed = urlsplit(proxy_server)
-    try:
-        gateway = ipaddress.IPv4Address(parsed.hostname or "")
-        port = parsed.port
-    except ValueError as exc:
-        raise RuntimeError("protected renderer gateway must be numeric IPv4") from exc
-    if parsed.scheme != "http" or port is None or not 1 <= port <= 65535:
-        raise RuntimeError("protected renderer gateway is invalid")
+    parsed = urlsplit(proxy_url)
 
     rules = [
         (
@@ -110,9 +119,9 @@ def _install_firewall() -> None:
             "-p",
             "tcp",
             "-d",
-            f"{gateway}/32",
+            f"{parsed.hostname}/32",
             "--dport",
-            str(port),
+            str(parsed.port),
             "-j",
             "ACCEPT",
         ),
@@ -186,36 +195,29 @@ def _prepare_unprivileged_renderer() -> None:
     os.setuid(10001)
     # Change permissions as the new owner, after dropping privileges. Root
     # deliberately has no CAP_FOWNER once CHOWN changes directory ownership.
-    os.chmod(directory, 0o770)
+    # Inherit the shared group on sockets created by the controller and renderer.
+    os.chmod(directory, 0o2770)
 
 
 def main() -> None:
-    if _protected_renderer_enabled():
-        if "--after-firewall" not in sys.argv:
-            _install_firewall()
-            _prepare_unprivileged_renderer()
-            child_env = os.environ.copy()
-            child_env["BROWSER_CAPTURE_FIREWALL_READY"] = "1"
-            child_env["HOME"] = "/home/browser"
-            try:
-                os.execve(
-                    sys.executable,
-                    [
-                        sys.executable,
-                        "-m",
-                        "browser_svc.renderer_entrypoint",
-                        "--after-firewall",
-                    ],
-                    child_env,
-                )
-            except OSError as exc:
-                raise RuntimeError(
-                    "protected renderer could not drop firewall capability"
-                ) from exc
-        if os.environ.get("BROWSER_CAPTURE_FIREWALL_READY") != "1":
-            raise RuntimeError("protected renderer firewall is not active")
-        if _net_admin_capability_present():
-            raise RuntimeError("protected renderer retained firewall capability")
+    if "--after-firewall" not in sys.argv:
+        child_env = os.environ.copy()
+        child_env["BROWSER_CAPTURE_PROXY_URL"] = _pin_capture_proxy()
+        _chromium_launch_options(child_env)
+        _install_firewall(child_env["BROWSER_CAPTURE_PROXY_URL"])
+        _prepare_unprivileged_renderer()
+        child_env["BROWSER_CAPTURE_FIREWALL_READY"] = "1"
+        child_env["HOME"] = "/home/browser"
+        os.execve(
+            sys.executable,
+            [
+                sys.executable,
+                "-m",
+                "browser_svc.renderer_entrypoint",
+                "--after-firewall",
+            ],
+            child_env,
+        )
     asyncio.run(serve())
 
 

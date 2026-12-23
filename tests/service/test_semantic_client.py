@@ -27,9 +27,12 @@ class TestSemanticClient:
         assert client.timeout_seconds == 75.5
 
     @pytest.mark.asyncio
-    async def test_http_client_uses_configured_timeout(self):
+    async def test_http_client_uses_configured_timeout(self, monkeypatch, tmp_path):
         from agent.semantic_client import SemanticClient
 
+        token = tmp_path / "token"
+        token.write_text("c" * 64)
+        monkeypatch.setenv("SEMANTIC_SERVICE_TOKEN_FILE", str(token))
         client = SemanticClient(
             base_url="http://semantic.test:8003", timeout_seconds=47
         )
@@ -38,7 +41,12 @@ class TestSemanticClient:
             await client._ensure_client()
         constructor.assert_called_once_with(
             timeout=47,
-            headers={"User-Agent": "GroktoCrawl/0.6"},
+            follow_redirects=False,
+            trust_env=False,
+            headers={
+                "User-Agent": "GroktoCrawl/0.6",
+                "X-GroktoCrawl-Service-Token": "c" * 64,
+            },
         )
 
     @pytest.mark.asyncio

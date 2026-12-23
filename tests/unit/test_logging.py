@@ -6,6 +6,7 @@ Covers VAL-OBS-015 (redacts sensitive values) and VAL-OBS-016
 
 import json
 import logging
+from io import StringIO
 
 from common.logging import (
     JSONFormatter,
@@ -149,12 +150,13 @@ class TestSensitiveDataFilter:
         """Create a logger with SensitiveDataFilter + JSONFormatter + list handler."""
         logger = logging.getLogger("test_sdf_" + str(id(self)))
         logger.setLevel(logging.DEBUG)
+        logger.propagate = False
         logger.handlers.clear()
         logger.filters.clear()
         handler = _ListHandler()
         handler.setFormatter(JSONFormatter())
+        handler.addFilter(SensitiveDataFilter())
         logger.addHandler(handler)
-        logger.addFilter(SensitiveDataFilter())
         return logger, handler
 
     def test_api_key_redacted_in_output(self):
@@ -247,6 +249,43 @@ class TestSensitiveDataFilter:
         assert "alice" in parsed["message"]
         assert "[REDACTED]" in parsed["message"]
 
+    def test_malformed_propagated_child_record_is_suppressed(self):
+        logger, handler = self._make_logger()
+        child = logger.getChild("child")
+
+        child.info(
+            "retry count is %d",
+            "unknown",
+            extra={"extra_fields": {"password": QUERY_PASS}},
+        )
+        assert handler.records == []
+
+        child.info("valid record")
+        assert len(handler.records) == 1
+        assert json.loads(handler.records[0])["message"] == "valid record"
+        assert QUERY_PASS not in handler.records[0]
+
+    def test_filter_keeps_original_record_and_redacts_cached_exception(self):
+        extras = {"headers": {X_API_KEY_HEADER: PLACEHOLDER_HEADER}}
+        record = logging.makeLogRecord(
+            {
+                "msg": "request failed with password=%s",
+                "args": (QUERY_PASS,),
+                "exc_text": "FixtureError: Base URL contains ?token=" + QUERY_TOKEN,
+                "extra_fields": extras,
+            }
+        )
+        sanitized = SensitiveDataFilter().filter(record)
+        assert isinstance(sanitized, logging.LogRecord)
+        assert sanitized is not record
+        assert QUERY_PASS in record.getMessage()
+        assert QUERY_TOKEN in record.exc_text
+        assert extras["headers"][X_API_KEY_HEADER] == PLACEHOLDER_HEADER
+        output = JSONFormatter().format(sanitized)
+        assert QUERY_PASS not in output
+        assert QUERY_TOKEN not in output
+        assert PLACEHOLDER_HEADER not in output
+
 
 class _ListHandler(logging.Handler):
     """Accumulates formatted log records in a list for assertions."""
@@ -300,16 +339,54 @@ class TestJSONFormatter:
 class TestSetupLogging:
     """Minimal checks that setup_logging still wires things up."""
 
-    def test_setup_logging_installs_sensitive_data_filter(self):
-        original_handlers = list(logging.getLogger().handlers)
+    def test_setup_logging_redacts_propagated_child_records(self, monkeypatch):
+        root = logging.getLogger()
+        original_handlers = list(root.handlers)
+        original_filters = list(root.filters)
+        original_level = root.level
+        output = StringIO()
+        monkeypatch.setattr("sys.stderr", output)
+        child = logging.getLogger("test_logging.propagated.child")
         try:
-            setup_logging(default_level="DEBUG")
-            root = logging.getLogger()
-            has_sdf = any(isinstance(f, SensitiveDataFilter) for f in root.filters)
-            assert has_sdf, "SensitiveDataFilter should be installed on root logger"
+            setup_logging(default_level="DEBUG", quiet_third_party=False)
+            assert root.filters == original_filters
+            handler = root.handlers[0]
+            assert any(isinstance(f, SensitiveDataFilter) for f in handler.filters)
+            try:
+                raise RuntimeError("upstream test failed with password=" + QUERY_PASS)
+            except RuntimeError:
+                child.exception(
+                    "failed fixture request with Bearer %s",
+                    BEARER_TOKEN,
+                    extra={
+                        "extra_fields": {
+                            "request_id": "fixture-id",
+                            "attempt": 2,
+                            "upstream": {
+                                "headers": {X_API_KEY_HEADER: PLACEHOLDER_HEADER},
+                                "urls": [f"https://example.test/?token={QUERY_TOKEN}"],
+                            },
+                        }
+                    },
+                )
+            payload = output.getvalue()
+            record = json.loads(payload)
+            for marker in (QUERY_PASS, BEARER_TOKEN, PLACEHOLDER_HEADER, QUERY_TOKEN):
+                assert marker not in payload
+            assert record["logger"] == child.name
+            assert record["message"] == "failed fixture request with Bearer [REDACTED]"
+            assert record["exception"].endswith(
+                "RuntimeError: upstream test failed with password=[REDACTED]"
+            )
+            assert record["request_id"] == "fixture-id"
+            assert record["attempt"] == 2
+            assert record["upstream"] == {
+                "headers": {X_API_KEY_HEADER: "[REDACTED]"},
+                "urls": ["https://example.test/?token=[REDACTED]"],
+            }
         finally:
-            root = logging.getLogger()
             for h in root.handlers[:]:
                 root.removeHandler(h)
             for h in original_handlers:
                 root.addHandler(h)
+            root.setLevel(original_level)

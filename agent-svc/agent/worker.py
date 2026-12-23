@@ -19,6 +19,7 @@ from .exceptions import (
     RetryableRateLimitError,
 )
 from .metrics import METRICS
+from .models import BATCH_SCRAPE_MAX_CONCURRENCY
 from .research import run_extract, run_research
 from .research.evidence_recovery import (
     mark_evidence_recovery_status,
@@ -1090,16 +1091,14 @@ async def _process_batch_scrape_async(
         set_token(task_tracker.cancel_token(job_id))
     scraper = ScraperClient(scraper_url)
 
-    # Inner scheduling bound: the per-request max_concurrency, optionally
-    # narrowed by the global lightweight-fetch admission budget (fetch weight
-    # = 1). A budget of 0 means unlimited (ADR-0077), so use the per-request
-    # value directly in that case.
+    # Recovered and internal jobs can bypass request validation. Each worker
+    # needs an available URL. A zero shared fetch budget means unlimited.
     light_fetch_budget = get_admission().budget_for("lightweight_fetch")
-    effective_concurrency = (
-        max(1, max_concurrency)
-        if light_fetch_budget <= 0
-        else max(1, min(max_concurrency, light_fetch_budget))
+    effective_concurrency = min(
+        BATCH_SCRAPE_MAX_CONCURRENCY, len(urls), max(1, max_concurrency)
     )
+    if light_fetch_budget > 0:
+        effective_concurrency = min(effective_concurrency, light_fetch_budget)
 
     async def work_fn() -> dict[str, Any]:
         total = len(urls)
@@ -1241,11 +1240,10 @@ async def _process_batch_scrape_async(
                         )
         finally:
             # Await all remaining (possibly cancelled) workers so no
-            # speculative scrape/browser/HTTP task is destroyed pending.
-            if pending:
-                for p in pending:
-                    p.cancel()
-                await asyncio.gather(*pending, return_exceptions=True)
+            # scrape task outlives the job and every worker result is retrieved.
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
 
         pages = [pages_by_index[i] for i in sorted(pages_by_index)]
         errors = [errors_by_index[i] for i in sorted(errors_by_index)]

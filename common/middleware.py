@@ -51,7 +51,6 @@ def add_request_id_middleware(
                 "extra_fields": {
                     "request_id": request_id,
                     "method": request.method,
-                    "path": request.url.path,
                 }
             },
         )
@@ -59,10 +58,18 @@ def add_request_id_middleware(
         response = await call_next(request)
 
         duration_ms = (time.monotonic() - start_time) * 1000
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", "<unmatched>")
+        route_methods = getattr(route, "methods", None)
+        method = (
+            request.method
+            if route_methods and request.method in route_methods
+            else "OTHER"
+        )
 
         if record_metric is not None:
             record_metric(
-                {"method": request.method, "path": request.url.path},
+                {"method": method, "path": route_path},
                 duration_ms / 1000,
             )
 
@@ -71,8 +78,8 @@ def add_request_id_middleware(
             extra={
                 "extra_fields": {
                     "request_id": request_id,
-                    "method": request.method,
-                    "path": request.url.path,
+                    "method": method,
+                    "path": route_path,
                     "status_code": response.status_code,
                     "duration_ms": round(duration_ms, 1),
                 }

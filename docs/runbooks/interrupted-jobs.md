@@ -39,7 +39,9 @@ After an `agent-svc` restart, startup recovery dispatches jobs whose versioned V
    docker compose exec valkey valkey-cli GET 'job:<job_id>:meta'
    ```
 
-   Records include an internal `execution` marker. `state=queued` is eligible for safe redispatch; `state=running` with an expired lease is not replayed. A missing marker means the job predates this recovery protocol and will be marked `OUTCOME_UNKNOWN`.
+   Records include an internal `execution` marker. Supported queued jobs can be redispatched if their stored request can be reconstructed. If reconstruction fails, recovery marks the job `OUTCOME_UNKNOWN` only while it is still queued under the observed fence. The same transaction records a failure webhook if the job has a valid callback that subscribes to failures. An expired running lease or a missing marker follows the existing `OUTCOME_UNKNOWN` rule.
+
+   Recovery logs aggregate counts for records with unreadable or unrecognized execution metadata, including markers written by a newer version. It leaves those records and their outboxes intact. Confirm the writer version and inspect the retained metadata before taking any operator action.
 
 ## Resolve interrupted jobs
 
@@ -55,7 +57,7 @@ After an `agent-svc` restart, startup recovery dispatches jobs whose versioned V
 
    Extract, llmstxt, and plan-execution jobs have no cancel endpoint.
 
-3. **Use manual reconciliation only as a fallback** if startup recovery leaves a stale `processing` record. Stop `agent-svc` first:
+3. **Use manual reconciliation only as a fallback** for supported records that startup recovery leaves in `processing`. Preserve unreadable records and records with an unrecognized marker for operator review. Stop `agent-svc` first:
 
    ```bash
    docker compose exec agent-svc python3 /app/scripts/reconcile-jobs.py --stale-after 3600 --fail --assume-stopped

@@ -41,12 +41,20 @@ import logging
 import os
 import re
 import time
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 # Keep this module alias as the established adapter test patch seam. Production
 # requests still go through source_httpx_client().
 import httpx  # noqa: F401
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+from common.source_http import get_source
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
 logger = logging.getLogger(__name__)
@@ -245,6 +253,18 @@ _PULL_URL_PATTERN = re.compile(
     r"^https?://(?:www\.)?github\.com/" r"(?P<owner>[^/]+)/(?P<repo>[^/]+)/pull/\d+"
 )
 
+_OWNER_NAME = re.compile(r"[A-Za-z0-9_-]+")
+_REPO_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+_AMBIGUOUS_PATH_SEGMENT = re.compile(r"[/\\\x00-\x1f\x7f]|%[0-9a-fA-F]{2}")
+
+
+def _valid_repository(owner: str, repo: str) -> bool:
+    return bool(
+        _OWNER_NAME.fullmatch(owner)
+        and _REPO_NAME.fullmatch(repo)
+        and repo not in {".", ".."}
+    )
+
 
 # ── Rate limit tracking ──────────────────────────────────────────
 
@@ -353,29 +373,24 @@ def _classify_url(url: str) -> tuple[str, dict[str, str] | None]:
     Returns (UrlType, {owner, repo, ref, path} or None).
     Returns UrlType.UNKNOWN if no pattern matches.
     """
-    m = _RAW_URL_PATTERN.match(url)
-    if m:
-        return UrlType.RAW, m.groupdict()
-
-    m = _BLOB_URL_PATTERN.match(url)
-    if m:
-        return UrlType.BLOB, m.groupdict()
-
-    m = _TREE_URL_PATTERN.match(url)
-    if m:
-        return UrlType.TREE, m.groupdict()
-
-    m = _REPO_URL_PATTERN.match(url)
-    if m:
-        return UrlType.REPO_ROOT, m.groupdict()
-
-    m = _ISSUE_URL_PATTERN.match(url)
-    if m:
-        return UrlType.ISSUE, m.groupdict()
-
-    m = _PULL_URL_PATTERN.match(url)
-    if m:
-        return UrlType.PULL, m.groupdict()
+    parsed = urlsplit(url)
+    path_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, "", ""))
+    for pattern, url_type in (
+        (_RAW_URL_PATTERN, UrlType.RAW),
+        (_BLOB_URL_PATTERN, UrlType.BLOB),
+        (_TREE_URL_PATTERN, UrlType.TREE),
+        (_REPO_URL_PATTERN, UrlType.REPO_ROOT),
+        (_ISSUE_URL_PATTERN, UrlType.ISSUE),
+        (_PULL_URL_PATTERN, UrlType.PULL),
+    ):
+        match = pattern.match(path_url)
+        if match:
+            parts = match.groupdict()
+            parts["owner"] = unquote(parts["owner"])
+            parts["repo"] = unquote(parts["repo"])
+            if _valid_repository(parts["owner"], parts["repo"]):
+                return url_type, parts
+            break
 
     return UrlType.UNKNOWN, None
 
@@ -404,8 +419,9 @@ async def _fetch_raw_content(url: str, ctx: AdapterContext) -> dict | None:
     Returns {markdown, source, metadata} or None on failure.
     """
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=30) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=30) as client:
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": "GroktoCrawl/0.6.0",
@@ -427,6 +443,8 @@ async def _fetch_raw_content(url: str, ctx: AdapterContext) -> dict | None:
                     "encoding": "utf-8",
                 },
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Raw fetch failed for %s: %s", url, exc)
         return None
@@ -442,16 +460,31 @@ async def _fetch_via_contents_api(
     """
     import base64
 
-    url = f"{API_BASE}/repos/{owner}/{repo}/contents/{path}"
-    params: dict[str, str] = {}
-    if ref:
-        params["ref"] = ref
-
-    headers = _api_headers()
+    if not _valid_repository(owner, repo):
+        return None
+    try:
+        segments = [
+            unquote(part, errors="strict") for part in path.removesuffix("/").split("/")
+        ]
+        decoded_ref = unquote(ref, errors="strict") if ref else None
+    except UnicodeError:
+        return None
+    # Refuse navigation and segments with ambiguous secondary decoding before
+    # either the client or the API can interpret them as part of a route.
+    if any(
+        part in {"", ".", ".."} or _AMBIGUOUS_PATH_SEGMENT.search(part)
+        for part in segments
+    ):
+        return None
+    contents_path = "/".join(quote(part, safe="") for part in segments)
+    url = f"{API_BASE}/repos/{owner}/{repo}/contents/{contents_path}"
+    params = {"ref": decoded_ref} if decoded_ref is not None else None
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, params=params, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await get_source(
+                client, url, params=params, headers=_api_headers(), max_redirects=0
+            )
             if resp.status_code != 200:
                 logger.debug(
                     "Contents API returned %d for %s/%s/%s",
@@ -532,6 +565,8 @@ async def _fetch_via_contents_api(
                         "encoding": encoding,
                     },
                 }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Contents API failed for %s/%s/%s: %s", owner, repo, path, exc)
     return None
@@ -551,8 +586,8 @@ async def _fetch_readme(owner: str, repo: str) -> dict | None:
     headers = _api_headers()
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(client, url, headers=headers)
             if resp.status_code == 404:
                 logger.debug("No README for %s/%s", owner, repo)
                 return {"_not_found": True}
@@ -588,6 +623,8 @@ async def _fetch_readme(owner: str, repo: str) -> dict | None:
                     "size": size,
                 },
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Readme API failed for %s/%s: %s", owner, repo, exc)
     return None
@@ -625,7 +662,7 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
     try:
         async with asyncio.timeout(RAW_README_DEADLINE_SECONDS):
             async with source_httpx_client(
-                follow_redirects=True, timeout=RAW_README_REQUEST_TIMEOUT_SECONDS
+                timeout=RAW_README_REQUEST_TIMEOUT_SECONDS
             ) as client:
                 for branch, filename in probe_plan:
                     if (
@@ -639,8 +676,8 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
                     _rate_tracker.record_call("raw")
                     url = f"{RAW_BASE}/{owner}/{repo}/{branch}/{filename}"
                     try:
-                        resp = await client.get(
-                            url, headers={"User-Agent": "GroktoCrawl/0.6.0"}
+                        resp = await source_get(
+                            client, url, headers={"User-Agent": "GroktoCrawl/0.6.0"}
                         )
                         if resp.status_code in (403, 429):
                             logger.warning(
@@ -658,10 +695,14 @@ async def _fetch_raw_readme(owner: str, repo: str, branches: list[str]) -> dict 
                                     "size": len(resp.content),
                                 },
                             }
+                    except (DestinationError, SourceTransportConfigurationError):
+                        raise
                     except Exception as exc:
                         logger.debug(
                             "Raw README fetch failed for %s/%s: %s", owner, repo, exc
                         )
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Raw README client failed for %s/%s: %s", owner, repo, exc)
     return None
@@ -676,8 +717,8 @@ async def _fetch_repo_metadata(owner: str, repo: str) -> dict | None:
     headers = _api_headers()
 
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(url, headers=headers)
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(client, url, headers=headers)
             if resp.status_code != 200:
                 return None
 
@@ -693,6 +734,8 @@ async def _fetch_repo_metadata(owner: str, repo: str) -> dict | None:
                 else "",
                 "default_branch": data.get("default_branch", ""),
             }
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Repo API failed for %s/%s: %s", owner, repo, exc)
     return None

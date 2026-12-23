@@ -14,13 +14,16 @@ Covers:
 
 import json
 import uuid
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 # Captured before the autouse _public_dns fixture patches the resolver, so
 # tests that need the real DNS behavior can restore it.
 from common import url as _common_url
+from tests.service.test_job_execution_recovery import valkey_url as valkey_url
 
 _REAL_RESOLVE = _common_url._resolve_to_ips_with_transient
 
@@ -79,6 +82,119 @@ class TestBuildWebhookIntent:
         from agent.webhook import build_webhook_intent
 
         assert build_webhook_intent(config, "completed", "job-1") is None
+
+    @pytest.mark.parametrize("events", [False, 12, "completed", {}, ["completed", 2]])
+    def test_malformed_legacy_filter_never_builds_an_intent(self, events):
+        from agent.webhook import build_webhook_intent
+
+        config = {"url": "https://hook.example.com", "events": events}
+        assert build_webhook_intent(config, "completed", "job-1") is None
+
+    @pytest.mark.parametrize(
+        "event_filter",
+        [{}, {"events": None}, {"events": []}, {"events": ["completed"]}],
+    )
+    def test_supported_filters_still_deliver_matching_events(self, event_filter):
+        from agent.webhook import build_webhook_intent
+
+        config = {"url": "https://hook.example.com", **event_filter}
+        intent = build_webhook_intent(config, "completed", "job-1")
+        assert intent is not None
+        assert intent["event"]["event"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "route_module, path, fields",
+    [
+        ("agent", "/v2/agent", {"prompt": "Fixture question"}),
+        ("crawl", "/v2/crawl", {"url": "https://example.com"}),
+        ("scrape", "/v2/batch/scrape", {"urls": ["https://example.com"]}),
+        ("extract", "/v2/extract", {"urls": ["https://example.com"]}),
+        ("llmstxt", "/v2/generate-llmstxt", {"url": "https://example.com"}),
+        ("plan", "/v2/agent/execute", {"plan_id": "fixture-plan"}),
+    ],
+)
+async def test_async_routes_reject_invalid_webhook_filter_before_job_admission(
+    route_module, path, fields
+):
+    from importlib import import_module
+
+    app = FastAPI()
+    app.include_router(import_module(f"agent.routes.{route_module}").router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+    ) as client:
+        response = await client.post(
+            path,
+            json={
+                **fields,
+                "webhook": {"url": "https://hook.example.com", "events": 1},
+            },
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "webhook"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_filter", [False, True])
+async def test_worker_completion_with_legacy_or_valid_filter(
+    valkey_url, monkeypatch, valid_filter
+):
+    from agent import webhook, worker
+    from agent.job_execution import JobExecutionCoordinator
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    store = JobStore(valkey_url)
+    coordinator = JobExecutionCoordinator(store, TaskTracker(), None)
+    config = {
+        "url": "https://hook.example.com",
+        "events": ["completed"] if valid_filter else 12,
+    }
+    job_id = store.create_job("extract", {"webhook": config})
+    send = AsyncMock(return_value="pending")
+    monkeypatch.setattr(webhook, "_send_outbox_event", send)
+
+    work = worker._run_job_with_observability(
+        job_id, "extract", store, config, AsyncMock(return_value={"result": "fixture"})
+    )
+    await coordinator.submit(job_id, work)
+
+    assert store.get_job(job_id)["status"] == "completed"
+    pending = store.list_pending_webhooks()
+    if valid_filter:
+        send.assert_awaited_once()
+        assert len(pending) == 1
+        assert pending[0]["webhookId"] == send.await_args.args[0]["webhookId"]
+        assert pending[0]["event"] == "completed"
+    else:
+        send.assert_not_awaited()
+        assert pending == []
+
+
+@pytest.mark.asyncio
+async def test_crawl_cancellation_with_malformed_legacy_filter(valkey_url):
+    from agent.routes.crawl import router
+    from agent.store import JobStore
+    from agent.tasks import TaskTracker
+
+    app = FastAPI()
+    store = JobStore(valkey_url)
+    app.state.job_store = store
+    app.state.task_tracker = TaskTracker()
+    app.include_router(router)
+    job_id = store.create_job(
+        "crawl", {"webhook": {"url": "https://hook.example.com", "events": 12}}
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+    ) as client:
+        response = await client.delete(f"/v2/crawl/{job_id}")
+    assert response.status_code == 200
+    assert store.get_job(job_id)["status"] == "cancelled"
+    assert store.list_pending_webhooks() == []
 
 
 class TestDeliverWebhook:

@@ -216,8 +216,12 @@ class TestIsPrivateHost:
         """A public IP (e.g., 8.8.8.8) is not private."""
         assert not self._import_func()("https://8.8.8.8/")
 
-    def test_public_domain_not_private(self):
-        """A well-known public domain is not private."""
+    def test_public_domain_not_private(self, monkeypatch):
+        """A domain with a public DNS answer is accepted."""
+        monkeypatch.setattr(
+            "common.url.socket.getaddrinfo",
+            lambda *args, **kwargs: [(None, None, None, "", ("93.184.216.34", 0))],
+        )
         assert not self._import_func()("https://www.example.com/")
 
     def test_docker_internal_suffix(self):
@@ -642,6 +646,8 @@ class TestPlaywrightControllerLifecycle:
         self, monkeypatch
     ):
         """A failure after startup releases Playwright before returning HTTP 500."""
+        monkeypatch.setenv("BROWSER_CAPTURE_FIREWALL_READY", "1")
+        monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://172.31.254.10:8080")
         controller = MagicMock()
         controller.chromium.launch = AsyncMock(
             side_effect=RuntimeError("launch failed")

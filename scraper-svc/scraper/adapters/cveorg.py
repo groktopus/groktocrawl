@@ -17,7 +17,13 @@ import re
 
 import httpx
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
 logger = logging.getLogger(__name__)
@@ -91,6 +97,8 @@ async def _fetch_cve_api(cve_id: str) -> dict | None:
     except httpx.TimeoutException:
         logger.debug("CVE API timed out for %s", cve_id)
         return None
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("CVE API request failed for %s: %s", cve_id, exc)
         return None
@@ -270,10 +278,9 @@ async def _fetch_via_readability(url: str) -> tuple[str, dict] | None:
     try:
         async with source_httpx_client(
             timeout=15,
-            follow_redirects=True,
             headers={"User-Agent": "Mozilla/5.0 (compatible; GroktoCrawl/0.7.0)"},
         ) as client:
-            resp = await client.get(url)
+            resp = await source_get(client, url)
             if resp.status_code != 200:
                 return None
 
@@ -297,6 +304,8 @@ async def _fetch_via_readability(url: str) -> tuple[str, dict] | None:
                 "source": "cve-readability",
             }
             return markdown, metadata
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Readability fallback failed for %s: %s", url, exc)
         return None

@@ -1,0 +1,40 @@
+# Apply only after the production renderer and gateway probes finish.
+services:
+  test-site:
+    networks: [default, ci_browser_fixture]
+    healthcheck: &fixture-health
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+  tier3-fixture:
+    networks: [default, ci_browser_fixture]
+    healthcheck: *fixture-health
+  browser-renderer-svc:
+    environment:
+      BROWSER_CAPTURE_PROXY_URL: http://capture-fixture-gateway:8080
+    depends_on:
+      capture-fixture-gateway:
+        condition: service_healthy
+        restart: true
+  capture-fixture-gateway:
+    image: ${CAPTURE_FIXTURE_GATEWAY_IMAGE:-groktocrawl-ci/capture-fixture-gateway:missing}
+    command: [python, -m, fixture_capture_gateway]
+    environment:
+      CAPTURE_FIXTURE_TEST_SITE_IP: ${CAPTURE_FIXTURE_TEST_SITE_IP:-}
+      CAPTURE_FIXTURE_TIER3_SITE_IP: ${CAPTURE_FIXTURE_TIER3_SITE_IP:-}
+    networks: [capture_browser, ci_browser_fixture]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+networks:
+  ci_browser_fixture:
+    internal: true

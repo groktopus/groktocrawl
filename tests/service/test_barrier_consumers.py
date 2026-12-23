@@ -91,9 +91,12 @@ async def _barrier_scraper_loopback(monkeypatch):
     from scraper import cache as cache_mod
     from scraper import fetch as fetch_mod
 
+    from tests.fixtures.scraper_source import allow_loopback_fixture_peer
+
     monkeypatch.setattr(
         fetch_mod._settings, "scraper_private_url_allowlist", "127.0.0.1"
     )
+    allow_loopback_fixture_peer(monkeypatch)
     monkeypatch.setattr(cache_mod._settings, "valkey_host", "127.0.0.1")
     monkeypatch.setattr(cache_mod, "_cache_client", None)
 
@@ -1133,14 +1136,16 @@ class TestCacheInterplayRegating:
             """check_cache() returns (use_cached, cached_data_dict, err)."""
 
             def __init__(self):
-                self.store: dict[str, dict] = {}
+                self.store: dict[tuple[str, str | None], dict] = {}
 
-            def check_cache(self, url, max_age_ms=None, min_age_ms=None):
-                entry = self.store.get(url)
+            def check_cache(
+                self, url, max_age_ms=None, min_age_ms=None, *, variant=None
+            ):
+                entry = self.store.get((url, variant))
                 return (entry is not None), entry, None
 
-            def set(self, url, result, ttl_ms=None):
-                self.store[url] = result
+            def set(self, url, result, ttl_ms=None, *, variant=None):
+                self.store[(url, variant)] = result
 
         cache = _FakeCrawlCache()
         cache.set("https://example.com/", flagged_success())
@@ -1162,7 +1167,10 @@ class TestCacheInterplayRegating:
             ),
             crawl_cache=cache,  # type: ignore[arg-type]
         )
-        with patch.object(engine, "_get_html", return_value=None):
+        with (
+            patch("agent.crawler.validate_cached_source", return_value=None),
+            patch.object(engine, "_get_html", return_value=None),
+        ):
             result = await engine.run("https://example.com/")
 
         assert calls == [], "poisoned cache hit must short-circuit the scrape"

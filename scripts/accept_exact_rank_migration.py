@@ -6,13 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import heapq
+import http.client
 import json
 import math
 import os
 import re
 import signal
 import sys
-import urllib.request
 from pathlib import Path
 
 TOLERANCE = 0.0001
@@ -98,10 +98,17 @@ def parse_metrics(body):
 
 
 def metric_counts():
-    with urllib.request.urlopen(
-        "http://semantic-svc:8003/metrics", timeout=3
-    ) as response:
+    from common.service_auth import service_auth_headers
+
+    connection = http.client.HTTPConnection("127.0.0.1", 8003, timeout=3)
+    try:
+        connection.request("GET", "/metrics", headers=service_auth_headers("semantic"))
+        response = connection.getresponse()
+        if response.status != 200:
+            raise RuntimeError(f"Semantic metrics returned HTTP {response.status}")
         return parse_metrics(response.read(1_000_000).decode("utf-8", "strict"))
+    finally:
+        connection.close()
 
 
 def _sample_ids(qdrant, collection: str, count: int) -> list[int]:

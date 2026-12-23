@@ -27,6 +27,7 @@ from .auth import (
     AUTH_ENABLED,
     SECURITY_WARNING_BODY,
     SECURITY_WARNING_HEADER,
+    request_credential,
     verify_api_key,
 )
 from .browser_metrics import BrowserMetricsRelay
@@ -279,18 +280,11 @@ def create_app() -> FastAPI:
             )
         return response
 
-    # ── Health endpoint (always unauthenticated) ─────────────────
+    # ── Public health status and authenticated diagnostics ───────
     @app.get("/health")
-    async def health() -> dict[str, Any]:
-        """Return aggregate health status with per-dependency probes.
-
-        Response shape (backward-compatible):
-            {"status": "ok", "checks": {"valkey": {...}, "searxng": {...}, ...}}
-
-        The top-level ``status`` field matches the existing contract for
-        simple liveness checks. The ``checks`` field contains per-dependency
-        probe results with status, latency_ms, and detail.
-        """
+    async def health(request: Request, response: Response) -> dict[str, Any]:
+        """Return aggregate status and include diagnostics for authenticated callers."""
+        response.headers["Cache-Control"] = "no-store"
         result = await check_all(
             valkey_url=app.state.valkey_url,
             searxng_url=app.state.searxng_url,
@@ -354,12 +348,16 @@ def create_app() -> FastAPI:
                 status_val = -1.0
             dh_gauge.set({"dependency": name}, status_val)
 
+        public = {"status": result["status"]}
         if not AUTH_ENABLED:
-            result["security"] = {
+            public["security"] = {
                 "auth_enabled": False,
                 "warning": SECURITY_WARNING_BODY,
                 "docs": "https://github.com/groktopus/groktocrawl#security",
             }
+            return public
+        if request_credential(request) is None:
+            return public
 
         result["runtime"] = {
             "model": app.state.llm_model,
@@ -373,8 +371,8 @@ def create_app() -> FastAPI:
     )
     app.state.browser_metrics_relay = browser_metrics_relay
 
-    # ── Metrics endpoint (always unauthenticated) ────────────────
-    @app.get("/metrics")
+    # ── Metrics endpoint ────────────────────────────────────────
+    @app.get("/metrics", dependencies=[Depends(verify_api_key)])
     async def metrics() -> PlainTextResponse:
         """OpenMetrics-format metrics endpoint for Prometheus scraping.
 
@@ -399,6 +397,7 @@ def create_app() -> FastAPI:
                 METRICS.generate_openmetrics(), await browser_metrics_relay.collect()
             ),
             media_type="application/openmetrics-text; version=1.0.0",
+            headers={"Cache-Control": "no-store"},
         )
 
     # ── Exception handlers ──────────────────────────────────────

@@ -21,7 +21,9 @@ PROTECTED_ALIASES = {
     "candidate-scraper-state-control": "scraper-svc",
     "candidate-scraper-model-control": "scraper-svc",
     "candidate-scraper-socket-init": "scraper-svc",
+    "candidate-service-auth-init": "scraper-svc",
 }
+OVERLAY_ONLY_IMAGES = {"flare-control", "flare-protected"}
 
 
 def indexes(directory: Path, services: dict[str, str]) -> dict[str, str]:
@@ -38,15 +40,19 @@ def overlay(
     directory: Path, services: dict[str, str], *, protected: bool = False
 ) -> dict:
     receipts = indexes(directory, services)
-    aliases = (
-        PROTECTED_ALIASES
-        if protected
-        else {
+    if protected:
+        aliases = PROTECTED_ALIASES
+    else:
+        aliases = {
             service: service
             for service in services
-            if service not in {"capture-egress-svc", "flare-control", "flare-protected"}
+            if service not in OVERLAY_ONLY_IMAGES
         }
-    )
+        aliases["browser-renderer-svc"] = "browser-svc"
+        aliases["service-auth-init"] = "scraper-svc"
+        aliases["flare-renderer-svc"] = "flare-protected"
+        aliases["flare-control-svc"] = "flare-control"
+        aliases["flare-control-socket-init"] = "flare-control"
     return {
         "services": {
             service: {

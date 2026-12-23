@@ -21,7 +21,7 @@ import re
 
 import httpx
 
-from ..source_http import source_httpx_client
+from ..source_http import source_get, source_httpx_client
 from ._helpers import scrape_page
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
@@ -31,22 +31,17 @@ logger = logging.getLogger(__name__)
 
 _ASHBYHQ_URL_PATTERNS = [
     # jobs.ashbyhq.com/{company}  (listing page)
-    re.compile(
-        r"^https?://jobs\.ashbyhq\.com/"
-        r"(?P<company>[^/]+)/?$"
-    ),
+    re.compile(r"^https?://jobs\.ashbyhq\.com/" r"(?P<company>[^/]+)/?$"),
     # jobs.ashbyhq.com/{company}/{uuid}  (individual job)
     re.compile(
-        r"^https?://jobs\.ashbyhq\.com/"
-        r"(?P<company>[^/]+)/(?P<uuid>[a-f0-9\-]+)"
+        r"^https?://jobs\.ashbyhq\.com/" r"(?P<company>[^/]+)/(?P<uuid>[a-f0-9\-]+)"
     ),
 ]
 
 # Direct match for the public posting-api board feed.
 _ASHBY_API_PATTERNS = [
     re.compile(
-        r"^https?://api\.ashbyhq\.com/"
-        r"posting-api/job-board/(?P<board>[^/]+)"
+        r"^https?://api\.ashbyhq\.com/" r"posting-api/job-board/(?P<board>[^/]+)"
     ),
 ]
 
@@ -96,9 +91,9 @@ async def _fetch_html(url: str) -> str | None:
     try:
         async with source_httpx_client(
             timeout=15,
-            follow_redirects=True,
         ) as client:
-            resp = await client.get(
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": (
@@ -170,8 +165,9 @@ async def _fetch_board(board: str, include_compensation: bool = True) -> dict | 
     url = f"{_PUBLIC_API_BASE}/{board}"
     params = {"includeCompensation": "true" if include_compensation else "false"}
     try:
-        async with source_httpx_client(timeout=15, follow_redirects=True) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 url,
                 params=params,
                 headers={"User-Agent": _USER_AGENT},

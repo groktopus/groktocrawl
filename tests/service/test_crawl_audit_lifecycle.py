@@ -10,6 +10,7 @@ import pytest
 from tests.service.test_crawl_audit_api import audit_app as audit_app
 from tests.service.test_crawl_audit_api import start
 from tests.service.test_crawl_audit_baseline import EXPECTED, ROOT
+from tests.service.test_crawl_audit_baseline import discovery_dns as discovery_dns
 from tests.service.test_job_execution_recovery import valkey_url as valkey_url
 
 

@@ -40,6 +40,7 @@ import zipfile
 from io import BytesIO
 from typing import Any
 
+import httpx
 import pytest
 from scraper.adapters import gutenberg
 from scraper.adapters.base import (
@@ -49,7 +50,9 @@ from scraper.adapters.base import (
     AdapterResult,
     SiteAdapter,
 )
+from scraper.source_http import SourceTransportConfigurationError
 
+from common.capture_destination import DestinationDeniedError
 from common.metrics import METRICS
 
 BOOK_ID = "11"
@@ -85,6 +88,13 @@ class _FakeResponse:
         self.status_code = status_code
         self.content = content
         self._json_data = json_data
+        self.headers = httpx.Headers()
+
+    async def aread(self) -> bytes:
+        return self.content
+
+    async def aclose(self) -> None:
+        pass
 
     @property
     def text(self) -> str:
@@ -132,7 +142,13 @@ class _FixtureSeam:
     async def __aexit__(self, *exc_info: object) -> None:
         return None
 
-    async def get(self, url: str, headers: Any = None) -> _FakeResponse:
+    def build_request(self, method, url, **kwargs):
+        return httpx.Request(method, url, **kwargs)
+
+    async def send(self, request, **_kwargs):
+        return await self.get(str(request.url), headers=request.headers)
+
+    async def get(self, url: str, headers: Any = None, **kwargs) -> _FakeResponse:
         self.requests.append(url)
         allowed = self.endpoint_urls()
         assert url in allowed, f"seam contacted an off-fixture endpoint: {url}"
@@ -635,6 +651,39 @@ async def test_gutendex_failure_is_nonfatal(monkeypatch):
     assert result.metadata["author"] == OPF_AUTHOR
     assert result.metadata["subjects"] == ["Fantasy fiction", "Animals in literature"]
     assert PROSE_CHAPTER_ONE in result.markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["gutenberg-epub", "gutenberg-plaintext"])
+@pytest.mark.parametrize(
+    "error", [DestinationDeniedError(), SourceTransportConfigurationError()]
+)
+async def test_guarded_metadata_failure_preserves_extracted_book(
+    monkeypatch, source, error
+):
+    epub = (
+        _FakeResponse(content=_build_epub_bytes())
+        if source == "gutenberg-epub"
+        else _FakeResponse(status_code=504)
+    )
+    result = await _scrape(
+        EBOOKS_URL,
+        monkeypatch,
+        epub=epub,
+        txt=_FakeResponse(content=_build_book_text().encode()),
+        gutendex=error,
+    )
+
+    assert result.success is True
+    assert result.source == source
+    assert PROSE_CHAPTER_ONE in result.markdown
+    assert PROSE_CHAPTER_TWO in result.markdown
+    assert result.metadata["gutenberg_id"] == 11
+    if source == "gutenberg-epub":
+        assert result.metadata["title"] == OPF_TITLE
+        assert result.metadata["author"] == OPF_AUTHOR
+    assert result.metadata["download_count"] == 0
+    assert f"https://gutendex.com/books/{BOOK_ID}" in seam_requests(monkeypatch)
 
 
 # ── Both tiers dead → typed error → registry fall-through ────────

@@ -144,16 +144,28 @@ def _mcp_result(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 async def verify(args: argparse.Namespace) -> dict[str, Any]:
+    if not args.api_key:
+        raise RuntimeError(
+            "A configured candidate API key is required for runtime diagnostics"
+        )
     api_headers = {"Authorization": f"Bearer {args.api_key}"}
     async with httpx.AsyncClient(
-        base_url=args.base_url, headers=api_headers, timeout=args.timeout
+        base_url=args.base_url,
+        headers=api_headers,
+        timeout=args.timeout,
+        trust_env=False,
+        follow_redirects=False,
     ) as client:
         health_response = await client.get("/health")
         health_response.raise_for_status()
         health = health_response.json()
         if health.get("status") != "ok":
             raise RuntimeError(f"candidate health is {health.get('status')!r}")
-        runtime = health.get("runtime", {})
+        runtime = health.get("runtime")
+        if not isinstance(runtime, dict):
+            raise RuntimeError(
+                "Authenticated runtime diagnostics are unavailable from the candidate"
+            )
         expected_revision = _run(["git", "rev-parse", "HEAD"])
         if runtime.get("revision") != expected_revision:
             raise RuntimeError(
@@ -456,9 +468,13 @@ async def verify(args: argparse.Namespace) -> dict[str, Any]:
                 "python",
                 "-c",
                 (
-                    "import json,urllib.request;"
-                    "print(json.dumps(json.load(urllib.request.urlopen("
-                    "'http://127.0.0.1:8003/ready',timeout=5))))"
+                    "import json;"
+                    "from http.client import HTTPConnection;"
+                    "from common.service_auth import service_auth_headers;"
+                    "connection=HTTPConnection('127.0.0.1',8003,timeout=5);"
+                    "connection.request('GET','/ready',headers=service_auth_headers('semantic'));"
+                    "response=connection.getresponse();assert response.status==200;"
+                    "print(json.dumps(json.load(response)));connection.close()"
                 ),
             ]
         )

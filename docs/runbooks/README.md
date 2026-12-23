@@ -25,14 +25,16 @@ Owner: GroktoCrawl maintainers
 
 ## Service Health Check
 
+These examples use standard Compose. The semantic service requires an indexing profile. With protected capture, check the scraper container health via `docker compose ps` because its worker uses a Unix socket. Supply the agent API key for detailed health and metrics when authentication is enabled.
+
 ```bash
 # Check all services
 docker compose ps
 
 # Per-service health endpoints
 curl -s http://localhost:8080/health   # agent-svc
-curl -s http://localhost:8001/health   # scraper-svc
-curl -s http://localhost:8003/health   # semantic-svc
+docker compose exec -T scraper-svc python -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:8001/health", timeout=5).read().decode())'   # scraper-svc
+docker compose exec -T semantic-svc python -c 'import urllib.request as u; print(u.urlopen("http://127.0.0.1:8003/health", timeout=5).read().decode())'   # semantic-svc
 curl -s http://localhost:8082/health   # portal-svc
 ```
 
@@ -98,7 +100,7 @@ Qdrant ran out of memory. Restart with higher memory limit or reduce index size.
 ## Monitoring
 
 - agent-svc metrics: `curl http://localhost:8080/metrics`
-- semantic-svc metrics: `curl http://localhost:8003/metrics`
+- semantic-svc metrics: `docker compose exec -T semantic-svc python -c 'import urllib.request as u; from common.service_auth import service_auth_headers; print(u.urlopen(u.Request("http://127.0.0.1:8003/metrics", headers=service_auth_headers("semantic")), timeout=5).read().decode())'`
 - Grafana dashboard: `docs/grafana/semantic-svc-dashboard.json`
 
 - [Browser/scraper resource study and limits](../experiments/memory-soak/results.md) — bounded post-repair evidence and retained operational limits.

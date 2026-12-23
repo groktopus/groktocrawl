@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+from copy import copy
 
 # ── Sensitive data patterns ──────────────────────────────────────
 # Each pattern must preserve non-sensitive context and only replace
@@ -32,6 +33,24 @@ _SENSITIVE_PATTERNS: list[tuple[str, str]] = [
     (r"\b(sk-[A-Za-z0-9_-]{6,})\b", r"sk-[REDACTED]"),
     (r"\b(pk-[A-Za-z0-9_-]{6,})\b", r"pk-[REDACTED]"),
 ]
+_SENSITIVE_EXTRA_KEYS = frozenset(
+    {
+        "api_key",
+        "authorization",
+        "cookie",
+        "password",
+        "proxy_authorization",
+        "secret",
+        "set_cookie",
+        "token",
+        "x_api_key",
+        "x_groktocrawl_api_key",
+        "x_groktocrawl_portal_proxy_token",
+        "x_groktocrawl_portal_token",
+        "x_groktocrawl_service_token",
+    }
+)
+_EXCEPTION_FORMATTER = logging.Formatter()
 
 
 def _redact_message(msg: str) -> str:
@@ -41,31 +60,50 @@ def _redact_message(msg: str) -> str:
     return msg
 
 
+def _redact_extra(value: object) -> object:
+    """Redact structured fields and keep their JSON types and safe context."""
+    if isinstance(value, dict):
+        return {
+            key: (
+                "[REDACTED]"
+                if str(key).lower().replace("-", "_") in _SENSITIVE_EXTRA_KEYS
+                else _redact_extra(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_extra(item) for item in value]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return _redact_message(str(value))
+
+
 class SensitiveDataFilter(logging.Filter):
-    """Logging filter that redacts sensitive data from log records.
+    """Supply a redacted copy to the handler without changing the original record."""
 
-    Scrubs API keys, bearer tokens, passwords, query-string credentials,
-    and auth headers from ``record.msg`` and ``record.args`` dictionaries.
+    def filter(self, record: logging.LogRecord) -> bool | logging.LogRecord:
+        try:
+            formatted = record.getMessage()
+        except Exception:
+            # A formatting error must not leak the original message or arguments.
+            return False
+        message = _redact_message(formatted)
+        extras = getattr(record, "extra_fields", None)
+        exception = record.exc_text
+        if not exception and record.exc_info and record.exc_info[0]:
+            exception = _EXCEPTION_FORMATTER.formatException(record.exc_info)
+        if message == formatted and not extras and not exception:
+            return True
 
-    The filter *never* drops log lines — it always returns ``True``.
-    """
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        # Interpolate the message early so we can redact the final text,
-        # then replace msg so that subsequent getMessage() returns the
-        # already-redacted value.
-        formatted = record.getMessage()
-        redacted = _redact_message(formatted)
-        if redacted != formatted:
-            record.msg = redacted
-            record.args = ()  # type: ignore[assignment]
-        elif record.args:
-            # If args is a dict, redact the dict values in place.
-            if isinstance(record.args, dict):
-                for k, v in list(record.args.items()):
-                    if isinstance(v, str) and _redact_message(v) != v:
-                        record.args[k] = _redact_message(v)  # type: ignore[index]
-        return True
+        sanitized = copy(record)
+        sanitized.msg = message
+        sanitized.args = ()
+        if extras:
+            sanitized.__dict__["extra_fields"] = _redact_extra(extras)
+        if exception:
+            sanitized.exc_info = None
+            sanitized.exc_text = _redact_message(exception)
+        return sanitized
 
 
 class JSONFormatter(logging.Formatter):
@@ -84,7 +122,9 @@ class JSONFormatter(logging.Formatter):
         }
         for key, value in getattr(record, "extra_fields", {}).items():
             log_entry[key] = value
-        if record.exc_info and record.exc_info[0]:
+        if record.exc_text:
+            log_entry["exception"] = record.exc_text
+        elif record.exc_info and record.exc_info[0]:
             log_entry["exception"] = self.formatException(record.exc_info)
         return json.dumps(log_entry, default=str)
 
@@ -130,9 +170,8 @@ def setup_logging(
     Replaces the default log format with JSON lines. Sets the root logger
     to the level from ``LOG_LEVEL`` env var (defaults to "INFO").
 
-    A :class:`SensitiveDataFilter` is added to the root logger so that
-    API keys, bearer tokens, passwords, and similar secrets are
-    automatically redacted from all log output.
+    A :class:`SensitiveDataFilter` is attached to the JSON output handler
+    so records propagated by child loggers are also redacted.
 
     When *service_name* is provided, an :class:`ErrorCountingHandler` is
     also installed that increments ``log_errors_total{service=...}`` on
@@ -146,16 +185,12 @@ def setup_logging(
     log_level = (default_level or os.getenv("LOG_LEVEL", "INFO")).upper()  # type: ignore[union-attr]
     handler = logging.StreamHandler()
     handler.setFormatter(JSONFormatter())
+    handler.addFilter(SensitiveDataFilter())
     root = logging.getLogger()
     root.setLevel(log_level)
     for h in root.handlers[:]:
         root.removeHandler(h)
     root.addHandler(handler)
-
-    # Install sensitive-data scrubbing on the root logger.
-    # The filter runs before the formatter and interpolates/redacts
-    # so that getMessage() inside the formatter returns clean text.
-    _install_sensitive_data_filter(root)
 
     # Install error-counting handler when a service name is provided.
     if service_name:
@@ -166,11 +201,3 @@ def setup_logging(
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         logging.getLogger("urllib3").setLevel(logging.WARNING)
-
-
-def _install_sensitive_data_filter(logger: logging.Logger) -> None:
-    """Add a :class:`SensitiveDataFilter` if one isn't already installed."""
-    for f in logger.filters:
-        if isinstance(f, SensitiveDataFilter):
-            return
-    logger.addFilter(SensitiveDataFilter())

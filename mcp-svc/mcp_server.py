@@ -125,7 +125,14 @@ def _build_allowed_origins(hosts: list[str]) -> list[str]:
     return origins
 
 
-mcp = FastMCP("GroktoCrawl", transport_security=_build_transport_security())
+class _LoggedFastMCP(FastMCP):
+    async def call_tool(self, name: str, arguments: dict[str, Any]) -> Any:
+        # Log the parsed dispatch metadata without inspecting tool arguments.
+        logger.info("MCP dispatch: method=tools/call tool=%r", name[:128])
+        return await super().call_tool(name, arguments)
+
+
+mcp = _LoggedFastMCP("GroktoCrawl", transport_security=_build_transport_security())
 
 # ── Annotation helpers ─────────────────────────────────────────────
 
@@ -2140,8 +2147,8 @@ async def _health_endpoint(scope: dict, receive: Any, send: Any) -> None:
 class _LoggingMiddleware:
     """ASGI middleware that logs MCP requests at INFO level.
 
-    Logs method, tool name (when available), and a session prefix.
-    Never logs API keys or full content bodies.
+    Logs HTTP method, status, and a session prefix. Tool names are logged
+    at dispatch after the SDK parses the request.
     """
 
     def __init__(self, app: Any) -> None:
@@ -2154,52 +2161,24 @@ class _LoggingMiddleware:
 
         path: str = scope.get("path", "")
 
-        # Collect request body for MCP method extraction
-        body_chunks: list[bytes] = []
-
-        async def _recv() -> dict:
-            msg = await receive()
-            if msg.get("type") == "http.request" and msg.get("body"):
-                body_chunks.append(msg["body"])
-            return msg
-
         async def _send(msg: dict) -> None:
-            # Log on response start
-            if msg.get("type") == "http.response.start":
+            if msg.get("type") == "http.response.start" and path.startswith("/mcp"):
                 status: int = msg.get("status", 0)
-                session_prefix = ""
                 headers = dict(scope.get("headers", []))
                 sid = headers.get(b"mcp-session-id", b"")
-                if sid:
-                    session_prefix = sid.decode()[:8] + "... "
-                if path.startswith("/mcp"):
-                    tool_name = ""
-                    if body_chunks:
-                        try:
-                            body = json.loads(b"".join(body_chunks))
-                            mcp_method = body.get("method", "")
-                            if mcp_method == "tools/call":
-                                tool_name = " tool=" + body.get("params", {}).get(
-                                    "name", "?"
-                                )
-                            mcp_info = f"{mcp_method}{tool_name}"
-                        except (json.JSONDecodeError, KeyError, TypeError):
-                            mcp_info = "?"
-                    else:
-                        mcp_info = "?"
-                    logger.info(
-                        "MCP request: method=%s%s session=%sstatus=%s",
-                        mcp_info,
-                        "",
-                        session_prefix,
-                        status,
-                    )
+                session_prefix = sid[:8].decode("ascii", errors="replace")
+                logger.info(
+                    "MCP request: method=%s session=%r status=%s",
+                    scope.get("method", "?"),
+                    session_prefix,
+                    status,
+                )
             await send(msg)
 
         if path == "/health":
             await _health_endpoint(scope, receive, send)
         else:
-            await self._app(scope, _recv, _send)
+            await self._app(scope, receive, _send)
 
 
 # ── Entrypoint ─────────────────────────────────────────────────────

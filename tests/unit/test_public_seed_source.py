@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from scraper import app as application
 from scraper import public_source
+from scraper.source_http import SourceTransportConfigurationError
 
 from common.capture_destination import DestinationDeniedError, parse_authority
 
@@ -87,24 +88,29 @@ async def test_rejected_redirect_never_reaches_transport(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_public_seed_keeps_operator_gateway_and_rejects_unverified_proxy(
+async def test_public_seed_keeps_operator_gateway_and_rejects_invalid_proxy(
     monkeypatch,
 ):
     url = "https://seed.example/"
     calls = fixture_transport(monkeypatch, {})
-    monkeypatch.setenv("SCRAPER_PROXY_URL", "http://compatibility-proxy.example:8080")
-    with pytest.raises(public_source.SourceTransportConfigurationError):
+    monkeypatch.setenv("SCRAPER_PROXY_URL", "file:///unsupported-proxy")
+    with pytest.raises(SourceTransportConfigurationError):
         await public_source.PublicSourceClient().get(url)
     assert calls == []
     monkeypatch.setenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", "http://192.0.2.1:8080")
+    oracle = AsyncMock(return_value=True)
+    monkeypatch.setattr(public_source, "capture_gateway_hostname_is_public", oracle)
     resolve = AsyncMock()
     monkeypatch.setattr(public_source, "resolve_and_validate", resolve)
     assert (await public_source.PublicSourceClient().get(url)).status_code == 200
     assert calls[0][1]["proxy"] == "http://192.0.2.1:8080"
     resolve.assert_not_awaited()
+    oracle.assert_awaited_once_with("seed.example")
 
 
-def test_seed_wire_shape_cannot_fall_through_to_legacy_scraping(monkeypatch):
+def test_seed_wire_shape_cannot_fall_through_to_legacy_scraping(
+    monkeypatch, scraper_service_headers
+):
     url = "https://seed.example/article"
     body = {"public_seed_url": url}
     with pytest.raises(ValidationError):
@@ -119,7 +125,9 @@ def test_seed_wire_shape_cannot_fall_through_to_legacy_scraping(monkeypatch):
     legacy = AsyncMock()
     monkeypatch.setattr(application, "scrape_public_seed", guarded)
     monkeypatch.setattr(application, "smart_scrape", legacy)
-    response = TestClient(application.app).post("/scrape", json=body)
+    response = TestClient(application.app).post(
+        "/scrape", json=body, headers=scraper_service_headers
+    )
     assert response.status_code == 200, response.text
     guarded.assert_awaited_once_with(url)
     legacy.assert_not_called()

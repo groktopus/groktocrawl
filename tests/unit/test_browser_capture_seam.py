@@ -5,15 +5,18 @@ from __future__ import annotations
 import asyncio
 import errno
 import runpy
+import socket
 import sys
 import uuid
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "browser-svc"))
 
+from browser_svc import app as browser_app
 from browser_svc import controller as controller_module
 from browser_svc import renderer_entrypoint
 from browser_svc.app import (
@@ -97,6 +100,15 @@ def test_navigation_exposes_only_status_and_media_type():
         headers = {"content-type": "a" * 130}
 
     assert _navigation_response_fields(OversizedMetadataResponse()) == {}
+
+
+def test_navigation_preserves_only_a_matching_capture_gateway_status():
+    from types import SimpleNamespace
+
+    response = SimpleNamespace(status=403, headers={"capture-egress-error": "403"})
+    assert _navigation_response_fields(response)["capture_egress_error"] == 403
+    response.headers["capture-egress-error"] = "502"
+    assert "capture_egress_error" not in _navigation_response_fields(response)
 
 
 async def _start_unix_server(handler, *, path):
@@ -213,33 +225,27 @@ async def test_controller_rejects_oversized_request_before_renderer(
     assert response.status_code == 413
 
 
-@pytest.mark.parametrize(
-    ("env", "expected"),
-    [
-        ({}, {"headless": True}),
-        (
-            {
-                "BROWSER_PROTECTED_RENDERER": "1",
-                "BROWSER_CAPTURE_PROXY_URL": "http://capture-gateway:8080",
-            },
-            {"headless": True, "proxy": {"server": "http://capture-gateway:8080"}},
-        ),
-    ],
-)
-def test_chromium_proxy_configuration(env: dict[str, str], expected: dict):
-    options = _chromium_launch_options(env)
-    assert options["headless"] is expected["headless"]
-    assert options.get("proxy") == expected.get("proxy")
+def test_chromium_requires_pinned_proxy_with_loopback_proxying():
+    options = _chromium_launch_options(
+        {"BROWSER_CAPTURE_PROXY_URL": "http://172.31.254.10:8080"}
+    )
+    assert options["headless"] is True
+    assert options["proxy"] == {
+        "server": "http://172.31.254.10:8080",
+        "bypass": "<-loopback>",
+    }
 
 
-def test_protected_renderer_without_proxy_fails_closed():
+@pytest.mark.parametrize("env", [{}, {"BROWSER_PROTECTED_RENDERER": "true"}])
+def test_protected_renderer_without_proxy_fails_closed(env):
     with pytest.raises(RuntimeError, match="requires capture proxy"):
-        _chromium_launch_options({"BROWSER_PROTECTED_RENDERER": "true"})
+        _chromium_launch_options(env)
 
 
-def test_malformed_protected_renderer_flag_fails_closed():
+@pytest.mark.parametrize("flag", ["enabled", "0", "false"])
+def test_disabled_or_malformed_protected_renderer_flag_fails_closed(flag):
     with pytest.raises(RuntimeError, match="setting is invalid"):
-        _chromium_launch_options({"BROWSER_PROTECTED_RENDERER": "enabled"})
+        _chromium_launch_options({"BROWSER_PROTECTED_RENDERER": flag})
 
 
 @pytest.mark.parametrize(
@@ -351,15 +357,22 @@ async def test_protected_app_startup_requires_firewall_marker(
         await browser_app_startup()
 
 
+@pytest.mark.asyncio
+async def test_browser_initialization_refuses_to_start_without_firewall(monkeypatch):
+    monkeypatch.delenv("BROWSER_CAPTURE_FIREWALL_READY", raising=False)
+    owner = browser_app.BrowserOwner(manager=AsyncMock())
+    with pytest.raises(RuntimeError, match="firewall is not active"):
+        await browser_app._initialize_browser(owner)
+    owner.manager.start.assert_not_called()
+
+
 def test_renderer_firewall_installs_default_deny_rules(
     monkeypatch: pytest.MonkeyPatch,
 ):
     commands: list[list[str]] = []
-    monkeypatch.setenv("BROWSER_PROTECTED_RENDERER", "1")
-    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://172.31.254.10:8080")
     monkeypatch.setattr(renderer_entrypoint, "_run_firewall_command", commands.append)
 
-    renderer_entrypoint._install_firewall()
+    renderer_entrypoint._install_firewall("http://172.31.254.10:8080")
 
     assert ["iptables", "-w", "-P", "OUTPUT", "DROP"] in commands
     assert [
@@ -381,11 +394,35 @@ def test_renderer_firewall_installs_default_deny_rules(
     assert not any("--dport" in command and "53" in command for command in commands)
 
 
-def test_renderer_firewall_rejects_dns_gateway(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("BROWSER_PROTECTED_RENDERER", "1")
-    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://gateway:8080")
+def test_chromium_rejects_unpinned_gateway():
     with pytest.raises(RuntimeError, match="numeric IPv4"):
-        renderer_entrypoint._install_firewall()
+        _chromium_launch_options({"BROWSER_CAPTURE_PROXY_URL": "http://gateway:8080"})
+
+
+@pytest.mark.parametrize(
+    ("addresses", "error"),
+    [
+        (["172.31.254.10"], None),
+        ([], "must resolve to one address"),
+        (["172.31.254.10", "172.31.254.11"], "must resolve to one address"),
+        (["::1"], "must be numeric IPv4"),
+    ],
+)
+def test_gateway_bootstrap_pins_only_one_ipv4_address(monkeypatch, addresses, error):
+    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://gateway:8080")
+    calls = []
+
+    def resolve(host, port, *, type):
+        calls.append((host, port, type))
+        return [(socket.AF_INET, type, 0, "", (address, port)) for address in addresses]
+
+    monkeypatch.setattr(renderer_entrypoint.socket, "getaddrinfo", resolve)
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            renderer_entrypoint._pin_capture_proxy()
+    else:
+        assert renderer_entrypoint._pin_capture_proxy() == "http://172.31.254.10:8080"
+    assert calls == [("gateway", 8080, socket.SOCK_STREAM)]
 
 
 def test_renderer_drops_network_capabilities_from_bounding_set(
@@ -420,7 +457,7 @@ def test_renderer_sets_directory_mode_as_unprivileged_owner(monkeypatch):
 
     def chmod(path, mode):
         assert identity["uid"] == 10001
-        assert path is directory and mode == 0o770
+        assert path is directory and mode == 0o2770
         calls.append("chmod")
 
     monkeypatch.setattr(

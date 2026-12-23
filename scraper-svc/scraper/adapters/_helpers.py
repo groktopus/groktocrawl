@@ -8,7 +8,13 @@ from __future__ import annotations
 
 import logging
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +30,9 @@ async def scrape_page(url: str, timeout: float = 15.0) -> str | None:
     try:
         async with source_httpx_client(
             timeout=timeout,
-            follow_redirects=True,
             headers={"User-Agent": "Mozilla/5.0 (compatible; GroktoCrawl/0.7.0)"},
         ) as client:
-            resp = await client.get(url)
+            resp = await source_get(client, url)
             if resp.status_code != 200:
                 return None
 
@@ -57,6 +62,8 @@ async def scrape_page(url: str, timeout: float = 15.0) -> str | None:
 
             return markdown
 
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("Readability fallback failed for %s: %s", url, exc)
         return None

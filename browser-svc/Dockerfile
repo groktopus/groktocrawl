@@ -18,4 +18,4 @@ COPY browser-svc/browser_svc/ browser_svc/
 COPY common/ common/
 
 EXPOSE 8012
-CMD ["uvicorn", "browser_svc.app:app", "--host", "0.0.0.0", "--port", "8012"]
+CMD ["uvicorn", "browser_svc.controller:app", "--host", "0.0.0.0", "--port", "8012"]

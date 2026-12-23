@@ -13,9 +13,10 @@ Covers:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -71,7 +72,7 @@ class TestCacheKey:
 
     def test_key_prefix(self, cache):
         key = cache._cache_key("https://example.com/page")
-        assert key.startswith("crawl:cache:")
+        assert key.startswith("crawl:cache:v3:")
 
     def test_same_url_same_key(self, cache):
         key1 = cache._cache_key("https://example.com/page")
@@ -85,8 +86,8 @@ class TestCacheKey:
 
     def test_key_is_sha256_hex_length(self, cache):
         key = cache._cache_key("https://example.com/page")
-        # prefix "crawl:cache:" = 12 chars, SHA-256 hex = 64 chars
-        assert len(key) == 12 + 64
+        # prefix "crawl:cache:v3:" = 15 chars, SHA-256 hex = 64 chars
+        assert len(key) == 15 + 64
 
 
 # ── Get / Set / Delete lifecycle ─────────────────────────────────
@@ -130,6 +131,99 @@ class TestCacheLifecycle:
         cache.set(url, _SAMPLE_PAGE_DATA, ttl_ms=0)
         entry = cache.get(url)
         assert entry is not None  # Entry is stored, just expires fast
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change,robots_options",
+    [
+        ({"formats": ["html"]}, {}),
+        ({"onlyMainContent": False}, {}),
+        ({"includeTags": ["main"]}, {}),
+        ({"excludeTags": ["nav"]}, {}),
+        ({"waitFor": 25}, {}),
+        ({"mobile": True}, {}),
+        ({"timeout": 25000}, {}),
+        ({"headers": {"Accept-Language": "fr"}}, {}),
+        ({"removeBase64Images": True}, {}),
+        ({"actions": [{"type": "wait", "milliseconds": 30}]}, {}),
+        ({"location": {"country": "FR", "languages": ["fr"]}}, {}),
+        ({"proxy": "enhanced"}, {}),
+        ({"blockAds": False}, {}),
+        ({"parsers": ["pdf"]}, {}),
+        ({"futureScrapeOption": "fixture"}, {}),
+        ({}, {"ignore_robots_txt": True}),
+        ({}, {"robots_user_agent": "FixtureBot"}),
+    ],
+)
+async def test_crawl_cache_separates_response_options_on_reads_and_writes(
+    cache, monkeypatch, change, robots_options
+):
+    from agent.crawler import CrawlEngine, CrawlOptions
+    from agent.models import ScrapeOptions
+
+    url = "https://cache.test/page"
+    scraper = AsyncMock()
+    scraper.scrape.side_effect = [
+        {"success": True, "data": {"markdown": "Default capture"}},
+        {"success": True, "data": {"markdown": "Variant capture"}},
+    ]
+    monkeypatch.setattr("agent.crawler.validate_cached_source", AsyncMock())
+    monkeypatch.setattr(CrawlEngine, "_get_html", AsyncMock(return_value=None))
+
+    async def run(options, **robots):
+        return await CrawlEngine(
+            scraper,
+            options=CrawlOptions(sitemap_mode="skip", scrape_options=options, **robots),
+            crawl_cache=cache,
+        ).run(url)
+
+    first = await run({"maxAge": 60000})
+    variant_miss = await run({**change, "minAge": 1}, **robots_options)
+    assert [error["error_code"] for error in variant_miss.errors] == ["CACHE_MISS"]
+    assert url in variant_miss.errors[0]["error"]
+    scraper.scrape.assert_awaited_once()
+
+    variant_fresh = await run({**change, "maxAge": 60000}, **robots_options)
+    # Stored queued payloads use snake_case and cache-only requests use minAge.
+    recovered = ScrapeOptions.model_validate({**change, "minAge": 1}).model_dump()
+    variant_hit = await run(recovered, **robots_options)
+    default_hit = await run({"formats": ["markdown"], "minAge": 1})
+
+    assert scraper.scrape.await_count == 2
+    assert (
+        first.pages[0]["markdown"]
+        == default_hit.pages[0]["markdown"]
+        == "Default capture"
+    )
+    assert (
+        variant_fresh.pages[0]["markdown"]
+        == variant_hit.pages[0]["markdown"]
+        == "Variant capture"
+    )
+
+
+@pytest.mark.asyncio
+async def test_cache_only_does_not_read_entries_without_option_identity(
+    cache, mock_redis
+):
+    from agent.crawler import CrawlEngine, CrawlOptions
+
+    url = "https://cache.test/page"
+    old_key = f"crawl:cache:v2:{hashlib.sha256(url.encode()).hexdigest()}"
+    mock_redis.set(old_key, json.dumps({"url": url, "data": _SAMPLE_PAGE_DATA}), ex=60)
+    scraper = AsyncMock()
+    result = await CrawlEngine(
+        scraper,
+        options=CrawlOptions(sitemap_mode="skip", scrape_options={"minAge": 1}),
+        crawl_cache=cache,
+    ).run(url)
+
+    assert result.pages == []
+    assert [error["error_code"] for error in result.errors] == ["CACHE_MISS"]
+    scraper.scrape.assert_not_awaited()
+    mock_redis.get.assert_called_once_with(cache._cache_key(url))
+    mock_redis.delete.assert_not_called()
 
 
 # ── Age calculation tests ────────────────────────────────────────
@@ -181,7 +275,7 @@ class TestCheckCacheMaxAge:
         assert data is None
         assert error is None
 
-    def test_cache_hit_within_max_age(self, cache):
+    def test_cache_hit_within_max_age(self, cache, mock_redis):
         """Cached entry younger than maxAge → use cached (VAL-SCRAPE-027)."""
         url = "https://example.com/page"
         cache.set(url, _SAMPLE_PAGE_DATA, ttl_ms=60000)
@@ -189,6 +283,7 @@ class TestCheckCacheMaxAge:
         assert use_cached is True
         assert data == _SAMPLE_PAGE_DATA
         assert error is None
+        mock_redis.get.assert_called_once_with(cache._cache_key(url))
 
     def test_cache_hit_exceeds_max_age_simulated(self, cache):
         """When age exceeds maxAge, cache is stale → fresh scrape needed.

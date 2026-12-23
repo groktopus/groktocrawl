@@ -1,17 +1,38 @@
 """Single-attempt durable webhook transport preserves bytes and destination policy."""
 
+import asyncio
 import hashlib
 import hmac
+from socket import AF_INET
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 from agent import webhook
 
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
 )
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def public_dns(monkeypatch):
+    monkeypatch.setattr(
+        asyncio.get_running_loop(),
+        "getaddrinfo",
+        AsyncMock(return_value=[(AF_INET, 1, 6, "", ("8.8.8.8", 443))]),
+    )
+
+
+def _mock_wire(monkeypatch, handler):
+    monkeypatch.setattr(
+        httpx.AsyncHTTPTransport,
+        "handle_async_request",
+        httpx.MockTransport(handler).handle_async_request,
+    )
 
 
 @pytest.mark.asyncio
@@ -44,13 +65,7 @@ async def test_recorded_attempt_is_signed_exact_and_does_not_redirect(
             status, headers={"Location": "http://127.0.0.1/forbidden"}
         )
 
-    original = httpx.AsyncClient
-
-    def client(**kwargs):
-        assert kwargs["follow_redirects"] is False
-        return original(transport=httpx.MockTransport(handle), **kwargs)
-
-    monkeypatch.setattr(webhook.httpx, "AsyncClient", client)
+    _mock_wire(monkeypatch, handle)
     assert (
         await webhook.deliver_recorded_webhook("https://receiver.example/hook", body)
         == outcome
@@ -97,18 +112,8 @@ async def test_receiver_response_body_is_never_downloaded(monkeypatch):
             self.closed = True
 
     response_body = ReceiverBody()
-    original = httpx.AsyncClient
     monkeypatch.setattr(webhook, "validate_outbound_webhook_url", lambda _url: None)
-    monkeypatch.setattr(
-        webhook.httpx,
-        "AsyncClient",
-        lambda **kwargs: original(
-            transport=httpx.MockTransport(
-                lambda _request: httpx.Response(204, stream=response_body)
-            ),
-            **kwargs,
-        ),
-    )
+    _mock_wire(monkeypatch, lambda _request: httpx.Response(204, stream=response_body))
     assert (
         await webhook.deliver_recorded_webhook("https://receiver.example/hook", b"{}")
         == "delivered"
@@ -118,7 +123,13 @@ async def test_receiver_response_body_is_never_downloaded(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", ["not-bytes", b"x" * 1_048_577])
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("not-bytes", id="non-bytes"),
+        pytest.param(b"x" * 1_048_577, id="oversize"),
+    ],
+)
 async def test_invalid_recorded_body_is_rejected_before_destination_lookup(
     monkeypatch, body
 ):
@@ -146,18 +157,13 @@ async def test_transport_failure_returns_retry_without_repeating_dispatch(
 ):
     body = b'{"webhookId":"same-event-on-retry"}'
     requests = []
-    original = httpx.AsyncClient
     monkeypatch.setattr(webhook, "validate_outbound_webhook_url", lambda _url: None)
 
     def handle(request):
         requests.append(request)
         raise error
 
-    monkeypatch.setattr(
-        webhook.httpx,
-        "AsyncClient",
-        lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs),
-    )
+    _mock_wire(monkeypatch, handle)
     result = await webhook.deliver_recorded_webhook(
         "https://receiver.example/hook",
         body,

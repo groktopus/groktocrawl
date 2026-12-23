@@ -23,8 +23,7 @@ class TestFetchMetaTags:
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
 
-        with patch("httpx.AsyncClient") as mock_cls:
-            mock_cls.return_value.__aenter__.return_value = mock_client
+        with patch("scraper.meta.source_client_for", return_value=mock_client):
             result = await fetch_meta_tags("https://example.com")
 
         assert result["title"] == "Test Page"
@@ -44,8 +43,7 @@ class TestFetchMetaTags:
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
 
-        with patch("httpx.AsyncClient") as mock_cls:
-            mock_cls.return_value.__aenter__.return_value = mock_client
+        with patch("scraper.meta.source_client_for", return_value=mock_client):
             result = await fetch_meta_tags("https://example.com")
 
         assert result["title"] is None
@@ -62,8 +60,7 @@ class TestFetchMetaTags:
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
 
-        with patch("httpx.AsyncClient") as mock_cls:
-            mock_cls.return_value.__aenter__.return_value = mock_client
+        with patch("scraper.meta.source_client_for", return_value=mock_client):
             result = await fetch_meta_tags("https://example.com/missing")
 
         assert result["title"] is None
@@ -76,8 +73,7 @@ class TestFetchMetaTags:
         mock_client = AsyncMock()
         mock_client.get.side_effect = httpx.ConnectError("Connection refused")
 
-        with patch("httpx.AsyncClient") as mock_cls:
-            mock_cls.return_value.__aenter__.return_value = mock_client
+        with patch("scraper.meta.source_client_for", return_value=mock_client):
             result = await fetch_meta_tags("https://example.com")
 
         assert result["title"] is None
@@ -98,8 +94,7 @@ class TestFetchMetaTags:
         mock_client = AsyncMock()
         mock_client.get.return_value = mock_resp
 
-        with patch("httpx.AsyncClient") as mock_cls:
-            mock_cls.return_value.__aenter__.return_value = mock_client
+        with patch("scraper.meta.source_client_for", return_value=mock_client):
             result = await fetch_meta_tags("https://example.com")
 
         assert result["title"] == "Spaced Title"

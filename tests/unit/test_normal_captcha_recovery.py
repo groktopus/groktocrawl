@@ -53,7 +53,7 @@ def browser(monkeypatch, *, solved=True, removed=True, html=CLEAN_HTML):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("solved", [True, False])
 async def test_public_normal_scrape_escalates_block_flag_and_preserves_typed_refusal(
-    monkeypatch, solved
+    monkeypatch, solved, scraper_service_headers
 ):
     import scraper.app as scraper_app
     import scraper.fetch as fetch
@@ -109,7 +109,9 @@ async def test_public_normal_scrape_escalates_block_flag_and_preserves_typed_ref
     )
     await client._client.aclose()
     client._client = httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=scraper_app.app), base_url="http://scraper"
+        transport=httpx.ASGITransport(app=scraper_app.app),
+        base_url="http://scraper",
+        headers=scraper_service_headers,
     )
 
     class Tasks:

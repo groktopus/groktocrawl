@@ -40,8 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 import inference as inference_module
 import numpy as np
-from auth import verify_api_key
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from inference import (
     InferenceManager,
@@ -64,6 +63,7 @@ if TYPE_CHECKING:
 
 from common.logging import setup_logging
 from common.middleware import add_request_id_middleware
+from common.service_auth import SERVICE_AUTH_HEADER, service_authorized
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -545,8 +545,7 @@ async def _ensure_qdrant() -> QdrantClient:
 @app.middleware("http")
 async def metrics_middleware(request: Request, call_next):
     """Record request count and duration for all endpoints except /metrics."""
-    path = request.url.path
-    if path == "/metrics":
+    if request.url.path == "/metrics":
         return await call_next(request)
 
     start = time.time()
@@ -554,6 +553,7 @@ async def metrics_middleware(request: Request, call_next):
         response = await call_next(request)
         return response
     finally:
+        path = getattr(request.scope.get("route"), "path", "unmatched")
         duration = time.time() - start
         METRICS.counter(
             "groktocrawl_search_requests_total",
@@ -565,6 +565,26 @@ async def metrics_middleware(request: Request, call_next):
             "Request latency by endpoint",
             ["endpoint"],
         ).observe({"endpoint": path}, duration)
+
+
+@app.middleware("http")
+async def require_service_credential(request: Request, call_next):
+    authorized = service_authorized(
+        "semantic", request.headers.get(SERVICE_AUTH_HEADER)
+    )
+    if not authorized:
+        if request.method == "GET" and request.url.path == "/health":
+            return JSONResponse({"status": "ok"})
+        if request.method == "GET" and request.url.path == "/ready":
+            payload = await _readiness_payload()
+            status = payload["status"]
+            return JSONResponse(
+                {"status": status}, status_code=200 if status == "ok" else 503
+            )
+        return JSONResponse(
+            {"detail": "Invalid or missing service credential"}, status_code=401
+        )
+    return await call_next(request)
 
 
 # ── Core endpoints ──────────────────────────────────────────────────
@@ -681,8 +701,4 @@ from router_search import router_search
 
 app.include_router(router_index, prefix="/index")
 app.include_router(router_search, prefix="/search")
-app.include_router(
-    router_migration,
-    prefix="/index/migrate",
-    dependencies=[Depends(verify_api_key)],
-)
+app.include_router(router_migration, prefix="/index/migrate")

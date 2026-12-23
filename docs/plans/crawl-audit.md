@@ -74,7 +74,7 @@ Each PR starts from current main. Merge in order. Owners are responsibilities, n
 | Canonical policy, alias identity, and site boundaries | Maintainer, PR 1 | Resolve against explicit positive and negative fixture cases. |
 | Versioned schema and deterministic output | Backend, PR 2 | Hold downstream contracts until golden cases pass. |
 | Mixed workers, Valkey expiry, and client size limits | Backend and client owners, before PR 4 | Require a compatible worker set and an exercised bounded retrieval path. |
-| Self-hosted CI and review availability | Implementer, each merge | Keep the PR open until evidence is available. Never bypass a gate. |
+| Runtime CI and review availability | Implementer, each merge | Keep the PR open until evidence is available. Never bypass a gate. |
 
 The critical path is the contract, complete evidence, public clients, then acceptance. After PR 1, historical analysis and capture fixtures can proceed in parallel against the frozen schema. Client mocks can start then too. Synchronize before PR 4. If a patch would exceed the live review limits of 30 files or 60,000 serialized patch bytes, split out a tested internal change before exposing the feature. Keep CLI and MCP parity on every public endpoint PR. Confirm limits and required checks again at execution time.
 

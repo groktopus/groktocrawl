@@ -34,7 +34,13 @@ import re
 # requests still go through source_httpx_client().
 import httpx  # noqa: F401
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import (
+    SourceTransportConfigurationError,
+    source_get,
+    source_httpx_client,
+)
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
 logger = logging.getLogger(__name__)
@@ -178,6 +184,8 @@ async def _graphql(query: str, variables: dict) -> dict | None:
                     logger.debug("GraphQL error: %s", err.get("message", ""))
                 return None
             return body.get("data")
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("GraphQL request failed: %s", exc)
         return None
@@ -199,8 +207,9 @@ async def _html_scrape(url: str) -> dict | None:
     contains the full content.
     """
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 url,
                 headers={
                     "User-Agent": (
@@ -241,6 +250,8 @@ async def _html_scrape(url: str) -> dict | None:
     except ImportError:
         logger.debug("readability-lxml or markdownify not available")
         return None
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("HTML scrape failed for %s: %s", url, exc)
         return None
@@ -252,8 +263,9 @@ async def _html_scrape(url: str) -> dict | None:
 async def _rest_get(path: str, params: dict | None = None) -> dict | list | None:
     """Make a REST GET request to the GitHub API."""
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 f"{REST_API}{path}",
                 headers=_rest_headers(),
                 params=params or {},
@@ -261,6 +273,8 @@ async def _rest_get(path: str, params: dict | None = None) -> dict | list | None
             if resp.status_code != 200:
                 return None
             return resp.json()
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("REST GET %s failed: %s", path, exc)
         return None
@@ -269,14 +283,17 @@ async def _rest_get(path: str, params: dict | None = None) -> dict | list | None
 async def _rest_get_text(path: str) -> str | None:
     """Make a REST GET that returns raw text (not JSON)."""
     try:
-        async with source_httpx_client(follow_redirects=True, timeout=15) as client:
-            resp = await client.get(
+        async with source_httpx_client(timeout=15) as client:
+            resp = await source_get(
+                client,
                 f"{REST_API}{path}",
                 headers={**_rest_headers(), "Accept": "application/vnd.github.v3.raw"},
             )
             if resp.status_code != 200:
                 return None
             return resp.text
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("REST GET raw %s failed: %s", path, exc)
         return None
@@ -1112,8 +1129,7 @@ class GitHubSocialAdapter(SiteAdapter):
             r"[^/]+/[^/]+/releases(?:/tag/.+|/latest)?$"
         ),
         re.compile(
-            r"^https?://(?:www\.)?github\.com/"
-            r"[^/]+/[^/]+/commit/[a-fA-F0-9]{6,40}"
+            r"^https?://(?:www\.)?github\.com/" r"[^/]+/[^/]+/commit/[a-fA-F0-9]{6,40}"
         ),
     ]
 

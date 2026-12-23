@@ -515,13 +515,6 @@ async def test_unresolved_turnstile_survives_failed_flaresolverr_without_cache(
         fetch._settings, "scraper_private_url_allowlist", "example.test"
     )
 
-    class Session:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
     async def allow(*_args, **_kwargs):
         return True, None
 
@@ -538,7 +531,7 @@ async def test_unresolved_turnstile_survives_failed_flaresolverr_without_cache(
     async def no_browser_svc(_url):
         return None
 
-    async def no_cache(_url):
+    async def no_cache(_url, **_kwargs):
         return None
 
     async def shielded(*_args):
@@ -553,9 +546,6 @@ async def test_unresolved_turnstile_survives_failed_flaresolverr_without_cache(
     async def cache(*_args, **_kwargs):
         writes.append(True)
 
-    monkeypatch.setattr(
-        fetch.curl_requests, "AsyncSession", lambda **_kwargs: Session()
-    )
     monkeypatch.setattr(fetch, "_politeness_check_and_delay", allow)
     monkeypatch.setattr(fetch, "_check_cache", no_cache)
     monkeypatch.setattr(fetch, "_head_probe", shielded)

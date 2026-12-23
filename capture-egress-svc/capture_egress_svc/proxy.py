@@ -274,7 +274,9 @@ async def _send_error(writer: asyncio.StreamWriter, status: int) -> None:
     phrase = _STATUS_TEXT.get(status, "Bad Request")
     body = f"{status} {phrase}\n".encode("ascii")
     writer.write(
-        f"HTTP/1.1 {status} {phrase}\r\n".encode("ascii")
+        f"HTTP/1.1 {status} {phrase}\r\nCapture-Egress-Error: {status}\r\n".encode(
+            "ascii"
+        )
         + b"Connection: close\r\nContent-Type: text/plain\r\nContent-Length: "
         + str(len(body)).encode("ascii")
         + b"\r\n\r\n"
@@ -816,8 +818,8 @@ async def health_handler(
         await CaptureEgressProxy._close_writer(writer)
 
 
-async def serve() -> None:
-    proxy = CaptureEgressProxy(enable_dns_policy_rpc=True)
+async def serve(proxy: CaptureEgressProxy | None = None) -> None:
+    proxy = proxy or CaptureEgressProxy(enable_dns_policy_rpc=True)
     bind_host = _proxy_bind_host()
     server = await asyncio.start_server(
         proxy.handle_client,

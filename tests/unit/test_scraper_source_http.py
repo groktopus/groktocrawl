@@ -29,7 +29,6 @@ from scraper.source_http import (
     capture_gateway_hostname_is_public,
     source_curl_options,
     source_httpx_client,
-    source_httpx_sync_client,
     trusted_control_base_url,
     trusted_control_httpx_client,
     trusted_llm_endpoint,
@@ -53,13 +52,17 @@ def _skip_if_socket_binding_is_restricted(error: OSError) -> None:
     )
 
 
-def test_source_httpx_client_preserves_default_constructor(monkeypatch):
+def test_source_httpx_client_pins_default_connections(monkeypatch):
     monkeypatch.delenv(CAPTURE_EGRESS_PROXY_ENV, raising=False)
     constructor = Mock(return_value="client")
     monkeypatch.setattr(httpx, "AsyncClient", constructor)
 
     assert source_httpx_client(timeout=12) == "client"
-    constructor.assert_called_once_with(timeout=12)
+    kwargs = constructor.call_args.kwargs
+    assert kwargs["timeout"] == 12
+    assert kwargs["trust_env"] is False
+    assert kwargs["follow_redirects"] is False
+    assert isinstance(kwargs["transport"], source_http_module.SourceHTTPTransport)
 
 
 @pytest.mark.asyncio
@@ -401,11 +404,11 @@ def test_protected_source_httpx_forces_gateway_and_disables_environment(monkeypa
 
     source_httpx_client(timeout=12, proxy="http://caller-proxy.example:3128")
 
-    constructor.assert_called_once_with(
-        timeout=12,
-        proxy="http://egress-gateway.example:8080",
-        trust_env=False,
-    )
+    options = constructor.call_args.kwargs
+    assert options["timeout"] == 12
+    assert options["trust_env"] is False
+    assert options["follow_redirects"] is False
+    assert options["transport"]._proxy_url == "http://egress-gateway.example:8080"
 
 
 def test_private_model_upstream_requires_isolated_gateway(monkeypatch):
@@ -482,20 +485,6 @@ def test_protected_source_httpx_rejects_custom_transport_bypass(monkeypatch, byp
     ):
         source_httpx_client(**bypass)
     constructor.assert_not_called()
-
-
-def test_sync_substack_source_probe_uses_gateway(monkeypatch):
-    monkeypatch.setenv(CAPTURE_EGRESS_PROXY_ENV, "http://egress-gateway.example:8080")
-    constructor = Mock(return_value="client")
-    monkeypatch.setattr(httpx, "Client", constructor)
-
-    source_httpx_sync_client(follow_redirects=True)
-
-    constructor.assert_called_once_with(
-        follow_redirects=True,
-        proxy="http://egress-gateway.example:8080",
-        trust_env=False,
-    )
 
 
 def test_curl_options_override_residential_proxy_only_when_protected(monkeypatch):

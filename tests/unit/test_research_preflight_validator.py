@@ -35,11 +35,23 @@ def test_synthetic_current_pin_fixture_is_valid(tmp_path):
     assert errors == []
 
 
-def test_historical_frozen_preflight_reports_changed_lock_and_grader_pins():
-    errors = MODULE.validate_manifest(draft(), Path(__file__).parents[2])
+def test_historical_frozen_preflight_reports_changed_lock_and_eval_pins():
+    manifest = draft()
+    pin_indexes = {
+        pin["path"]: index for index, pin in enumerate(manifest["file_pins"])
+    }
+    changed_paths = (
+        "uv.lock",
+        "evals/answer_evals/grading.py",
+        "evals/answer_evals/harness.py",
+        "evals/answer_evals/routing.py",
+    )
+
+    errors = MODULE.validate_manifest(manifest, Path(__file__).parents[2])
+
     assert errors == [
-        "file_pins[2] digest does not match target",
-        "file_pins[5] digest does not match target",
+        f"file_pins[{index}] digest does not match target"
+        for index in sorted(pin_indexes[path] for path in changed_paths)
     ]
 
 

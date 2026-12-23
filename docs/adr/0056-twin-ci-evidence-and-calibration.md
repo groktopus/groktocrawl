@@ -23,6 +23,16 @@ search ledger, and the same manifest shape. `Trusted Live Calibration` runs
 only from schedule or manual dispatch on protected `main` in the
 `live-calibration` environment.
 
+**Amendment (2026-12-23).** This supersedes the runner placement of the
+Docker Integration Tests job described above. The job runs on GitHub-hosted
+`ubuntu-latest` for eligible same-repository runtime pull requests, merge
+groups, and mainline release qualification. This avoids shared Docker daemon
+contention while retaining full Compose qualification, image identity checks,
+evidence requirements, and the existing fork restrictions. External-contributor
+approval and runner-group controls still apply to workflows that use the
+self-hosted runner group. Trusted Live Calibration retains its protected
+environment and limits. [Docker workflow](../../.github/workflows/docker.yml)
+
 Calibration is bounded to six outbound calls, 20 seconds per request, no
 retries, 128 requested LLM tokens per call (and 512 total), and a configured
 worst-case cost estimate below $1. Provider-vs-twin shape/status divergence is

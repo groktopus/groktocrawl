@@ -104,18 +104,12 @@ def test_scraper_falls_through_to_playwright():
     )
 
 
-def test_health_endpoint_returns_per_dependency_checks():
-    """GET /health returns per-dependency probe results in the ``checks`` field."""
+def test_health_endpoint_reports_aggregate_status_without_diagnostics():
     r = httpx.get(AGENT + "/health", timeout=30)
     assert r.status_code == 200
     data = r.json()
     assert data["status"] == "ok"
-    assert "checks" in data
-    # Should probe all expected dependencies
-    for dep in ("valkey", "searxng", "scraper", "browser"):
-        assert dep in data["checks"], f"Missing check for {dep}"
-        assert "status" in data["checks"][dep], f"Missing status in {dep} check"
-        assert "latency_ms" in data["checks"][dep], f"Missing latency_ms in {dep} check"
+    assert set(data) <= {"status", "security"}
 
 
 def test_metrics_endpoint_returns_openmetrics():

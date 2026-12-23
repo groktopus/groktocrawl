@@ -235,6 +235,7 @@ class TestPolitenessCheck:
         """After record_request, a check should find the rate limit active."""
         mgr = PolitenessManager()
         mgr._enabled = True
+        mgr._domains["example.com"] = _DomainState(robots_cached_at=time.time())
         mgr.record_request("https://example.com/page")
 
         # Wait a tiny bit so we know the last_request is recent

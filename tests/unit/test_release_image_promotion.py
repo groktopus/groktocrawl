@@ -329,11 +329,21 @@ def test_mainline_overlay_pins_every_default_service_and_requires_all_receipts(
     for service in promotion.IMAGES:
         (tmp_path / service).write_text("sha256:" + "a" * 64)
     services = overlay(tmp_path, promotion.IMAGES)["services"]
-    assert len(services) == 7
+    aliases = {
+        "browser-renderer-svc": "browser-svc",
+        "service-auth-init": "scraper-svc",
+        "flare-renderer-svc": "flare-protected",
+        "flare-control-svc": "flare-control",
+        "flare-control-socket-init": "flare-control",
+    }
+    assert set(services) == (
+        set(promotion.IMAGES) - {"flare-protected", "flare-control"}
+    ) | set(aliases)
     for name, item in services.items():
+        image_service = aliases.get(name, name)
         assert (
             item["image"]
-            == f"ghcr.io/groktopus/groktocrawl-{promotion.IMAGES[name]}@sha256:"
+            == f"ghcr.io/groktopus/groktocrawl-{promotion.IMAGES[image_service]}@sha256:"
             + "a" * 64
         )
     protected = overlay(tmp_path, promotion.IMAGES, protected=True)["services"]

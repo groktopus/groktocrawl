@@ -1,6 +1,7 @@
 """Exercise map with controlled DNS and no network I/O."""
 
 import asyncio
+import socket
 from unittest.mock import AsyncMock
 
 import httpx
@@ -15,7 +16,10 @@ PUBLIC = "93.184.216.34"
 
 
 def answers(*addresses):
-    return [(0, 0, 0, "", (addr, 80)) for addr in addresses]
+    return [
+        (socket.AF_INET6 if ":" in addr else socket.AF_INET, 0, 0, "", (addr, 80))
+        for addr in addresses
+    ]
 
 
 @pytest_asyncio.fixture
@@ -100,7 +104,7 @@ async def test_fixture_scoped(network, monkeypatch, tmp_path):
     with pytest.raises(InvalidRequestError):
         await run("http://test-site:8001")
     pin = tmp_path / "fixture.ip"
-    monkeypatch.setattr("agent.routes.map._FIXTURE_PIN", pin)
+    monkeypatch.setattr("agent.discovery._FIXTURE_PIN", pin)
     with pytest.raises(InvalidRequestError):
         await run("http://test-site:8000")
     pin.write_text("172.18.0.3")
@@ -108,6 +112,20 @@ async def test_fixture_scoped(network, monkeypatch, tmp_path):
         await run("http://test-site:8000")
     pin.write_text("172.18.0.2")
     await run("http://test-site:8000")
+    send.assert_awaited_once()
+
+
+async def test_fixture_grant_does_not_follow_redirect(network, monkeypatch, tmp_path):
+    dns, send = network
+    dns.return_value = answers("172.18.0.2")
+    monkeypatch.setenv("MAP_ALLOW_TEST_SITE", "1")
+    pin = tmp_path / "fixture.ip"
+    pin.write_text("172.18.0.2")
+    monkeypatch.setattr("agent.discovery._FIXTURE_PIN", pin)
+    send.return_value = httpx.Response(302, headers={"location": "/next"})
+
+    with pytest.raises(InvalidRequestError):
+        await run("http://test-site:8000")
     send.assert_awaited_once()
 
 

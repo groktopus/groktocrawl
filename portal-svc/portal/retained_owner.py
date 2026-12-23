@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, Response
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
-from redis.exceptions import RedisError
+from redis.exceptions import OutOfMemoryError, RedisError
 
 from common.portal_owner import (
     BROWSER_SUBJECT_HEADER,
@@ -258,7 +258,10 @@ async def research_session(request: Request) -> Response:
     token = secrets.token_urlsafe(32)
     key = _SESSION_PREFIX + hashlib.sha256(token.encode("ascii")).hexdigest()
     async with _session_store() as store:
-        created = await store.set(key, "1", ex=_TTL_SECONDS, nx=True)
+        try:
+            created = await store.set(key, "1", ex=_TTL_SECONDS, nx=True)
+        except OutOfMemoryError as exc:
+            raise _error(503, "Private browser session storage is at capacity") from exc
     if not created:
         raise _error(503, "Private browser session could not be created")
     response = _status("browser", _TTL_SECONDS)

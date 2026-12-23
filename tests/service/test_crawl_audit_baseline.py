@@ -1,16 +1,28 @@
 """Independent migration fixture. Expectations are fixed before report code."""
 
+import asyncio
 from collections import Counter
+from socket import AF_INET
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
 from agent.crawler import CrawlEngine, CrawlOptions
+from agent.discovery import DiscoveryClient
 
 ROOT = "https://migration.test/"
 TITLE = "Handbook"
 MISSING = "/gone"
 EXPECTED = Counter({"/": 1, "/a": 1, "/b": 1, "/old": 1, "/gone": 1, "/private": 1})
+
+
+@pytest.fixture(autouse=True)
+def discovery_dns(monkeypatch):
+    async def resolve(_loop, host, port, **_kwargs):
+        assert host == "migration.test"
+        return [(AF_INET, 1, 6, "", ("8.8.8.8", port))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", resolve)
 
 
 class Site:
@@ -73,8 +85,8 @@ class Site:
                 **options,
             ),
         )
-        engine._html_client = httpx.AsyncClient(
-            transport=httpx.MockTransport(self.origin), follow_redirects=True
+        engine._html_client = DiscoveryClient(
+            transport=httpx.MockTransport(self.origin)
         )
         try:
             return await engine.run(ROOT)

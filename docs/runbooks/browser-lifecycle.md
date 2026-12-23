@@ -1,6 +1,8 @@
 # Browser lifecycle and admission
 
-`browser-svc` owns each session before the first Playwright startup await. A reservation covers creation, active use, and cleanup, not only visible sessions.
+The browser renderer owns each session before the first Playwright startup await. A reservation covers creation, active use, and cleanup, not only visible sessions.
+
+The `browser-svc` controller forwards browser API calls over a private Unix socket to `browser-renderer-svc`. Standard Compose keeps the controller on the application network at port 8012. The protected overlay uses a private controller Unix socket for agent and scraper calls. Chromium runs in a separate namespace. The renderer firewall permits connections only to the `capture-egress-svc` HTTP proxy on the private capture network. The gateway validates public destinations before dialing and supports origin ports 80 and 443. Chromium still verifies origin TLS. Local HTML fixtures and DOM actions remain supported.
 
 - At most one session starts at a time; a second simultaneous creation fails promptly with HTTP 503 instead of accumulating a queue.
 - At most two sessions may be creating, active, or closing. This conservative ceiling targets the standard 256-task container envelope. Revisit it only with measured browser-process demand and regression/load testing, not by raising the PID limit to mask leaks.
@@ -14,10 +16,10 @@ A new browser previously increased measured container tasks from 7 to 98. Admiss
 
 ## Incomplete cleanup
 
-If a dependency ignores cancellation or resource closure fails, the owner remains quarantined and admission fails closed with `cleanup_incomplete`. This intentionally does not claim that uncertain resources have been reclaimed. Late acquired handles are still closed. Inspect the sanitized health counts, container task count, and service logs; after checking active work, restart only browser-svc using the deployment's canonical Compose configuration. Do not kill unrelated host processes or recreate the stack.
+If a dependency ignores cancellation or resource closure fails, the owner remains quarantined and admission fails closed with `cleanup_incomplete`. Late acquired handles are still closed. Inspect the sanitized health counts, container task count, and service logs. After checking active work, restart `browser-renderer-svc` using the deployment's canonical Compose configuration.
 
 Verify recovery with a temporary browser, execute a script, retrieve content, delete it, and compare task counts with the pre-session baseline. An empty `/browsers` list alone is insufficient evidence. A restart can interrupt live browser sessions, but must not change persistent stores or other service containers.
 
 ## Rollback
 
-Record the current image ID and canonical Compose checksum before deployment. Retain the previous image. Change only browser-svc's image/revision in the canonical deployment, then recreate only that service with `docker compose up -d --no-deps --force-recreate browser-svc`. On a failed create/execute/delete check or unexpected task growth, restore that service's previous image/revision and repeat the same scoped command. No data/schema migration is involved.
+Record the current image IDs and canonical Compose checksum before deployment. Deploy the controller and renderer from the same browser image. Recreate them with `docker compose up -d --wait browser-svc`, including `capture-egress-svc` as a dependency. Confirm create, navigate, execute and delete through the controller. If the gateway was replaced outside Compose and its address changed, recreate `browser-renderer-svc` so it pins the current address. There is no schema migration.

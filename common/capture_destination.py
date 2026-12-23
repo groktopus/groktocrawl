@@ -20,6 +20,10 @@ Dialer = Callable[[IPAddress, int], Awaitable["ConnectedSocket"]]
 
 _HOST_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$", re.IGNORECASE)
 _NUMERIC_HOST = re.compile(r"^[0-9.]+$")
+_PRIVATE_SOURCE_RANGES = tuple(
+    ipaddress.ip_network(block)
+    for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
 
 
 class DestinationError(Exception):
@@ -123,6 +127,14 @@ def parse_authority(authority: str) -> DestinationAuthority:
             if _NUMERIC_HOST.fullmatch(raw_host):
                 raise DestinationDeniedError()
             try:
+                socket.inet_aton(raw_host)
+            except OSError:
+                pass
+            else:
+                # Reject legacy numeric spellings before clients or resolvers
+                # can interpret them differently from ipaddress.
+                raise DestinationDeniedError()
+            try:
                 host = raw_host.removesuffix(".").encode("idna").decode("ascii").lower()
             except UnicodeError as exc:
                 raise DestinationDeniedError() from exc
@@ -152,7 +164,9 @@ def parse_authority(authority: str) -> DestinationAuthority:
     return DestinationAuthority(host=host, port=port, literal=literal)
 
 
-def _canonical_vetted_address(value: str | IPAddress) -> IPAddress:
+def _canonical_vetted_address(
+    value: str | IPAddress, *, allow_private_networks: bool = False
+) -> IPAddress:
     try:
         address = (
             value
@@ -173,6 +187,10 @@ def _canonical_vetted_address(value: str | IPAddress) -> IPAddress:
             "::/96"
         ) or address in ipaddress.ip_network("64:ff9b::/32"):
             raise DestinationDeniedError()
+    if allow_private_networks and any(
+        address in network for network in _PRIVATE_SOURCE_RANGES
+    ):
+        return address
     if (
         not address.is_global
         or address.is_multicast
@@ -288,12 +306,14 @@ async def resolve_and_validate(
     *,
     resolver: Resolver = _system_resolver,
     timeout: float = 2.0,
+    allow_private_networks: bool = False,
 ) -> tuple[DestinationAuthority, list[IPAddress]]:
     """Resolve an authority and vet every answer without opening a socket.
 
     This is suitable for a policy preflight oracle. The eventual proxy request
     must still call :func:`resolve_and_connect`, which repeats resolution and
-    binds the real connection to a vetted numeric peer.
+    binds the real connection to a vetted numeric peer. An explicitly
+    approved private source may accept RFC1918/ULA peers on its first hop.
     """
     if (
         not isinstance(timeout, (int, float))
@@ -318,7 +338,14 @@ async def resolve_and_validate(
             if not answers:
                 raise DestinationResolutionError()
 
-            vetted = [_canonical_vetted_address(answer) for answer in answers]
+            vetted = [
+                _canonical_vetted_address(
+                    answer, allow_private_networks=allow_private_networks
+                )
+                for answer in answers
+            ]
+            if len({address.is_global for address in vetted}) != 1:
+                raise DestinationDeniedError()
             # Deduplicate while preserving resolver order. Every answer must
             # pass policy before any address is attempted.
             unique = list(dict.fromkeys(vetted))

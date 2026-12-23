@@ -21,7 +21,7 @@ def _install_transport(monkeypatch, handler):
     async_client = httpx.AsyncClient
 
     def client_factory(**kwargs):
-        return async_client(transport=transport, **kwargs)
+        return async_client(**{**kwargs, "transport": transport})
 
     monkeypatch.setattr(github_social.httpx, "AsyncClient", client_factory)
 

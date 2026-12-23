@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from portal import retained_owner, retained_proxy
-from redis.exceptions import ConnectionError
+from redis.exceptions import ConnectionError, OutOfMemoryError
 
 from common.portal_owner import (
     BROWSER_SCOPE_PREFIX,
@@ -226,6 +226,56 @@ def test_session_storage_failure_is_not_an_anonymous_session(monkeypatch):
     assert response.status_code == 503
     assert "set-cookie" not in response.headers
     assert "sensitive storage endpoint" not in response.text
+
+
+def test_session_store_capacity_refuses_creation_and_keeps_existing_owner(
+    monkeypatch,
+):
+    ttl_seconds = 90 * 86400
+    session_store = SimpleNamespace(
+        set=AsyncMock(side_effect=[True, OutOfMemoryError("fixture store marker")]),
+        ttl=AsyncMock(return_value=ttl_seconds),
+        delete=AsyncMock(return_value=1),
+    )
+
+    @asynccontextmanager
+    async def connection(*args, **kwargs):
+        yield session_store
+
+    monkeypatch.setenv("GROKTOCRAWL_BUNDLED_RESEARCH", "1")
+    monkeypatch.setattr(
+        retained_owner, "read_secret", lambda *a, **kw: "fixture-owner-for-agent-bridge"
+    )
+    monkeypatch.setattr(retained_owner.Redis, "from_url", connection)
+
+    existing = _client()
+    assert existing.post(_SESSION, headers=_ORIGIN).json() == {
+        "mode": "browser",
+        "expires_in_seconds": ttl_seconds,
+    }
+    response = _client().post(_SESSION, headers=_ORIGIN)
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": "Private browser session storage is at capacity"
+    }
+    assert response.headers["cache-control"] == "private, no-store"
+    assert "set-cookie" not in response.headers
+    assert existing.get(_SESSION).json() == {
+        "mode": "browser",
+        "expires_in_seconds": ttl_seconds,
+    }
+    resumed = existing.post(_SESSION, headers=_ORIGIN)
+    assert resumed.status_code == 200
+    assert "set-cookie" not in resumed.headers
+    assert existing.delete(_SESSION, headers=_ORIGIN).status_code == 204
+    assert session_store.set.await_count == 2
+    session_store.delete.assert_awaited_once_with(
+        session_store.set.await_args_list[0].args[0]
+    )
+    assert all(
+        call.kwargs == {"ex": ttl_seconds, "nx": True}
+        for call in session_store.set.await_args_list
+    )
 
 
 @pytest.mark.parametrize("api_key", ["", "fixture-legacy-api-key"])

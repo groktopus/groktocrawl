@@ -29,6 +29,7 @@ RUNTIME_SERVICES = (
     "agent-svc",
     "scraper-svc",
     "browser-svc",
+    "capture-egress-svc",
     "semantic-svc",
     "portal-svc",
     "parse-svc",
@@ -37,7 +38,7 @@ RUNTIME_SERVICES = (
 
 # Images used by the protected deployment override, validated in the required
 # research-runtime workflow rather than the base Compose service-local lane.
-PROTECTED_IMAGE_SERVICES = ("capture-egress-svc", "flare-control", "flare-protected")
+PROTECTED_IMAGE_SERVICES = ("flare-control", "flare-protected")
 
 # Paths whose change affects every service image.
 _CROSS_CUTTING_PATHS = ("docker-compose.yml",)
@@ -57,6 +58,8 @@ _TWIN_EXACT_PATHS = frozenset(
         ".github/workflows/docker.yml",
         ".github/workflows/runtime.yml",
         "docker-compose.ci.yml",
+        "compose.ci-browser-fixture.yml",
+        "scripts/start-ci-browser-fixture.sh",
         ".github/workflows/live-calibration.yml",
     }
 )

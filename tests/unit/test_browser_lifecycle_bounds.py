@@ -18,6 +18,8 @@ from browser_svc import lifecycle
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch):
+    monkeypatch.setenv("BROWSER_CAPTURE_FIREWALL_READY", "1")
+    monkeypatch.setenv("BROWSER_CAPTURE_PROXY_URL", "http://172.31.254.10:8080")
     monkeypatch.setattr(service, "_sessions", {})
     monkeypatch.setattr(service, "_owners", {})
     monkeypatch.setattr(service, "_shutting_down", False)

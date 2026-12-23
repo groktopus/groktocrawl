@@ -26,12 +26,15 @@ from urllib.parse import urlparse
 
 import httpx
 
+from common.capture_destination import DestinationDeniedError, DestinationError
+from common.source_http import SourceHTTPTransport, parse_source_url
 from common.url import (
     WebhookDestinationDNSRetryableError,
     WebhookDestinationValidationError,
     validate_outbound_webhook_url,
 )
 
+from .models import valid_webhook_events
 from .settings import load_settings
 from .store import _WEBHOOK_STORE_CONTEXT
 
@@ -149,9 +152,12 @@ def build_webhook_intent(
     error: str | None = None,
 ) -> dict | None:
     """Build a persistable webhook record without sending it."""
-    if not webhook_config or not webhook_config.get("url"):
+    if not isinstance(webhook_config, dict) or not webhook_config.get("url"):
         return None
     events_filter = webhook_config.get("events")
+    # A malformed legacy filter must not prevent committing the job status.
+    if not valid_webhook_events(events_filter):
+        return None
     if events_filter and event not in events_filter:
         return None
     url = webhook_config["url"]
@@ -238,20 +244,13 @@ async def deliver_webhook(
         success: Whether the event indicates success (default ``True``).
         error: Error message for failure events (default ``None``).
     """
-    if not webhook_config:
-        return
-
-    url = webhook_config.get("url")
-    if not url:
-        return
-
-    store = _WEBHOOK_STORE_CONTEXT.get()
     intent = build_webhook_intent(
         webhook_config, event, job_id, data, success=success, error=error
     )
     if intent is None:
         return
     outbox_event = intent["event"]
+    store = _WEBHOOK_STORE_CONTEXT.get()
     if store is not None:
         outbox_event = await asyncio.to_thread(
             store.enqueue_webhook, job_id, intent["fingerprint"], outbox_event
@@ -282,6 +281,7 @@ async def deliver_recorded_webhook(
         return "rejected"
     try:
         async with asyncio.timeout(15):
+            parse_source_url(url)
             await asyncio.to_thread(validate_outbound_webhook_url, url)
             actual_headers = {"Content-Type": "application/json", **(headers or {})}
             if headers is None and _webhook_settings.webhook_secret:
@@ -289,7 +289,10 @@ async def deliver_recorded_webhook(
                     f"sha256={_sign_body(body, _webhook_settings.webhook_secret)}"
                 )
             async with httpx.AsyncClient(
-                timeout=TIMEOUT_SECONDS, follow_redirects=False
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=False,
+                transport=SourceHTTPTransport(),
+                trust_env=False,
             ) as client:
                 async with client.stream(
                     "POST", url, content=body, headers=actual_headers
@@ -300,9 +303,9 @@ async def deliver_recorded_webhook(
             return "retry" if status >= 500 or status == 429 else "rejected"
     except WebhookDestinationDNSRetryableError:
         return "retry"
-    except WebhookDestinationValidationError:
+    except (WebhookDestinationValidationError, DestinationDeniedError):
         return "rejected"
-    except (httpx.HTTPError, TimeoutError):
+    except (DestinationError, httpx.HTTPError, TimeoutError):
         return "retry"
 
 
@@ -321,8 +324,12 @@ async def _send_outbox_event(event: dict, job_id: str) -> str:
     headers = event["headers"]
     for attempt in range(1, MAX_RETRIES + 1):
         try:
+            parse_source_url(url)
             async with httpx.AsyncClient(
-                timeout=TIMEOUT_SECONDS, follow_redirects=False
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=False,
+                transport=SourceHTTPTransport(),
+                trust_env=False,
             ) as client:
                 response = await client.post(url, content=body, headers=headers)
             if response.status_code < 500:
@@ -342,6 +349,8 @@ async def _send_outbox_event(event: dict, job_id: str) -> str:
                 job_id,
                 webhook_id,
             )
+        except DestinationDeniedError:
+            return "abandoned"
         except httpx.TimeoutException:
             logger.warning(
                 "Webhook attempt %d/%d timed out for job %s (webhookId=%s)",

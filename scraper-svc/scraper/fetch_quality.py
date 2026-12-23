@@ -18,12 +18,14 @@ import re
 from .barrier import (
     BarrierInfo,  # noqa: F401
     _classify_barrier,
-    _is_bot_challenge,  # noqa: F401
+    _is_bot_challenge,
     _is_substack_redirect,  # noqa: F401
 )
 from .extract import (
     MIN_LOW_YIELD_SOURCE_CHARS,  # noqa: F401  (re-exported; see extract.py)
     VOLUME_YIELD_RATIO_FLOOR,
+    _check_block_page,
+    _check_boilerplate,
     _missing_repeated_content_blocks,
     assess_quality,
     is_low_yield_text,
@@ -153,6 +155,80 @@ def _structural_text_extraction(html: str) -> str:
 
     result = "\n\n".join(parts)
     return result[:10000]
+
+
+def has_page_captcha(url: str, html: str) -> bool:
+    """Distinguish a page challenge from an asset or an embedded form widget."""
+    barrier = _classify_barrier("", url, "", html)
+    if barrier.barrier_type != "captcha":
+        return False
+    if barrier.provider == "datadome":
+        return True
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    if _is_bot_challenge(title, url):
+        return True
+    for asset in soup(["script", "link"]):
+        asset.decompose()
+
+    paragraphs = "\n\n".join(
+        paragraph.get_text(" ", strip=True)
+        for paragraph in soup.find_all("p")
+        if paragraph.find_parent(["form", "header", "nav", "footer", "aside"]) is None
+    )
+    if (
+        _check_boilerplate(paragraphs)[1] != "fail"
+        and _check_block_page(paragraphs)[1] == "pass"
+    ):
+        for form in soup.find_all("form"):
+            fields = form.select(
+                "input:not([type=hidden], [type=submit], [type=reset], "
+                "[type=button], [type=image]), textarea, select"
+            )
+            for field in fields:
+                identifiers = (
+                    " ".join(
+                        str(field.get(attribute) or "") for attribute in ("id", "name")
+                    )
+                    .strip()
+                    .lower()
+                )
+                if "captcha" in identifiers or "turnstile" in identifiers:
+                    continue
+                contact_input = field.name == "input" and str(
+                    field.get("type") or ""
+                ).lower() in {"email", "tel"}
+                if identifiers or contact_input:
+                    form.decompose()
+                    break
+
+    return _classify_barrier("", url, "", str(soup)).barrier_type == "captcha"
+
+
+_LOADING_PLACEHOLDER = re.compile(r"(?:also\s+)?loading(?:\.{3}|…)?", re.IGNORECASE)
+
+
+def has_only_loading_placeholders(html: str, markdown: str) -> bool:
+    """Identify a scripted page whose body only contains headings and loaders."""
+    if not any(
+        _LOADING_PLACEHOLDER.fullmatch(line.strip()) for line in markdown.splitlines()
+    ):
+        return False
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.body is None or soup.find("script") is None:
+        return False
+    for element in soup.body.find_all(
+        ["script", "style", "noscript", "template", "h1", "h2", "h3", "h4", "h5", "h6"]
+    ):
+        element.decompose()
+    text = list(soup.body.stripped_strings)
+    return bool(text) and all(_LOADING_PLACEHOLDER.fullmatch(line) for line in text)
 
 
 def _is_low_yield(markdown: str, html: str | None) -> bool:

@@ -10,8 +10,13 @@ Tests cover:
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import time
 
+import httpx
+import pytest
+from scraper.adapters import substack
 from scraper.adapters.substack import (
     _SUBSTACK_URL_PATTERNS,
     _find_item_by_link,
@@ -56,27 +61,74 @@ def test_does_not_match_non_substack_p_url():
 # ── Vanity domain probe tests ────────────────────────────────────
 
 
-def test_substack_com_domain_returns_true():
-    assert _is_substack_origin("https://gibson.substack.com") is True
+@pytest.mark.asyncio
+async def test_substack_com_domain_returns_true():
+    assert await _is_substack_origin("https://gibson.substack.com") is True
 
 
-def test_substack_com_domain_cached():
+@pytest.mark.asyncio
+async def test_substack_com_domain_cached():
     # Reset cache state
     from scraper.adapters.substack import _VANITY_CACHE
 
     _VANITY_CACHE.clear()
-    result = _is_substack_origin("https://gibson.substack.com")
+    result = await _is_substack_origin("https://gibson.substack.com")
     assert result is True
     # Should be cached
     assert "https://gibson.substack.com" in _VANITY_CACHE
     assert _VANITY_CACHE["https://gibson.substack.com"][1] is True
 
 
-def test_www_substack_com_domain():
+@pytest.mark.asyncio
+async def test_www_substack_com_domain():
     # www.substack.com is a subdomain of substack.com and should be
     # detected as a Substack origin (it serves Substack content)
-    assert _is_substack_origin("https://www.substack.com") is True
+    assert await _is_substack_origin("https://www.substack.com") is True
     # Note: www.substack.com is not a publication, just the main site
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generator", ["Substack", "Other Publisher"])
+async def test_vanity_probe_yields_and_caches_fingerprint(monkeypatch, generator):
+    origin = "https://newsletter.example"
+    monkeypatch.setattr(substack, "_VANITY_CACHE", {})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    event_loop_thread = threading.get_ident()
+    requests = []
+
+    class FeedResponse(httpx.Response):
+        @property
+        def text(self) -> str:
+            assert threading.get_ident() != event_loop_thread
+            return super().text
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url)
+        entered.set()
+        await release.wait()
+        return FeedResponse(200, text=f"<generator>{generator}</generator>")
+
+    monkeypatch.setattr(
+        substack,
+        "source_httpx_client",
+        lambda **kwargs: httpx.AsyncClient(
+            transport=httpx.MockTransport(handler), **kwargs
+        ),
+    )
+    adapter = substack.SubstackAdapter()
+    probe = asyncio.create_task(adapter.can_handle(f"{origin}/p/first"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert await adapter.can_handle("https://fixture.substack.com/p/article")
+        assert not probe.done()
+    finally:
+        release.set()
+        detected = await probe
+
+    assert detected is (generator == "Substack")
+    assert await adapter.can_handle(f"{origin}/p/second") is detected
+    assert requests == [httpx.URL(f"{origin}/feed")]
 
 
 # ── RSS item matching ────────────────────────────────────────────
@@ -247,19 +299,21 @@ def test_html_with_script_style_stripped():
 # ── Vanity domain probe cache expiry ─────────────────────────────
 
 
-def test_vanity_cache_standard_substack():
+@pytest.mark.asyncio
+async def test_vanity_cache_standard_substack():
     from scraper.adapters.substack import _VANITY_CACHE
 
     _VANITY_CACHE.clear()
-    _is_substack_origin("https://test.substack.com")
+    await _is_substack_origin("https://test.substack.com")
     assert _VANITY_CACHE["https://test.substack.com"][1] is True
 
 
-def test_vanity_cache_ttl():
+@pytest.mark.asyncio
+async def test_vanity_cache_ttl():
     from scraper.adapters.substack import _VANITY_CACHE
 
     _VANITY_CACHE.clear()
-    _is_substack_origin("https://test.substack.com")
+    await _is_substack_origin("https://test.substack.com")
     expires_at, value = _VANITY_CACHE["https://test.substack.com"]
     assert expires_at > time.time()
     assert expires_at <= time.time() + 3601

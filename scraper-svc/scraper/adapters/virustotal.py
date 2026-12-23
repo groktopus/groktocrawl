@@ -9,7 +9,9 @@ from __future__ import annotations
 import logging
 import re
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import SourceTransportConfigurationError, source_httpx_client
 from ._helpers import scrape_page
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
@@ -41,6 +43,8 @@ async def _fetch_api(resource_id: str, api_key: str) -> dict | None:
             )
             if resp.status_code == 200:
                 return resp.json().get("data", {}).get("attributes", {})
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("VT API failed for %s: %s", resource_id, exc)
     return None

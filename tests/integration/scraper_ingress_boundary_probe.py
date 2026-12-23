@@ -4,25 +4,30 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 BASE = "http://candidate-scraper-ingress:8010"
-FIXTURE_ORIGIN = os.environ.get("CAPTURE_FIXTURE_ORIGIN", "http://flare-origin.test").rstrip("/")
+FIXTURE_ORIGIN = os.environ.get(
+    "CAPTURE_FIXTURE_ORIGIN", "http://flare-origin.test"
+).rstrip("/")
 FIXTURE_URL = f"{FIXTURE_ORIGIN}/scrape-fixture"
 MAX_RESPONSE_BYTES = 256 * 1024
 BROWSER_SOURCES = frozenset({"playwright", "browser-svc"})
 
 
-def _post_json(path: str, payload: dict, *, timeout: int = 30) -> dict:
+def _post_json(
+    path: str, payload: dict, *, headers: dict[str, str], timeout: int = 30
+) -> dict:
     body = json.dumps(payload, separators=(",", ":")).encode()
     if len(body) > 8192:
         raise RuntimeError("ingress test request exceeded its size bound")
     request = Request(
         f"{BASE}{path}",
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
     with urlopen(request, timeout=timeout) as response:
@@ -67,11 +72,34 @@ def _require_browser_scrape(response: dict) -> None:
         or "INGRESS_SCRAPE_PIPELINE_OK" not in markdown
         or data.get("source") not in BROWSER_SOURCES
     ):
-        raise RuntimeError("POST /scrape force_browser did not traverse browser capture")
+        raise RuntimeError(
+            "POST /scrape force_browser did not traverse browser capture"
+        )
+
+
+def check_denied() -> None:
+    _validate_fixture_origin()
+    for path in ("/scrape", "/scrape/meta"):
+        for headers in ({}, {"X-GroktoCrawl-Service-Token": "invalid-fixture-value"}):
+            try:
+                _post_json(path, {"url": FIXTURE_URL}, headers=headers)
+            except HTTPError as error:
+                if error.code not in (401, 403):
+                    raise RuntimeError(
+                        "unexpected ingress authentication status"
+                    ) from error
+            else:
+                raise RuntimeError("scraper ingress accepted an unauthorized request")
+    print("scraper_http_ingress_denied=pass")
 
 
 def main() -> None:
+    from common.service_auth import service_auth_headers
+
     _validate_fixture_origin()
+    headers = service_auth_headers("scraper")
+    if not headers:
+        raise RuntimeError("scraper fixture credential is unavailable")
     with urlopen(f"{BASE}/health", timeout=5) as response:
         raw_health = response.read(4097)
         if len(raw_health) > 4096:
@@ -82,6 +110,7 @@ def main() -> None:
     scraped = _post_json(
         "/scrape",
         {"url": FIXTURE_URL, "lightweight_only": True, "ignore_robots_txt": True},
+        headers=headers,
     )
     markdown = scraped.get("data", {}).get("markdown", "")
     if (
@@ -94,11 +123,12 @@ def main() -> None:
     browser_scrape = _post_json(
         "/scrape",
         {"url": FIXTURE_URL, "force_browser": True, "ignore_robots_txt": True},
+        headers=headers,
         timeout=75,
     )
     _require_browser_scrape(browser_scrape)
 
-    metadata = _post_json("/scrape/meta", {"url": FIXTURE_URL})
+    metadata = _post_json("/scrape/meta", {"url": FIXTURE_URL}, headers=headers)
     if (
         metadata.get("success") is not True
         or metadata.get("title") != "Protected Ingress Fixture"
@@ -107,7 +137,7 @@ def main() -> None:
     ):
         raise RuntimeError("POST /scrape/meta did not return fixture metadata")
 
-    request = Request(f"{BASE}/admin", method="GET")
+    request = Request(f"{BASE}/admin", headers=headers, method="GET")
     try:
         urlopen(request, timeout=5)
     except HTTPError as error:
@@ -119,4 +149,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--check-denied"]:
+        check_denied()
+    else:
+        main()

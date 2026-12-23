@@ -14,9 +14,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, ConfigDict
 
+from common.capture_destination import DestinationDeniedError, DestinationError
 from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
+from common.service_auth import SERVICE_AUTH_HEADER, service_authorized
 from common.stage_metrics import inc_counter, observe_elapsed
 
 from .browser_recovery import stop_container_recycle
@@ -27,12 +29,15 @@ from .exceptions import (
     CaptchaError,
     DestinationValidationUnavailableError,
     GroktoCrawlError,
-    InvalidRequestError,
+    PrivateURLBlockedError,
+    SourceResponseLimitError,
     UpstreamError,
 )
 from .fetch import _private_destination_error, scrape_public_seed, smart_scrape
 from .meta import fetch_meta_tags
+from .operator_proxy import SourceResponseTooLargeError
 from .process_health import process_capacity
+from .source_http import SourceTransportConfigurationError
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -262,6 +267,22 @@ class ErrorResponse(BaseModel):
     details: list | dict | None = None
 
 
+@app.middleware("http")
+async def require_service_credential(request: Request, call_next):
+    authorized = service_authorized("scraper", request.headers.get(SERVICE_AUTH_HEADER))
+    if not authorized:
+        if request.method == "GET" and request.url.path == "/health":
+            return JSONResponse({"status": "ok"})
+        return JSONResponse(
+            status_code=401,
+            content=ErrorResponse(
+                error="Invalid or missing service credential",
+                error_code="INVALID_SERVICE_CREDENTIAL",
+            ).model_dump(),
+        )
+    return await call_next(request)
+
+
 @app.exception_handler(GroktoCrawlError)
 async def groktocrawl_error_handler(request: Request, exc: GroktoCrawlError):
     return JSONResponse(
@@ -469,6 +490,13 @@ async def scrape(request: ScrapeRequest | PublicSeedRequest):
                 raise DestinationValidationUnavailableError(
                     detail="Source destination validation is temporarily unavailable"
                 )
+            if result.get("error_code") == "PRIVATE_URL_BLOCKED":
+                raise PrivateURLBlockedError(
+                    detail=result["error"],
+                    details={"error_code": "PRIVATE_URL_BLOCKED"},
+                )
+            if result.get("error_code") == "SOURCE_RESPONSE_TOO_LARGE":
+                raise SourceResponseLimitError(detail=result["error"])
             error_details = None
             if result.get("error_code") == "HTTP_STATUS_ERROR":
                 error_details = {"http_status": result.get("http_status")}
@@ -631,7 +659,7 @@ async def scrape_meta(request: ScrapeRequest):
             raise DestinationValidationUnavailableError(
                 detail="Source destination validation is temporarily unavailable"
             )
-        raise InvalidRequestError(
+        raise PrivateURLBlockedError(
             detail=blocked["error"],
             details={"error_code": blocked["error_code"]},
         )
@@ -644,6 +672,16 @@ async def scrape_meta(request: ScrapeRequest):
             og_description=result.get("og_description"),
             url=request.url,
         )
+    except DestinationDeniedError as exc:
+        raise PrivateURLBlockedError(
+            details={"error_code": "PRIVATE_URL_BLOCKED"},
+        ) from exc
+    except SourceResponseTooLargeError as exc:
+        raise SourceResponseLimitError(detail=exc.detail) from exc
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        raise DestinationValidationUnavailableError(
+            detail="Source destination validation is temporarily unavailable"
+        ) from exc
     except Exception as e:
         logger.exception("Meta fetch failed for %s", request.url)
         raise UpstreamError(detail=str(e)) from e

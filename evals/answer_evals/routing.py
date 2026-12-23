@@ -21,7 +21,7 @@ import os
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -34,6 +34,14 @@ SEARCH_BASE_URL = "http://slopsearx-fixture"
 LLM_BASE_URL = "http://llm-fixture"
 SCRAPER_BASE_URL = "http://scraper-fixture"
 FIXTURE_MODEL = "fixture-model"
+
+
+def fixture_retrieval_mode(case: dict) -> Literal["keyword"]:
+    """Admit only retrieval backed by the hermetic search fixture."""
+    if case.get("retrieval_mode", "keyword") != "keyword":
+        raise ValueError("retrieval_mode must be 'keyword' in answer evaluations")
+    return "keyword"
+
 
 # Endpoint-host allowlist preflight (no live egress). Hostnames only.
 ALLOWED_EVAL_HOSTS = frozenset(
@@ -233,7 +241,7 @@ async def run_pipeline(case: dict, runtime: FixtureRuntime) -> dict:
     target = case.get("target", "answer")
     query = case.get("query", "")
     num_sources = int(case.get("num_sources") or 5)
-    retrieval_mode = case.get("retrieval_mode", "keyword")
+    retrieval_mode = fixture_retrieval_mode(case)
     citation_style = (
         CitationStyle.compact
         if case.get("citation_style", "inline") == "compact"
@@ -302,7 +310,7 @@ async def run_pipeline(case: dict, runtime: FixtureRuntime) -> dict:
                     retrieval_mode=retrieval_mode,
                     searxng_url=SEARCH_BASE_URL,
                     scraper_url=runtime.scraper_url,
-                    semantic_url="http://semantic-svc:8003",
+                    semantic_url="",
                     llm_base_url=f"{LLM_BASE_URL}/v1/scenarios/{runtime.llm_scenario}",
                     llm_api_key="",
                     llm_model=FIXTURE_MODEL,

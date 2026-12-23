@@ -18,47 +18,61 @@ OBSERVED = [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capture", ["ok", "changed", "failed"])
+@pytest.mark.parametrize("capture", ["ok", "malformed", "failed"])
 async def test_rendered_selection(monkeypatch, capture):
-    from scraper import captcha, fetch
+    from scraper import fetch
     from scraper import fetch_tiers as tiers
     from scraper.app import ScrapeRequest, scrape
 
-    from tests.unit.test_fetch_tiers_stage_metrics import _install_fakes, _Page
     from tests.unit.test_lightweight_only import _patch_common
 
     _patch_common(monkeypatch, shielded=False)
-    _install_fakes(monkeypatch)
-    monkeypatch.setattr(tiers, "protected_source_mode", lambda: False)
-    monkeypatch.setattr(tiers, "_get_playwright_proxy", lambda: None)
-    monkeypatch.setattr(captcha, "resolve_captcha", AsyncMock(return_value=(None, [])))
-    monkeypatch.setattr(
-        tiers,
-        "html_to_markdown",
-        lambda _: "Useful article about growing plants. " * 30,
-    )
     monkeypatch.setattr(
         fetch, "_private_destination_error", AsyncMock(return_value=None)
     )
-    goto = AsyncMock(return_value=None)
-    monkeypatch.setattr(_Page, "goto", goto)
-    monkeypatch.setattr(_Page, "content", AsyncMock(return_value=HTML))
+    requests = []
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    client.delete = AsyncMock()
 
-    async def evaluate(self, script):
-        if script == tiers._IMAGE_SNAPSHOT:
-            if capture == "failed":
-                raise ValueError
-            return {"html": HTML if capture == "ok" else "changed", "images": OBSERVED}
+    async def post(url, json):
+        requests.append(json)
+        action = json.get("action")
+        result = {"html_length": len(HTML), "http_status": 200, "url": URL}
+        if action == "executeScript":
+            script = json["script"]
+            if script == tiers._IMAGE_SNAPSHOT:
+                if capture == "failed":
+                    return SimpleNamespace(json=lambda: {"success": False})
+                content = {
+                    "html": HTML,
+                    "images": OBSERVED if capture == "ok" else None,
+                }
+            elif script == "document.documentElement.outerHTML":
+                content = HTML
+            else:
+                content = "Useful article about growing plants. " * 30
+            result["script_result"] = content
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"id": "session", "success": True, "result": result},
+        )
 
-    monkeypatch.setattr(_Page, "evaluate", evaluate)
+    client.post = AsyncMock(side_effect=post)
+    monkeypatch.setattr(tiers, "trusted_control_httpx_client", lambda **kwargs: client)
     result = await scrape(
         ScrapeRequest(
             url=URL,
+            force_browser=True,
             scrape_options={"formats": ["markdown", "images"]},
             contents={"extras": {"imageLinks": 1}},
         )
     )
-    goto.assert_awaited_once()
+    assert sum(event.get("action") == "navigate" for event in requests) == 1
+    assert sum(
+        event.get("script") == "document.documentElement.outerHTML"
+        for event in requests
+    ) == int(capture == "failed")
     assert not tiers.capture_images.get()
     data = result.data
     assert data["markdown"].startswith("Useful article")
@@ -75,7 +89,6 @@ async def test_rendered_selection(monkeypatch, capture):
 async def test_isolated_renderer(monkeypatch):
     from scraper import fetch_tiers as tiers
 
-    monkeypatch.setattr(tiers, "protected_source_mode", lambda: True)
     client = MagicMock()
     client.__aenter__.return_value = client
     client.delete = AsyncMock()
@@ -103,6 +116,52 @@ async def test_isolated_renderer(monkeypatch):
         tiers.capture_images.reset(token)
     assert result["_observed_images"] == OBSERVED
     assert result["_image_html"] == HTML
+    client.delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_renderer_preserves_structured_markdown_and_full_html(monkeypatch):
+    from scraper import fetch_tiers as tiers
+
+    html = (
+        "<html><body><!--"
+        + " " * 50_100
+        + "--><article><h1>Rendering Guide</h1>"
+        + "<p>Fixture article with useful details about rendering web pages. "
+        + '<a href="https://example.test/reference">See the reference</a>.</p>'
+        + "</article></body></html>"
+    )
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    client.delete = AsyncMock()
+
+    async def post(url, json):
+        result = {"url": URL, "http_status": 200, "html_length": len(html)}
+        if json.get("action") == "executeScript":
+            result["script_result"] = (
+                html
+                if json["script"] == "document.documentElement.outerHTML"
+                else "Flat article text. " * 30
+            )
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"id": "session", "success": True, "result": result},
+        )
+
+    client.post = AsyncMock(side_effect=post)
+    monkeypatch.setattr(tiers, "trusted_control_httpx_client", lambda **kwargs: client)
+    result = await tiers.fetch_via_playwright(URL)
+
+    assert result["source"] == "browser-svc"
+    assert "# Rendering Guide" in result["markdown"]
+    assert "[See the reference](https://example.test/reference)" in result["markdown"]
+    assert result["raw_html_start"] == html
+    scripts = [
+        call.kwargs["json"]["script"]
+        for call in client.post.await_args_list
+        if call.kwargs["json"].get("action") == "executeScript"
+    ]
+    assert scripts == ["document.documentElement.outerHTML"]
     client.delete.assert_awaited_once()
 
 
@@ -138,6 +197,7 @@ async def test_cache_isolation_and_replay(monkeypatch):
     from agent.models import ScrapeOptions
     from agent.routes.crawl import stream_crawl
 
+    monkeypatch.setattr("agent.crawler.validate_cached_source", AsyncMock())
     cache = CrawlCache()
     entries = {}
     cache.redis = MagicMock()

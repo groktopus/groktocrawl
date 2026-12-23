@@ -9,7 +9,9 @@ from __future__ import annotations
 import logging
 import re
 
-from ..source_http import source_httpx_client
+from common.capture_destination import DestinationError
+
+from ..source_http import SourceTransportConfigurationError, source_httpx_client
 from ._helpers import scrape_page
 from .base import AdapterContext, AdapterError, AdapterResult, SiteAdapter, adapter
 
@@ -47,6 +49,8 @@ async def _fetch_breaches(email: str, api_key: str) -> list[dict] | None:
                 return resp.json()
             if resp.status_code == 404:
                 return []
+    except (DestinationError, SourceTransportConfigurationError):
+        raise
     except Exception as exc:
         logger.debug("HIBP API failed for %s: %s", email, exc)
     return None

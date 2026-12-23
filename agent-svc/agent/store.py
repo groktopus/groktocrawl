@@ -7,12 +7,16 @@ under concurrency (VAL-CONC-042).
 """
 
 import json
+import logging
 import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from redis import Redis
+from redis.exceptions import ResponseError
+
+logger = logging.getLogger(__name__)
 
 _EXECUTION_CONTEXT: ContextVar[tuple[str, str, int] | None] = ContextVar(
     "groktocrawl_job_execution_context", default=None
@@ -202,6 +206,7 @@ class JobStore:
 
     def __init__(self, redis_url: str = "redis://localhost:6379/0"):
         self.redis = Redis.from_url(redis_url, decode_responses=True)
+        self._unreadable_processing_count = 0
 
     def create_job(
         self,
@@ -676,6 +681,7 @@ class JobStore:
     def list_processing_jobs(self, limit: int = 500) -> list[dict]:
         """Return bounded processing records for startup recovery scans."""
         jobs: list[dict] = []
+        malformed = 0
         cursor = 0
         while len(jobs) < limit:
             cursor, keys = self.redis.scan(cursor=cursor, match="job:*:meta", count=100)
@@ -683,16 +689,37 @@ class JobStore:
                 pipe = self.redis.pipeline()
                 for key in keys:
                     pipe.get(key)
-                for raw in pipe.execute():
+                # A single mistyped key must not discard the other results.
+                for key, raw in zip(
+                    keys, pipe.execute(raise_on_error=False), strict=True
+                ):
                     if raw is None:
                         continue
-                    meta = json.loads(raw)
+                    if isinstance(raw, ResponseError):
+                        malformed += 1
+                        continue
+                    try:
+                        meta = json.loads(raw)
+                    except json.JSONDecodeError:
+                        malformed += 1
+                        continue
+                    if (
+                        not isinstance(meta, dict)
+                        or key != f"job:{meta.get('id')}:meta"
+                    ):
+                        malformed += 1
+                        continue
                     if meta.get("status") in ("processing", "retry_scheduled"):
                         jobs.append(meta)
                         if len(jobs) >= limit:
-                            return jobs
+                            break
             if cursor == 0:
                 break
+        if malformed and malformed != self._unreadable_processing_count:
+            logger.warning(
+                "Skipped unreadable job metadata during recovery (count=%d)", malformed
+            )
+        self._unreadable_processing_count = malformed
         return jobs
 
     @staticmethod

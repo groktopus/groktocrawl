@@ -228,7 +228,7 @@ jobs:
             dockerfile: parse-svc/Dockerfile
             image: ghcr.io/groktopus/groktocrawl-parse
           - service: mcp-svc
-            context: mcp-svc
+            context: .
             dockerfile: mcp-svc/Dockerfile
             image: ghcr.io/groktopus/groktocrawl-mcp
           - service: capture-egress-svc
@@ -315,28 +315,9 @@ jobs:
   integration-tests:
     name: Integration Tests
     needs: [changes, build-and-push]
-    # The fork guard (mirroring droid-review.yml) keeps untrusted fork PR code off the
-    # self-hosted runner. This is a best-effort in-workflow control: on `pull_request`
-    # events GitHub runs the workflow from the PR merge ref, so a fork that edits this
-    # file could bypass the guard. The authoritative, non-bypassable control is
-    # platform-level (deny fork PRs to the runner group / require workflow approval for
-    # outside collaborators), which is outside this repo and must be configured there.
-    # See docs/runbooks/self-hosted-runner-fork-protection.md for the exact org-level
-    # remediation steps (currently DEFERRED by maintainer decision; residual risk
-    # accepted) and the `Detect fork PR modifying GitHub workflows` step in the
-    # `changes` job above for the in-repo detection paper trail (#562).
-    #
-    # Null-guard note (corrected 2026-08-24, scrutiny round 1 on #562): loose
-    # equality coerces Null->0 and Boolean false->0, so a plain
-    # `head.repo.fork == false` was TRUE for deleted forks (null) — admitting
-    # exactly the PRs this guard exists to stop onto the self-hosted lane.
-    # Direct expression arithmetic cannot separate null from false (both are 0),
-    # so admission requires the STRING rendering to equal 'false'
-    # (format('{0}', ...) yields 'true'/'false'/'' for null; a missing
-    # head.repo property also renders ''). Deleted forks are therefore
-    # fail-closed OFF the lane.
-    # A merge group has no single PR fork flag. Test it on an ephemeral hosted
-    # runner rather than treating the queue's repository ref as trusted code.
+    # Keep the same-repository PR restriction on the hosted job. Compare the
+    # rendered fork flag because loose equality treats both null and false as
+    # zero. Merge-group candidates are qualified independently of that flag.
     if: >-
       always() && ((github.event_name == 'pull_request' && needs.changes.result == 'success' &&
       needs.changes.outputs.requires_full_runtime == 'true' &&
@@ -344,7 +325,7 @@ jobs:
       (github.event_name == 'merge_group' && needs.changes.result == 'success' &&
       needs.changes.outputs.requires_full_runtime == 'true') ||
       (github.event_name == 'push' && needs.build-and-push.result == 'success'))
-    runs-on: ${{ fromJSON(github.event_name == 'merge_group' && '["ubuntu-latest"]' || '["self-hosted","groktopus","docker"]') }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: read
@@ -352,29 +333,13 @@ jobs:
       group: groktocrawl-integration-${{ github.event_name == 'merge_group' && github.ref || github.repository }}
       cancel-in-progress: false
       queue: max
-    # Host-port deconfliction for the shared self-hosted Docker daemon: co-tenant
-    # compose projects (e.g. grokval copies of this stack) publish the same
-    # default ports, so four consecutive runs failed with
-    # "Bind for 0.0.0.0:8080 failed: port is already allocated". The 18xxx
-    # range is reserved for CI; operator defaults in docker-compose.yml are
-    # unchanged, so every other workflow keeps today's behavior.
-    #
-    # These fixed 18xxx pins are a FALLBACK ONLY: the "Allocate deconflicted host
-    # ports" preflight step below bind-probes candidate /100 blocks at run time
-    # and exports the winning assignments via $GITHUB_ENV, which overrides these
-    # values for every subsequent step (commit 1b26623's static scheme still lost
-    # a run when an unknown co-tenant squatted exactly 18081 while its neighbors
-    # stayed free — any fixed range loses that race on a shared daemon). They are
-    # kept so the job env documents the port map and the stack still starts with
-    # sane defaults if the preflight step is ever removed or bypassed.
+    # The port preflight overrides these CI defaults with an available block.
     env:
       COMPOSE_PROJECT_NAME: groktocrawl-ci-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_FILE: docker-compose.yml:compose.ci-research-inputs.yml
       AGENT_PORT: "18080"
-      SCRAPER_HOST_PORT: "18001"
       SLOPSEARX_HOST_PORT: "18081"
       PORTAL_HOST_PORT: "18082"
-      SEMANTIC_HOST_PORT: "18003"
       LLM_HOST_PORT: "18011"
       TEST_SITE_HOST_PORT: "18005"
       TIER3_HOST_PORT: "18006"
@@ -387,7 +352,6 @@ jobs:
           persist-credentials: false
 
       - name: Configure hosted-runner Docker Hub cache
-        if: github.event_name == 'merge_group'
         run: python3 scripts/configure_ci_dockerhub_mirror.py
 
       - uses: actions/setup-python@v7
@@ -502,18 +466,14 @@ jobs:
           # its manifest lookup; tolerate that and let the build/up steps build
           # the missing image from source instead.
           if [ "$GITHUB_EVENT_NAME" = push ]; then
-            docker compose --profile indexing pull agent-svc portal-svc browser-svc scraper-svc semantic-svc parse-svc mcp-svc || exit 1
+            docker compose --profile indexing pull agent-svc portal-svc browser-svc capture-egress-svc scraper-svc semantic-svc parse-svc mcp-svc || exit 1
           else
             docker compose --profile indexing --profile durable-research pull || true
           fi
         timeout-minutes: 10
 
-      # The self-hosted Docker daemon is shared by concurrent workflows. Both
-      # API services historically used the same mutable agent image tag, so a
-      # fixture rebuild could reassign that tag between the API build and
-      # container creation. Existing containers retain their image ID, but a
-      # later-created service can otherwise pick up the replacement. Give
-      # each run distinct local tags before checkout builds or stack startup.
+      # Use distinct image tags for the main and fixture agent so fixture
+      # builds cannot replace the image selected for the main service.
       - name: Isolate agent CI image tags
         env:
           AFFECTED_SERVICES: ${{ needs.changes.outputs.affected_services }}
@@ -526,7 +486,7 @@ jobs:
               image: groktocrawl-ci/agent:${run_tag}
             agent-svc-fixture:
               image: groktocrawl-ci/agent-fixture:${run_tag}
-            # Tests reach MCP through the Compose network, not the shared host.
+            # Tests reach MCP through the Compose network.
             mcp-svc:
               ports: !reset []
           EOF
@@ -566,15 +526,8 @@ jobs:
           docker compose --profile indexing --profile durable-research build
         timeout-minutes: 30
 
-      # Dynamic host-port allocation for the shared self-hosted Docker daemon.
-      # A fixed range cannot win the race against unknown co-tenants (1b26623's
-      # static 18xxx pins failed when a squatter held exactly 18081 while its
-      # neighbors stayed free), so this step bind-probes candidate blocks at run
-      # time and exports the winning block via $GITHUB_ENV. GITHUB_ENV values
-      # override the job-level env pins above for every subsequent step; compose
-      # interpolates ${VAR:-default} from them and all later steps read the same
-      # names. Fail-closed: if no free /100 block exists in 18000-19900, fail
-      # loudly instead of starting a half-bound stack.
+      # Bind-probe a free port block before starting the stack. Both Compose
+      # and the test steps receive the same assignments via GITHUB_ENV.
       - name: Allocate deconflicted host ports
         run: |
           python3 - <<'PY'
@@ -583,8 +536,6 @@ jobs:
 
           OFFSETS = [
               ("AGENT_PORT", 80),
-              ("SCRAPER_HOST_PORT", 1),
-              ("SEMANTIC_HOST_PORT", 3),
               ("TEST_SITE_HOST_PORT", 5),
               ("TIER3_HOST_PORT", 6),
               ("LLM_HOST_PORT", 11),
@@ -615,8 +566,7 @@ jobs:
           else:
               raise SystemExit(
                   "No free /100 host-port block found in 18000-19900 on the "
-                  "shared Docker host; refusing to start a partially bound "
-                  "stack. Free or identify the co-tenant holding these ranges."
+                  "Docker runner; refusing to start a partially bound stack."
               )
 
           with open(env_file, "a") as handle:
@@ -680,17 +630,41 @@ jobs:
           fi
           echo "agent-svc image ID matches the run-scoped image tag"
 
-      - name: Start test fixtures
+      - name: Verify running browser and capture release image identities
+        if: github.event_name == 'push'
         run: |
-          # Kill any stale llm-svc container, build fresh image, recreate
+          for service in browser-svc browser-renderer-svc capture-egress-svc; do
+            reference=$(python3 -c 'import json, sys; print(json.load(open(".ci-candidate.json"))["services"][sys.argv[1]]["image"])' "$service")
+            expected=$(docker image inspect --format '{{.Id}}' "$reference")
+            container=$(docker compose ps -q "$service")
+            actual=$(docker inspect --format '{{.Image}}' "$container")
+            test "$actual" = "$expected"
+          done
+
+      - name: Verify production capture gateway before fixture routing
+        run: |
+          docker compose exec -T capture-egress-svc python - \
+            < tests/integration/capture_egress_image_probe.py
+
+      - name: Build test fixture images
+        run: |
+          # Keep the uncached dependency install separate from the startup budget.
           docker compose --profile fixture rm -sf llm-svc || true
           docker compose --profile fixture build --no-cache llm-svc
           docker compose --profile fixture build test-site tier3-fixture slopsearx-fixture agent-svc-fixture
+        timeout-minutes: 15
+
+      - name: Start test fixtures
+        run: |
           docker compose --profile fixture up -d --force-recreate llm-svc tier3-fixture test-site slopsearx-fixture agent-svc-fixture
+          bash scripts/start-ci-browser-fixture.sh
           fixture=$(docker compose --profile fixture ps -q test-site)
-          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$fixture")
+          ip=$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$fixture" |
+            python3 -c 'import json, os, sys; print(json.load(sys.stdin)[os.environ["COMPOSE_PROJECT_NAME"] + "_default"]["IPAddress"])')
           test -n "$ip"
-          docker compose exec -T agent-svc python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
+          for service in agent-svc agent-svc-fixture; do
+            docker compose exec -T "$service" python -c 'from pathlib import Path; import sys; Path("/run/map-test-site.ip").write_text(sys.argv[1])' "$ip"
+          done
         timeout-minutes: ${{ github.event_name == 'merge_group' && 15 || 5 }}
 
       - name: Wait for services to be healthy
@@ -718,56 +692,31 @@ jobs:
               raise RuntimeError('Timed out waiting for stack')
           PY
 
-      - name: Wait for semantic-svc
+      - name: Wait for authenticated semantic API
         run: |
-          # First check from host that the API is alive. Quoted heredoc: bash
-          # passes the payload to python verbatim, so the dynamically allocated
-          # port is read from the environment instead of interpolated by the
-          # shell.
-          python3 - <<'PY'
-          import os
-          import time
-          import urllib.error
-          import urllib.request
-
-          url = f"http://localhost:{os.environ['SEMANTIC_HOST_PORT']}/health"
-          deadline = time.time() + 300
-          while time.time() < deadline:
-              try:
-                  r = urllib.request.urlopen(url, timeout=5)
-                  data = r.read().decode()
-                  if r.status == 200 and '"ok"' in data:
-                      print('semantic-svc healthy on host')
-                      break
-              except urllib.error.HTTPError as e:
-                  print(f'  waiting ({e.code})...')
-              except Exception:
-                  pass
-              time.sleep(3)
-          else:
-              raise RuntimeError('Timed out waiting for semantic-svc on host')
-          PY
-          # Verify Qdrant is reachable from inside agent-svc (where tests run).
-          # Service-DNS URL stays literal: no host-port interpolation needed.
           python3 - <<'PY'
           import subprocess
           import time
 
-          deadline = time.time() + 60
-          while time.time() < deadline:
-              r = subprocess.run(
-                  ['docker', 'compose', 'exec', '-T', 'agent-svc',
-                   'python3', '-c',
-                   'import urllib.request; u=urllib.request.urlopen("http://semantic-svc:8003/index/stats", timeout=5); print(u.status)'],
-                  capture_output=True, text=True, timeout=10
+          probe = (
+              'from http.client import HTTPConnection; '
+              'from common.service_auth import service_auth_headers; '
+              'connection = HTTPConnection("semantic-svc", 8003, timeout=5); '
+              'connection.request("GET", "/index/stats", headers=service_auth_headers("semantic")); '
+              'assert connection.getresponse().status == 200'
+          )
+          deadline = time.monotonic() + 300
+          while time.monotonic() < deadline:
+              result = subprocess.run(
+                  ['docker', 'compose', 'exec', '-T', 'agent-svc', 'python3', '-c', probe],
+                  capture_output=True, timeout=10,
               )
-              if r.returncode == 0 and '200' in r.stdout:
-                  print('Qdrant ready from agent-svc')
+              if result.returncode == 0:
+                  print('Authenticated semantic API ready from agent-svc')
                   break
-              print(f'  waiting from agent-svc (rc={r.returncode}): {r.stdout[:80]}')
-              time.sleep(5)
+              time.sleep(3)
           else:
-              raise RuntimeError('Timed out waiting for Qdrant from agent-svc')
+              raise RuntimeError('Timed out waiting for authenticated semantic API')
           PY
 
       - name: Wait for tier3-fixture
@@ -928,6 +877,8 @@ jobs:
           docker cp .github/workflows/fast-tests.yml "$svc":/app/.github/workflows/fast-tests.yml
           docker cp .github/workflows/. "$svc":/app/.github/workflows/
           docker cp docker-compose.ci.yml "$svc":/app/docker-compose.ci.yml
+          docker cp compose.ci-browser-fixture.yml "$svc":/app/compose.ci-browser-fixture.yml
+          docker cp scripts/start-ci-browser-fixture.sh "$svc":/app/scripts/start-ci-browser-fixture.sh
           docker cp compose.ci-research-inputs.yml "$svc":/app/compose.ci-research-inputs.yml
           # Preserve checkout-relative SQL inputs for the seeding contract test.
           docker compose exec -T agent-svc mkdir -p /app/agent-svc/agent/experimental/migrations
@@ -1341,7 +1292,11 @@ jobs:
         if: always()
         run: |
           run_tag="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          trap 'docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" >/dev/null 2>&1 || true; rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"' EXIT
+          cleanup_run_files() {
+            docker image rm "groktocrawl-ci/agent:${run_tag}" "groktocrawl-ci/agent-fixture:${run_tag}" "groktocrawl-ci/capture-fixture-gateway:${run_tag}" >/dev/null 2>&1 || true
+            rm -f "${RUNNER_TEMP}/groktocrawl-postgres-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.password"
+          }
+          trap cleanup_run_files EXIT
           docker rm -f -v "${COMPOSE_PROJECT_NAME}-research-inputs" >/dev/null 2>&1 || true
           # Include every profile started by this job. Omitting fixture (or
           # indexing) leaves those services outside the Compose teardown set;
@@ -1408,7 +1363,7 @@ jobs:
           format('{0}', github.event.pull_request.head.repo.fork) != 'false' &&
           needs.changes.result == 'success'
         run: |-
-          echo "Fork pull request: self-hosted integration skipped for security."
+          echo "Fork pull request: Docker integration skipped for security."
           echo "(Includes deleted forks whose head.repo.fork renders null.)"
 
       - name: Summarize successful runtime validation

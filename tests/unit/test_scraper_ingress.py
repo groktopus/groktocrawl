@@ -20,7 +20,9 @@ _PROBE = importlib.util.module_from_spec(_PROBE_SPEC)
 _PROBE_SPEC.loader.exec_module(_PROBE)
 
 
-def test_ingress_forwards_fixed_api_routes_and_rejects_arbitrary_paths():
+def test_ingress_forwards_fixed_api_routes_and_rejects_arbitrary_paths(
+    scraper_service_headers,
+):
     observed: list[tuple[str, str, bytes]] = []
 
     class Stream(httpx.AsyncByteStream):
@@ -45,6 +47,7 @@ def test_ingress_forwards_fixed_api_routes_and_rejects_arbitrary_paths():
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=ingress.app),
             base_url="http://ingress.internal",
+            headers=scraper_service_headers,
         ) as client:
             accepted = await client.post(
                 "/scrape", json={"url": "https://example.test"}

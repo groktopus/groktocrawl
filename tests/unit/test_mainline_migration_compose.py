@@ -38,6 +38,7 @@ def _load(path: str) -> dict[str, Any]:
 
 BASE = _load("docker-compose.yml")
 PROTECTED = _load("docker-compose.protected.yml")
+PROTECTED_SERVICES = {**BASE["services"], **PROTECTED["services"]}
 
 
 def _env(service: dict[str, Any]) -> dict[str, str]:
@@ -160,7 +161,7 @@ def test_protected_networks_do_not_overlap_and_static_roles_use_expected_segment
                 f"Docker IPAM subnets overlap: {left} and {right}"
             )
 
-    services = PROTECTED["services"]
+    services = PROTECTED_SERVICES
     assert services["scraper-svc"]["networks"] == ["capture_source"]
     assert services["scraper-ingress-svc"]["networks"] == ["scraper_private"]
     assert services["agent-svc"]["networks"] == ["default", "scraper_private"]
@@ -205,7 +206,7 @@ def test_protected_networks_do_not_overlap_and_static_roles_use_expected_segment
 def test_protected_roles_have_required_health_dependencies_and_no_worker_model_secret() -> (
     None
 ):
-    services = PROTECTED["services"]
+    services = PROTECTED_SERVICES
     worker = services["scraper-svc"]
     # The protected entrypoint drops to UID 10001 and then execs its own tini.
     # Leaving the base Compose init enabled would keep an outer root-owned PID 1,
@@ -246,14 +247,10 @@ def test_protected_roles_have_required_health_dependencies_and_no_worker_model_s
     assert worker_env["LLM_CONTROL_SOCKET"] == "/run/scraper-llm/control.sock"
 
 
-def test_protected_capture_publishes_only_ingress_and_preserves_approved_api_ports() -> (
-    None
-):
+def test_private_services_have_no_published_ports_and_public_apis_keep_theirs() -> None:
     base_services = BASE["services"]
     expected_base_ports = {
         "slopsearx": ["${SLOPSEARX_HOST_PORT:-8081}:8080"],
-        "scraper-svc": ["${SCRAPER_HOST_PORT:-8001}:8001"],
-        "semantic-svc": ["${SEMANTIC_HOST_PORT:-8003}:8003"],
         "agent-svc": ["${AGENT_PORT:-8080}:8080"],
         "portal-svc": ["${PORTAL_HOST_PORT:-8082}:8081"],
         "mcp-svc": ["${MCP_PORT:-8002}:8002"],
@@ -261,11 +258,25 @@ def test_protected_capture_publishes_only_ingress_and_preserves_approved_api_por
     for name, ports in expected_base_ports.items():
         assert base_services[name]["ports"] == ports
 
-    overlay_services = PROTECTED["services"]
+    overlay_services = PROTECTED_SERVICES
     assert overlay_services["scraper-svc"]["ports"] == []
-    assert overlay_services["scraper-ingress-svc"]["ports"] == [
-        "${SCRAPER_HOST_PORT:-8001}:8010"
-    ]
+    assert "ports" not in overlay_services["scraper-ingress-svc"]
+    assert all(
+        "ports" not in base_services[service]
+        for service in ("scraper-svc", "semantic-svc")
+    )
+    scaleout = _load("docker-compose.scaleout.yml")["services"]
+    assert "ports" not in scaleout["scraper-gateway"]
+    assert "ports" not in scaleout["scraper-svc"]
+    candidate = _load("compose.experimental-candidate.yml")["services"]
+    assert all(
+        "ports" not in candidate[service]
+        for service in (
+            "candidate-scraper",
+            "candidate-scraper-ingress",
+            "candidate-semantic",
+        )
+    )
     for name in (
         "scraper-socket-init",
         "scraper-state-control",
@@ -333,3 +344,42 @@ def test_automatic_ddl_requires_bundled_database_or_operator_opt_in():
             },
         )
         assert result.stdout.strip() == expected
+
+
+def test_service_credentials_are_scoped_to_trusted_callers():
+    services = BASE["services"]
+    init = services["service-auth-init"]
+    assert init["network_mode"] == "none"
+    assert init["image"] == services["scraper-svc"]["image"]
+    assert _load("docker-compose.ci.yml")["services"]["service-auth-init"]["image"] == (
+        "groktocrawl-x-ci/scraper-svc:checkout"
+    )
+
+    def auth_mounts(service: dict[str, Any]) -> set[str]:
+        return {
+            mount
+            for mount in service.get("volumes", [])
+            if ":/run/service-auth/" in mount
+        }
+
+    scraper = "scraper_service_auth:/run/service-auth/scraper:ro"
+    semantic = "semantic_service_auth:/run/service-auth/semantic:ro"
+    assert auth_mounts(services["scraper-svc"]) == {scraper}
+    assert auth_mounts(services["semantic-svc"]) == {semantic}
+    assert auth_mounts(services["agent-svc"]) == {scraper, semantic}
+    assert auth_mounts(services["agent-svc-fixture"]) == {scraper, semantic}
+    assert auth_mounts(services["browser-renderer-svc"]) == set()
+
+    protected = PROTECTED["services"]
+    assert auth_mounts(protected["scraper-svc"]) == {scraper}
+    assert auth_mounts(protected["scraper-ingress-svc"]) == {scraper}
+
+    candidate = _load("compose.experimental-candidate.yml")["services"]
+    assert auth_mounts(candidate["candidate-agent"]) == {
+        "candidate_" + scraper,
+        "candidate_" + semantic,
+    }
+    assert auth_mounts(candidate["candidate-scraper-ingress"]) == {
+        "candidate_" + scraper
+    }
+    assert auth_mounts(candidate["candidate-browser-renderer"]) == set()
