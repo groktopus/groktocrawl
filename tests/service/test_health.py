@@ -7,7 +7,6 @@ import pytest
 
 
 @pytest.mark.asyncio
-@pytest.mark.asyncio
 @pytest.mark.parametrize("auth_enabled", [False, True])
 async def test_health_details_require_successful_authentication(
     monkeypatch, auth_enabled
@@ -60,7 +59,6 @@ async def test_health_details_require_successful_authentication(
             }
 
 
-@pytest.mark.asyncio
 @pytest.mark.asyncio
 @pytest.mark.parametrize("auth_enabled", [False, True])
 async def test_metrics_use_route_templates_and_enforce_configured_auth(
