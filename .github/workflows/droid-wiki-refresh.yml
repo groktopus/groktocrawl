@@ -47,10 +47,37 @@ jobs:
       - name: Install Factory Droid
         run: curl -fsSL https://app.factory.ai/cli | sh
 
+      - name: Configure Nous Portal model
+        run: |
+          mkdir -p "$HOME/.factory"
+          cat > "$HOME/.factory/settings.json" <<'EOF'
+          {
+            "customModels": [
+              {
+                "model": "openai/gpt-6-luna",
+                "displayName": "Nous-GPT-6-Luna",
+                "baseUrl": "https://inference-api.nousresearch.com/v1",
+                "apiKey": "${NOUS_API_KEY}",
+                "provider": "generic-chat-completion-api",
+                "noImageSupport": true,
+                "extraArgs": {
+                  "reasoning_effort": "none"
+                }
+              }
+            ]
+          }
+          EOF
+
       - name: Generate wiki
-        run: droid exec --model gpt-6.2-sol --auto high "/wiki"
+        run: |
+          if [ -z "$NOUS_API_KEY" ]; then
+            echo "::error::Set NOUS_API_KEY to generate the wiki with Nous Portal."
+            exit 1
+          fi
+          droid exec --model "custom:Nous-GPT-6-Luna-0" --reasoning-effort none --auto high "/wiki"
         env:
           FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
+          NOUS_API_KEY: ${{ secrets.NOUS_API_KEY }}
 
       - name: Hand the wiki to the publish job
         # Branch runs only: a pull_request run checks out a merge commit that
