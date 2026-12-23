@@ -2,6 +2,31 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## [1.2.4](https://github.com/groktopus/groktocrawl/compare/v1.2.3...v1.2.4) (2026-12-23)
+
+
+### Bug Fixes
+
+* **build:** disable Node JIT during emulated ARM64 Playwright installation ([#927](https://github.com/groktopus/groktocrawl/issues/927)) ([9ae06dc](https://github.com/groktopus/groktocrawl/commit/9ae06dc995126ed0c025af043f5a32b1c743e437))
+* **ci:** validate main merge queue candidates ([#901](https://github.com/groktopus/groktocrawl/issues/901)) ([807a360](https://github.com/groktopus/groktocrawl/commit/807a36051f6fee8cb99a989e5b56db0bff22184f))
+* **deps:** upgrade AnyIO to 4.14.2 ([#895](https://github.com/groktopus/groktocrawl/issues/895)) ([6324c31](https://github.com/groktopus/groktocrawl/commit/6324c31c7dab633f76a6c33ff89a18132571e389))
+* **deps:** upgrade certifi to 2026.10.19 (CVE-2026-144304) ([#894](https://github.com/groktopus/groktocrawl/issues/894)) ([b2bf55b](https://github.com/groktopus/groktocrawl/commit/b2bf55bd2aacaa6cf4254098753a95e7aa65aa7c))
+* **deps:** upgrade filelock to 4.3.0 ([#899](https://github.com/groktopus/groktocrawl/issues/899)) ([07e6b63](https://github.com/groktopus/groktocrawl/commit/07e6b63e194610fa2beaa5e89d5b29995abf6e06))
+* **deps:** upgrade h2 to 4.4.1 (CVE-2026-71554) ([#906](https://github.com/groktopus/groktocrawl/issues/906)) ([9c27142](https://github.com/groktopus/groktocrawl/commit/9c2714298e4912f66144631d56520c3675008955))
+* **deps:** upgrade lxml-html-clean to 0.4.7 ([#905](https://github.com/groktopus/groktocrawl/issues/905)) ([67895b8](https://github.com/groktopus/groktocrawl/commit/67895b8b7ff6f4946f062a7ef145a0c5e1edb546))
+* **deps:** upgrade MCP SDK to 1.30.0 ([#896](https://github.com/groktopus/groktocrawl/issues/896)) ([01ff9c6](https://github.com/groktopus/groktocrawl/commit/01ff9c65f14e50915df71db5d2391933f7028697))
+* **deps:** upgrade Pillow to 13.0.0 ([#897](https://github.com/groktopus/groktocrawl/issues/897)) ([483cd79](https://github.com/groktopus/groktocrawl/commit/483cd7979e6e5c9fe6df2d8177ef0a836c9553d6))
+* **deps:** upgrade pypdf to 7.2.0 (CVE-2026-150312) ([#893](https://github.com/groktopus/groktocrawl/issues/893)) ([7b1671b](https://github.com/groktopus/groktocrawl/commit/7b1671bc0b7629cf46776b9a4049dc7905e4fc85))
+* **deps:** upgrade soupsieve to 4.0.1 (CVE-2026-126190) ([#898](https://github.com/groktopus/groktocrawl/issues/898)) ([a47feea](https://github.com/groktopus/groktocrawl/commit/a47feeaa1fd8fe3674990c46a9be0d40fba2c5e5))
+* **deps:** upgrade transformers to 5.25.0 (CVE-2026-145808) ([#900](https://github.com/groktopus/groktocrawl/issues/900)) ([2a044bf](https://github.com/groktopus/groktocrawl/commit/2a044bf12962c51a821981f15b786dfa96bb83c8))
+* **deps:** upgrade urllib3 to 2.8.0 ([#892](https://github.com/groktopus/groktocrawl/issues/892)) ([6aab7e9](https://github.com/groktopus/groktocrawl/commit/6aab7e99facdb0f0a658a080c95ee9cd0af03347))
+* **security:** enforce destination and service access policies and bound resource use ([#914](https://github.com/groktopus/groktocrawl/issues/914)) ([8e969a7](https://github.com/groktopus/groktocrawl/commit/8e969a762229fd09ab5d02b696e952620782d633))
+
+
+### CI/CD
+
+* add Droid Wiki refresh action ([#911](https://github.com/groktopus/groktocrawl/issues/911)) ([b1c9262](https://github.com/groktopus/groktocrawl/commit/b1c9262a278ed5ae6041ba6a8f3cc0f57665cd74))
+
 ## [1.2.3](https://github.com/groktopus/groktocrawl/compare/v1.2.2...v1.2.3) (2026-12-21)
 
 
