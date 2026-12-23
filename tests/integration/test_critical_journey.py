@@ -19,15 +19,14 @@ def _payload(response: httpx.Response) -> dict:
 
 
 def test_stack_readiness():
-    """stack readiness: the agent health endpoint reports an ok status."""
+    """The public readiness endpoint reports aggregate health."""
     response = httpx.get(AGENT + "/health", timeout=30)
     assert response.status_code == 200, (
         f"stack readiness returned {response.status_code}: {response.text[:500]}"
     )
     payload = _payload(response)
     assert payload.get("status") == "ok", f"stack readiness payload: {payload}"
-    assert payload.get("runtime", {}).get("model")
-    assert payload.get("runtime", {}).get("revision")
+    assert set(payload) <= {"status", "security"}, "Public readiness exposed details"
     print("stack readiness: status=ok")
 
 

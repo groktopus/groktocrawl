@@ -16,6 +16,7 @@ async def test_health_details_require_successful_authentication(
     monkeypatch.setattr(application, "AUTH_ENABLED", auth_enabled)
     monkeypatch.setattr(auth, "AUTH_ENABLED", auth_enabled)
     monkeypatch.setattr(auth, "API_KEY", "health-fixture-key")
+    monkeypatch.setenv("GROKTOCRAWL_REVISION", "fixture-revision")
     monkeypatch.setattr(
         application,
         "check_all",
@@ -29,6 +30,7 @@ async def test_health_details_require_successful_authentication(
         ),
     )
     api = application.create_app()
+    api.state.llm_model = "fixture-model"
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=api), base_url="http://api.test"
     ) as client:
@@ -49,6 +51,11 @@ async def test_health_details_require_successful_authentication(
         assert ("checks" in authorized.json()) is auth_enabled
         assert ("runtime" in authorized.json()) is auth_enabled
         assert ("diagnostic-fixture" in authorized.text) is auth_enabled
+        if auth_enabled:
+            assert authorized.json()["runtime"] == {
+                "model": "fixture-model",
+                "revision": "fixture-revision",
+            }
 
 
 @pytest.mark.parametrize("auth_enabled", [False, True])

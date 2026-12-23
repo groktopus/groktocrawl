@@ -60,6 +60,16 @@ def test_workflow_qualifies_production_before_enabling_fixture_routing(
     steps = [step for step in job["steps"] if "name" in step]
     positions = {step["name"]: index for index, step in enumerate(steps)}
     assert positions[production_probe] < positions[fixture_step]
+    captcha_probe = "Run CAPTCHA runtime probe"
+    assert (
+        positions[fixture_step]
+        < positions["Critical journey smoke"]
+        < positions[captcha_probe]
+    )
+    assert steps[positions[captcha_probe]]["run"] == (
+        "docker compose exec -T scraper-svc python -"
+        " < tests/integration/captcha_runtime_probe.py"
+    )
     probe = steps[positions[production_probe]]["run"]
     assert "capture-egress-svc" in probe
     assert "capture-fixture-gateway" not in probe
