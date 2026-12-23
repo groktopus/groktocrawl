@@ -93,6 +93,7 @@ We thank the following individuals for their responsible disclosures:
 - **Putri Laila** reported unbounded sitemap decompression and independently
   reported redirect and sitemap destination issues.
 - **Flavaflap** independently reported scraper redirect handling and browser
-  navigation risks.
+  navigation risks. Flavaflap also reported disclosure of page metadata
+  through crawl audits after redirects.
 - **Alfa Haedar Ali** independently reported redirects on the scraper and
   metadata endpoints and direct exposure of the scraper service.

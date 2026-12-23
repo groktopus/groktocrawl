@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import httpx
 import pytest
 from agent import llmstxt, monitor, webhook
+from agent.crawl_audit import Evidence
 from agent.crawler import CrawlEngine, CrawlOptions, fetch_html
 from agent.discovery import DiscoveryClient
 from agent.scraper_client import ScraperClient
@@ -252,6 +253,75 @@ async def test_crawl_preserves_scraped_page_when_discovery_is_denied(network):
         "site.test",
         "denied.test",
     ]
+
+
+async def test_crawl_audit_preserves_public_evidence_when_child_redirect_is_denied(
+    network,
+):
+    dns, send = network
+    root = "https://site.test/"
+    child = root + "child"
+    denied = "https://denied.test/withheld-destination"
+    restricted_title = "WITHHELD_REDIRECT_METADATA"
+    dns.side_effect = [
+        dns_records(PUBLIC),
+        dns_records(PUBLIC),
+        DestinationDeniedError(),
+    ]
+    send.side_effect = [
+        httpx.Response(
+            200,
+            text='<title>Public root</title><h1>Public heading</h1><a href="/child">Child</a>',
+        ),
+        httpx.Response(
+            302,
+            headers={"Location": denied},
+            text=f"<title>{restricted_title}</title>",
+        ),
+    ]
+    scraper = AsyncMock()
+    scraper.scrape.side_effect = [
+        {"success": True, "data": {"markdown": "Root scrape"}},
+        {"success": True, "data": {"markdown": "Child scrape"}},
+    ]
+    engine = CrawlEngine(
+        scraper,
+        options=CrawlOptions(audit=True, sitemap_mode="skip", max_concurrency=1),
+    )
+
+    result = await engine.run(root)
+
+    assert [page["url"] for page in result.pages] == [root, child]
+    assert [call.args[0] for call in dns.await_args_list] == [
+        "site.test",
+        "site.test",
+        "denied.test",
+    ]
+    assert [
+        (call.args[0].headers["Host"], call.args[0].url.path)
+        for call in send.await_args_list
+    ] == [
+        ("site.test", "/"),
+        ("site.test", "/child"),
+    ]
+
+    assert result.audit is not None
+    assert "denied.test" not in result.audit
+    assert "withheld-destination" not in result.audit
+    assert restricted_title not in result.audit
+    rows = {row.url: row for row in Evidence.model_validate_json(result.audit).pages}
+    assert set(rows) == {root, child}
+    assert rows[root].status == 200
+    assert rows[root].metadata_source == "discovery"
+    assert rows[root].title == "Public root"
+    assert [heading.text for heading in rows[root].headings] == ["Public heading"]
+    assert [link.url for link in rows[root].links] == [child]
+    assert rows[child].outcome == "retained"
+    assert rows[child].status is None
+    assert rows[child].final_url is None
+    assert rows[child].redirects is None
+    assert rows[child].metadata_source is None
+    assert rows[child].omissions == ["markup_unavailable"]
 
 
 async def test_cancelled_sitemap_discovery_closes_client(network):
