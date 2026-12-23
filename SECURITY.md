@@ -88,6 +88,9 @@ We thank the following individuals for their responsible disclosures:
   highlighted destination validation and diagnostic data concerns.
 - **Nyxrowen** — Reported excessive batch worker allocation, redirect
   handling, unauthenticated service exposure, semantic migration target
-  selection and sitemap request amplification.
+  selection, sitemap request amplification, webhook event validation and
+  implicit download overwrites.
 - **Putri Laila** reported unbounded sitemap decompression and independently
   reported redirect and sitemap destination issues.
+- **Flavaflap** independently reported scraper redirect handling and browser
+  navigation risks.
