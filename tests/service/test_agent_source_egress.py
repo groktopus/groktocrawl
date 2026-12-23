@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+import pytest_asyncio
 from agent import llmstxt, monitor, webhook
 from agent.crawl_audit import Evidence
 from agent.crawler import CrawlEngine, CrawlOptions, fetch_html
@@ -29,7 +30,7 @@ def dns_records(*addresses):
     ]
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def network(monkeypatch):
     public_answer = dns_records(PUBLIC)
     dns = AsyncMock(return_value=public_answer)

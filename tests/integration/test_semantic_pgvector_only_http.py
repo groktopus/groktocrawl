@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -16,6 +17,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from common.service_auth import service_auth_headers
 from tests.outcome_governance import governed_skip
 
 
@@ -127,7 +129,7 @@ def _semantic_server(
             deadline = time.monotonic() + 30
             last_error: Exception | None = None
             ready = False
-            with httpx.Client(timeout=2.0) as client:
+            with httpx.Client(timeout=2.0, trust_env=False) as client:
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         break
@@ -176,7 +178,9 @@ def _delete_test_rows(dsn: str, urls: list[str]) -> None:
 
 
 @pytest.mark.enable_socket
-def test_semantic_pgvector_only_http_without_qdrant(tmp_path: Path) -> None:
+def test_semantic_pgvector_only_http_without_qdrant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Exercise service startup, indexing, search, stats, delete, and restart."""
     dsn = os.getenv("PGVECTOR_SEMANTIC_TEST_DSN", "").strip()
     if not dsn:
@@ -192,6 +196,12 @@ def test_semantic_pgvector_only_http_without_qdrant(tmp_path: Path) -> None:
     launcher = tmp_path / "semantic_http_server.py"
     server_log = tmp_path / "semantic_http_server.log"
     _server_launcher(launcher)
+    token_file = tmp_path / "semantic-service-token"
+    token_file.touch(mode=0o600)
+    token_file.write_text(secrets.token_hex(32), encoding="ascii")
+    monkeypatch.setenv("SEMANTIC_SERVICE_TOKEN_FILE", str(token_file))
+    headers = service_auth_headers("semantic")
+    assert headers, "the test semantic service credential was not loaded"
 
     run_id = uuid.uuid4().hex
     active_model = f"pgvector-http-{run_id}"
@@ -215,8 +225,15 @@ def test_semantic_pgvector_only_http_without_qdrant(tmp_path: Path) -> None:
                 dsn=dsn,
                 active_model=active_model,
             ) as base_url,
-            httpx.Client(base_url=base_url, timeout=10.0) as client,
+            httpx.Client(
+                base_url=base_url, headers=headers, timeout=10.0, trust_env=False
+            ) as client,
         ):
+            with httpx.Client(
+                base_url=base_url, timeout=10.0, trust_env=False
+            ) as public:
+                assert public.get("/health").json() == {"status": "ok"}
+                assert public.get("/index/stats").status_code == 401
             health = client.get("/health")
             assert health.status_code == 200, health.text
             assert health.json() == {
@@ -277,7 +294,9 @@ def test_semantic_pgvector_only_http_without_qdrant(tmp_path: Path) -> None:
                 dsn=dsn,
                 active_model=active_model,
             ) as base_url,
-            httpx.Client(base_url=base_url, timeout=10.0) as client,
+            httpx.Client(
+                base_url=base_url, headers=headers, timeout=10.0, trust_env=False
+            ) as client,
         ):
             health = client.get("/health")
             assert health.status_code == 200, health.text

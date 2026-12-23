@@ -85,7 +85,7 @@ def _scrape_github_probe(url: str, label: str) -> tuple[str, str, int, str]:
 def test_github_probe_rejects_malformed_success_payload(monkeypatch):
     """A successful response still requires the scraper payload contract."""
     monkeypatch.setattr(
-        httpx,
+        SCRAPER_HTTP,
         "post",
         lambda *args, **kwargs: httpx.Response(
             200, json={"success": True, "data": {"markdown": "content"}}

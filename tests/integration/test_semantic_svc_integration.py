@@ -593,19 +593,28 @@ class TestMigration:
             "complete",
         )
 
-    def test_migration_start_without_target_vector_fails(self):
-        """POST /index/migrate/start without pre-configured named vector returns 400."""
+    def test_migration_start_without_authorized_target_fails(self):
+        """The running service refuses a migration without operator approval."""
         skip_if_not_running()
-        # This test verifies that starting migration requires the target
-        # named vector to exist in the collection. Since we can't add
-        # named vectors post-creation, this should fail with 400.
+        status_url = f"{SEMANTIC}/index/migrate/status"
+        before = SEMANTIC_HTTP.get(status_url, timeout=30)
+        assert before.status_code == 200, before.text
         resp = SEMANTIC_HTTP.post(
             f"{SEMANTIC}/index/migrate/start",
-            json={"target_model": "BAAI/bge-m4", "target_dim": 1024},
+            json={
+                "target_model": "fixture-unapproved/embedding",
+                "target_dim": 1024,
+            },
             timeout=30,
         )
-        assert resp.status_code == 400
-        assert "Target named vector" in resp.text or "named vector" in resp.text.lower()
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] in {
+            "Embedding migration targets are not configured",
+            "Embedding migration target model and dimension are not authorized",
+        }
+        after = SEMANTIC_HTTP.get(status_url, timeout=30)
+        assert after.status_code == 200, after.text
+        assert after.json() == before.json()
 
     def test_cutover_without_migration(self):
         """POST /index/migrate/cutover when no migration is running returns 409."""

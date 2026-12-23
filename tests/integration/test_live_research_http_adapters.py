@@ -969,22 +969,36 @@ async def test_live_search_failure_is_not_reported_as_success(
         )
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("successful", [True, False])
-@pytest.mark.parametrize("endpoint", ["runs", "followup"])
-async def test_real_http_terminal_callback_has_stable_identity_and_status(
-    durable_apps, provider_twin, monkeypatch, successful, endpoint
-):
+@pytest.fixture
+def terminal_callback_url(monkeypatch, provider_twin):
     from agent import webhook
-    from agent.experimental.research_notifications import deliver_notifications
 
-    apps, _, _, ledgers, _, cleanup_research_ids, _ = durable_apps
-    destination = provider_twin.base_url + "/callback"
+    from common import source_http
+
+    local_url = httpx.URL(provider_twin.base_url + "/callback")
+    public_url = local_url.copy_with(host="callback.test")
+    pinned_url = public_url.copy_with(host="8.8.8.8")
+    destination = str(public_url)
+    resolve_and_validate = source_http.resolve_and_validate
 
     def local_test_destination(url):
-        # This test-only allowlist admits exactly the controlled loopback twin.
-        # The production destination policy is separately tested unchanged.
         assert url in {destination, destination + "?rotation=1"}
+
+    async def resolve_fixture(host, port):
+        assert (host, port) == (public_url.host, public_url.port)
+        return [pinned_url.host]
+
+    async def validate_fixture(authority):
+        return await resolve_and_validate(authority, resolver=resolve_fixture)
+
+    class CallbackTwinWire(httpx.AsyncHTTPTransport):
+        async def handle_async_request(self, request):
+            # The guarded transport must pin the request before it reaches
+            # this test-only wire. Connect only to the controlled HTTP twin.
+            assert request.url == pinned_url
+            assert request.headers["host"] == public_url.netloc.decode("ascii")
+            request.url = local_url
+            return await super().handle_async_request(request)
 
     monkeypatch.setattr(
         experimental, "validate_outbound_webhook_url", local_test_destination
@@ -992,6 +1006,27 @@ async def test_real_http_terminal_callback_has_stable_identity_and_status(
     monkeypatch.setattr(
         webhook, "validate_outbound_webhook_url", local_test_destination
     )
+    monkeypatch.setattr(source_http, "resolve_and_validate", validate_fixture)
+    monkeypatch.setattr(
+        webhook,
+        "SourceHTTPTransport",
+        lambda: source_http.SourceHTTPTransport(
+            transport=CallbackTwinWire(trust_env=False)
+        ),
+    )
+    return destination
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successful", [True, False])
+@pytest.mark.parametrize("endpoint", ["runs", "followup"])
+async def test_real_http_terminal_callback_has_stable_identity_and_status(
+    durable_apps, provider_twin, terminal_callback_url, successful, endpoint
+):
+    from agent.experimental.research_notifications import deliver_notifications
+
+    apps, _, _, ledgers, _, cleanup_research_ids, _ = durable_apps
+    destination = terminal_callback_url
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=apps[0]),
         base_url="http://acceptance",

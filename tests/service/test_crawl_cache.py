@@ -133,6 +133,7 @@ class TestCacheLifecycle:
         assert entry is not None  # Entry is stored, just expires fast
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "change,robots_options",
     [
@@ -202,6 +203,7 @@ async def test_crawl_cache_separates_response_options_on_reads_and_writes(
     )
 
 
+@pytest.mark.asyncio
 async def test_cache_only_does_not_read_entries_without_option_identity(
     cache, mock_redis
 ):

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 from agent import webhook
 
 from common.url import (
@@ -17,7 +18,7 @@ from common.url import (
 )
 
 
-@pytest.fixture(autouse=True)
+@pytest_asyncio.fixture(autouse=True)
 async def public_dns(monkeypatch):
     monkeypatch.setattr(
         asyncio.get_running_loop(),
@@ -122,7 +123,13 @@ async def test_receiver_response_body_is_never_downloaded(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("body", ["not-bytes", b"x" * 1_048_577])
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("not-bytes", id="non-bytes"),
+        pytest.param(b"x" * 1_048_577, id="oversize"),
+    ],
+)
 async def test_invalid_recorded_body_is_rejected_before_destination_lookup(
     monkeypatch, body
 ):

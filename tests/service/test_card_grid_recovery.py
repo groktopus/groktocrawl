@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import pytest_asyncio
 
 SCRAPER_SVC = Path(__file__).resolve().parents[2] / "scraper-svc"
 if str(SCRAPER_SVC) not in sys.path:
@@ -599,7 +600,7 @@ def test_yield_floor_constants_reexported_from_extract():
 # ── VAL-YIELD-008: shared consumers aligned ──────────────────────
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def guarded_adapter_transport(monkeypatch):
     monkeypatch.delenv("SCRAPER_CAPTURE_EGRESS_PROXY_URL", raising=False)
     dns = AsyncMock(return_value=[(socket.AF_INET, 1, 6, "", ("8.8.8.8", 443))])

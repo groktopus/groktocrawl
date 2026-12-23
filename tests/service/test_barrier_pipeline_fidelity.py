@@ -147,6 +147,12 @@ async def _scraper_loopback_settings(monkeypatch):
         fetch_mod._settings, "scraper_private_url_allowlist", "127.0.0.1"
     )
     allow_loopback_fixture_peer(monkeypatch)
+    # This fixture is local to the pytest process. The controller in the
+    # integration stack cannot reach it and would replace the simulated
+    # recovery exhaustion with a destination refusal.
+    monkeypatch.setattr(
+        fetch_mod, "_fetch_via_browser_svc", AsyncMock(return_value=None)
+    )
     monkeypatch.setattr(cache_mod._settings, "valkey_host", "127.0.0.1")
 
     # Fresh cache-client singleton per test; connection to the dead port
@@ -307,7 +313,6 @@ class TestSmartScrapeOverServedFixture:
 
         monkeypatch.setattr(fetch, "fetch_via_playwright", blocked_browser)
         monkeypatch.setattr(fetch, "fetch_via_flaresolverr", unavailable)
-        monkeypatch.setattr(fetch, "_fetch_via_browser_svc", unavailable)
         result = await fetch.smart_scrape(served_challenge_url)
 
         assert browser_calls == [served_challenge_url]
