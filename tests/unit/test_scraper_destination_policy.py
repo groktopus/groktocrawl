@@ -346,6 +346,71 @@ async def test_static_article_remains_available_with_incidental_captcha(
     render.assert_not_awaited()
 
 
+@pytest.mark.parametrize("lightweight_only", [False, True])
+@pytest.mark.parametrize(
+    "email",
+    ['<input type="email" id="contact-email">', '<input type="email">'],
+    ids=["id-only", "unlabeled"],
+)
+@pytest.mark.asyncio
+async def test_static_article_with_contact_form_in_aside(
+    isolated_source, monkeypatch, lightweight_only, email
+):
+    url = "https://origin.example/article"
+    article = (
+        "Check sprinkler nozzles for grit at the start of each season. "
+        "Remove the screen and rinse it before reinstalling the nozzle."
+    )
+    isolated_source.routes["GET", url] = (200, {"content-type": "text/html"})
+    isolated_source.bodies["GET", url] = (
+        f"<html><body><article><h1>Sprinkler maintenance</h1><p>{article}</p></article>"
+        f'<aside><form>{email}<div class="h-captcha">'
+        '<textarea id="h-captcha-response" name="response"></textarea></div>'
+        "<button>Send message</button></form></aside></body></html>"
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
+    render = AsyncMock()
+    monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+
+    result = await fetch.smart_scrape(url, lightweight_only=lightweight_only)
+
+    assert result["source"] == "content-negotiation"
+    assert article in result["markdown"]
+    render.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "widget",
+    [
+        '<textarea id="h-captcha-response" name="response"></textarea>',
+        '<textarea id="response" name="h-captcha-response"></textarea>',
+    ],
+    ids=["challenge-id", "challenge-name"],
+)
+@pytest.mark.asyncio
+async def test_challenge_field_is_not_evidence_of_a_contact_form(
+    isolated_source, monkeypatch, widget
+):
+    url = "https://origin.example/article"
+    isolated_source.routes["GET", url] = (200, {"content-type": "text/html"})
+    isolated_source.bodies["GET", url] = (
+        "<html><body><article><h1>Sprinkler maintenance</h1><p>Check sprinkler "
+        "nozzles for grit at the start of each season. Remove the screen and "
+        "rinse it before reinstalling the nozzle.</p></article>"
+        f'<form>{widget}<input type="submit" id="continue"></form></body></html>'
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    write = AsyncMock()
+    monkeypatch.setattr(fetch, "_set_cache", write)
+
+    result = await fetch.smart_scrape(url, lightweight_only=True)
+
+    assert result["error"]
+    assert result["markdown"] == ""
+    write.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_captcha_in_primary_form_keeps_page_challenge(
     isolated_source, monkeypatch

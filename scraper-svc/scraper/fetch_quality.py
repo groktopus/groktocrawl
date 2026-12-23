@@ -185,15 +185,25 @@ def has_page_captcha(url: str, html: str) -> bool:
     ):
         for form in soup.find_all("form"):
             fields = form.select(
-                "input:not([type=hidden]):not([type=submit]), textarea, select"
+                "input:not([type=hidden], [type=submit], [type=reset], "
+                "[type=button], [type=image]), textarea, select"
             )
-            if any(
-                (name := str(field.get("name") or "").lower())
-                and "captcha" not in name
-                and "turnstile" not in name
-                for field in fields
-            ):
-                form.decompose()
+            for field in fields:
+                identifiers = (
+                    " ".join(
+                        str(field.get(attribute) or "") for attribute in ("id", "name")
+                    )
+                    .strip()
+                    .lower()
+                )
+                if "captcha" in identifiers or "turnstile" in identifiers:
+                    continue
+                contact_input = field.name == "input" and str(
+                    field.get("type") or ""
+                ).lower() in {"email", "tel"}
+                if identifiers or contact_input:
+                    form.decompose()
+                    break
 
     return _classify_barrier("", url, "", str(soup)).barrier_type == "captcha"
 
