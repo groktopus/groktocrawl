@@ -155,6 +155,29 @@ def _structural_text_extraction(html: str) -> str:
     return result[:10000]
 
 
+_LOADING_PLACEHOLDER = re.compile(r"(?:also\s+)?loading(?:\.{3}|…)?", re.IGNORECASE)
+
+
+def has_only_loading_placeholders(html: str, markdown: str) -> bool:
+    """Identify a scripted page whose body only contains headings and loaders."""
+    if not any(
+        _LOADING_PLACEHOLDER.fullmatch(line.strip()) for line in markdown.splitlines()
+    ):
+        return False
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    if soup.body is None or soup.find("script") is None:
+        return False
+    for element in soup.body.find_all(
+        ["script", "style", "noscript", "template", "h1", "h2", "h3", "h4", "h5", "h6"]
+    ):
+        element.decompose()
+    text = list(soup.body.stripped_strings)
+    return bool(text) and all(_LOADING_PLACEHOLDER.fullmatch(line) for line in text)
+
+
 def _is_low_yield(markdown: str, html: str | None) -> bool:
     """Detect anomalously low readable yield relative to the source size.
 

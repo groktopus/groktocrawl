@@ -77,7 +77,9 @@ async def main() -> None:
         assert public_render.status_code == 200, public_render.text
         body = public_render.json()
         assert body["success"] is True
-        assert DYNAMIC_CONTENT in body["data"]["markdown"]
+        assert DYNAMIC_CONTENT in body["data"]["markdown"], (
+            "the public scrape returned before rendering the dynamic fixture"
+        )
 
         for url in agent_urls:
             refused = await client.post(f"{api}/v2/scrape", json={"url": url})

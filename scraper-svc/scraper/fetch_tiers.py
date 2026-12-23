@@ -36,7 +36,7 @@ from .barrier import (
 )
 from .browser_recovery import schedule_container_recycle
 from .cache import _is_binary_content_type, _make_download_payload
-from .fetch_quality import html_to_markdown
+from .fetch_quality import has_only_loading_placeholders, html_to_markdown
 from .operator_proxy import source_body_size
 from .playwright_retry import retry_transient
 from .process_health import (
@@ -863,6 +863,13 @@ async def fetch_via_content_negotiation(
                     ),
                     "_source_destination": destination,
                 }
+            is_html = "text/html" in ct
+            if (
+                is_html
+                and _classify_barrier("", url, "", resp.text).barrier_type == "captcha"
+            ):
+                # Widget markup can disappear during HTML-to-Markdown conversion.
+                return None
             # Standard markdown detection
             if _looks_like_markdown(resp.text):
                 logger.info("Tier 2 hit: content negotiation for %s", url)
@@ -885,9 +892,10 @@ async def fetch_via_content_negotiation(
             # This catches sites behind Akamai/Cloudflare that block Tier 3
             # (Playwright) but return HTML on a curl_cffi GET — we already have
             # the content, no need to fall through to a failing Tier 3.
-            is_html = "text/html" in ct
             if is_html and resp.text and len(resp.text) > 100:
                 markdown = html_to_markdown(resp.text)
+                if has_only_loading_placeholders(resp.text, markdown):
+                    return None
                 if markdown and len(markdown) > 50:
                     logger.info("Tier 2 hit: content negotiation (HTML→md) for %s", url)
                     result = {

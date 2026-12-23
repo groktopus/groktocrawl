@@ -1,9 +1,12 @@
 """Defensive destination fixtures use an injected resolver and no external I/O."""
 
 import json
+from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from scraper import app as application
@@ -16,6 +19,7 @@ from common.capture_destination import DestinationDeniedError, resolve_and_valid
 def isolated_source(monkeypatch):
     connections = []
     routes = {}
+    bodies = {}
     answers = {}
     resolutions = []
 
@@ -53,8 +57,10 @@ def isolated_source(monkeypatch):
             assert kwargs["allow_redirects"] is False
             connections.append((method, url))
             status, headers = routes.get((method, url), (200, {}))
-            markdown = "# Fixture article\n\n## Public fixture\n\n- " + (
-                "Allowed fixture content. " * 30
+            markdown = bodies.get(
+                (method, url),
+                "# Fixture article\n\n## Public fixture\n\n- "
+                + ("Allowed fixture content. " * 30),
             )
             return SimpleNamespace(
                 url=url,
@@ -74,8 +80,36 @@ def isolated_source(monkeypatch):
         fetch, "_politeness_check_and_delay", AsyncMock(return_value=(True, None))
     )
     return SimpleNamespace(
-        routes=routes, answers=answers, connections=connections, resolutions=resolutions
+        routes=routes,
+        bodies=bodies,
+        answers=answers,
+        connections=connections,
+        resolutions=resolutions,
     )
+
+
+@pytest.fixture
+def fixture_source(isolated_source, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "test-site"))
+    site = import_module("test_site.app")
+    monkeypatch.setattr(site, "ENABLE_DYNAMIC", True)
+
+    async def configure(path):
+        url = f"https://origin.example{path}"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=site.app)
+        ) as client:
+            for method in ("HEAD", "GET"):
+                response = await client.request(method, url)
+                isolated_source.routes[method, url] = (
+                    response.status_code,
+                    dict(response.headers),
+                )
+                isolated_source.bodies[method, url] = response.text
+        assert isolated_source.routes["HEAD", url][0] == 405
+        return url
+
+    return configure
 
 
 @pytest.mark.asyncio
@@ -189,6 +223,76 @@ async def test_unavailable_head_uses_guarded_lightweight_get(
     assert isolated_source.connections == [("HEAD", url), ("GET", url)]
     assert ("origin.example", 443) in isolated_source.resolutions
     browser.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_only_dynamic_fixture_renders_in_browser(
+    isolated_source, fixture_source, monkeypatch
+):
+    url = await fixture_source("/dynamic")
+    markdown = (
+        "# Dynamic Page\n\nDynamic Content Loaded\n\n"
+        "Secondary dynamic content is also rendered."
+    )
+    render = AsyncMock(
+        return_value={"markdown": markdown, "url": url, "source": "browser-svc"}
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
+    monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+
+    result = await fetch.smart_scrape(url)
+
+    assert result["source"] == "browser-svc"
+    assert result["markdown"] == markdown
+    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
+    render.assert_awaited_once_with(url)
+
+
+@pytest.mark.asyncio
+async def test_get_only_article_with_a_loading_widget_keeps_static_content(
+    isolated_source, fixture_source, monkeypatch
+):
+    url = await fixture_source("/dynamic")
+    key = ("GET", url)
+    article = (
+        "This page already provides a complete explanation of how the fixture works. "
+        "The optional widget loads separately from the rest of the article."
+    )
+    isolated_source.bodies[key] = isolated_source.bodies[key].replace(
+        "<body>", f"<body><article><p>{article}</p></article>"
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
+    render = AsyncMock()
+    monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+
+    result = await fetch.smart_scrape(url)
+
+    assert result["source"] == "content-negotiation"
+    assert article in result["markdown"]
+    render.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["/captcha-hcaptcha-grid", "/captcha-unresolved"])
+@pytest.mark.asyncio
+async def test_get_only_challenge_fixture_cannot_succeed_via_lightweight_html(
+    isolated_source, fixture_source, monkeypatch, path
+):
+    url = await fixture_source(path)
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    write = AsyncMock()
+    monkeypatch.setattr(fetch, "_set_cache", write)
+    render = AsyncMock()
+    monkeypatch.setattr(fetch, "fetch_via_playwright", render)
+
+    result = await fetch.smart_scrape(url, lightweight_only=True)
+
+    assert result["error"]
+    assert result["markdown"] == ""
+    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
+    render.assert_not_awaited()
+    write.assert_not_awaited()
 
 
 @pytest.mark.parametrize("protected", [False, True])
