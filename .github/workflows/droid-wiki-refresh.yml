@@ -48,7 +48,7 @@ jobs:
         run: curl -fsSL https://app.factory.ai/cli | sh
 
       - name: Generate wiki
-        run: droid exec --auto high "/wiki"
+        run: droid exec --model gpt-6.2-sol --auto high "/wiki"
         env:
           FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
 
