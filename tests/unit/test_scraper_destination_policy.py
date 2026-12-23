@@ -78,6 +78,57 @@ def isolated_source(monkeypatch):
     )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code",
+    [
+        "SCRAPE_FALLBACK_FAILED",
+        "PRIVATE_URL_BLOCKED",
+        "SOURCE_DESTINATION_VALIDATION_UNAVAILABLE",
+    ],
+)
+async def test_force_browser_recovers_from_rendering_miss_only(
+    isolated_source, monkeypatch, code
+):
+    url = "https://origin.example/article"
+    failed_render = {
+        "error": "Fixture rendering unavailable",
+        "error_code": code,
+        "failure_outcome": "unavailable",
+        "markdown": "",
+        "source": "browser-svc",
+        "url": url,
+    }
+    recovered = {
+        "markdown": (
+            "# Fixture article\n\nThis rendered content includes supporting details. "
+            * 12
+        ),
+        "source": "flaresolverr",
+        "url": url,
+    }
+    browser = AsyncMock(return_value=failed_render)
+    flare = AsyncMock(return_value=recovered)
+    monkeypatch.setattr(fetch, "fetch_via_playwright", browser)
+    monkeypatch.setattr(fetch, "fetch_via_flaresolverr", flare)
+
+    result = await fetch.smart_scrape(url, force_browser=True)
+
+    browser.assert_awaited_once_with(url)
+    if code == "SCRAPE_FALLBACK_FAILED":
+        flare.assert_awaited_once_with(url)
+        assert result["markdown"] == recovered["markdown"]
+        assert result["recovery"]["outcome"] == "recovered"
+        assert result["recovery"]["attempts"][-1] == {
+            "strategy": "flaresolverr",
+            "outcome": "success",
+        }
+    else:
+        flare.assert_not_awaited()
+        assert result == failed_render
+    assert isolated_source.connections == []
+
+
 @pytest.mark.parametrize("protected", [False, True])
 @pytest.mark.parametrize("method", ["HEAD", "GET"])
 def test_denied_hop_terminates_http_cache_and_browser_routes(
@@ -113,6 +164,30 @@ def test_denied_hop_terminates_http_cache_and_browser_routes(
     )
     assert [call.args for call in lookup.await_args_list] == [(start,)]
     write.assert_not_awaited()
+    browser.assert_not_awaited()
+
+
+@pytest.mark.parametrize("status", [405, 501])
+@pytest.mark.asyncio
+async def test_unavailable_head_uses_guarded_lightweight_get(
+    isolated_source, monkeypatch, status
+):
+    url = "https://origin.example/article"
+    isolated_source.routes["HEAD", url] = (
+        status,
+        {"content-type": "application/octet-stream"},
+    )
+    monkeypatch.setattr(fetch, "_check_cache", AsyncMock(return_value=None))
+    monkeypatch.setattr(fetch, "_set_cache", AsyncMock())
+    browser = AsyncMock(side_effect=AssertionError("unexpected browser fallback"))
+    monkeypatch.setattr(fetch, "fetch_via_playwright", browser)
+
+    result = await fetch.smart_scrape(url, lightweight_only=True)
+
+    assert result["source"] == "content-negotiation"
+    assert "Allowed fixture content" in result["markdown"]
+    assert isolated_source.connections == [("HEAD", url), ("GET", url)]
+    assert ("origin.example", 443) in isolated_source.resolutions
     browser.assert_not_awaited()
 
 

@@ -20,9 +20,7 @@ def test_fixture_gateway_is_separate_and_has_no_route_off_the_fixture_stack():
     assert overlay["networks"]["ci_browser_fixture"] == {"internal": True}
     assert not fixture.get("build")
     assert not fixture.get("ports")
-    assert fixture["volumes"] == [
-        "./tests/fixtures/browser_capture_gateway.py:/app/fixture_capture_gateway.py:ro"
-    ]
+    assert not fixture.get("volumes")
     assert services["browser-renderer-svc"]["environment"][
         "BROWSER_CAPTURE_PROXY_URL"
     ] == ("http://capture-fixture-gateway:8080")
@@ -74,6 +72,17 @@ def test_workflow_qualifies_production_before_enabling_fixture_routing(
     assert "docker cp scripts/start-ci-browser-fixture.sh" in copy
 
     start = (ROOT / "scripts/start-ci-browser-fixture.sh").read_text()
+    assert (
+        start.index("docker compose --profile fixture create")
+        < start.index("docker cp tests/fixtures/browser_capture_gateway.py")
+        < start.index(
+            "docker compose --profile fixture start --wait capture-fixture-gateway"
+        )
+    )
+    assert (
+        'test "$(docker compose --profile fixture ps -q capture-fixture-gateway)" = "$fixture_gateway"'
+        in start
+    )
     assert (
         'test "$(docker compose ps -q capture-egress-svc)" = "$gateway_container"'
         in start

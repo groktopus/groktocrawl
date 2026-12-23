@@ -88,14 +88,15 @@ class _Scan:
             return True
         return False
 
-    def document_timeout(self) -> float:
+    def document_timeout(self) -> float | None:
+        """Bound an active document only by explicit crawl deadlines."""
         now = time.monotonic()
-        timeout = _REQUEST_TIMEOUT
+        timeouts: list[float] = []
         if self.deadline is not None:
-            timeout = min(timeout, self.deadline - now)
+            timeouts.append(self.deadline - now)
         if self.idle_timeout is not None and self.idle_timeout > 0:
-            timeout = min(timeout, self.last_progress + self.idle_timeout - now)
-        return timeout
+            timeouts.append(self.last_progress + self.idle_timeout - now)
+        return min(timeouts) if timeouts else None
 
     def record_pages(self, urls: dict[str, None]) -> None:
         if urls:
@@ -326,7 +327,10 @@ class SitemapParser:
         try:
             async with asyncio.timeout(scan.document_timeout()):
                 response = await client.fetch(
-                    f"{origin}/robots.txt", allow_private_origin=True, stream=True
+                    f"{origin}/robots.txt",
+                    timeout=_REQUEST_TIMEOUT,
+                    allow_private_origin=True,
+                    stream=True,
                 )
                 try:
                     if response.status_code != 200:
@@ -382,7 +386,10 @@ class SitemapParser:
         try:
             async with asyncio.timeout(scan.document_timeout()):
                 response = await client.fetch(
-                    sitemap_normalized, allow_private_origin=common_path, stream=True
+                    sitemap_normalized,
+                    timeout=_REQUEST_TIMEOUT,
+                    allow_private_origin=common_path,
+                    stream=True,
                 )
                 try:
                     if response.status_code != 200:
@@ -409,7 +416,7 @@ class SitemapParser:
             scan.omissions.add("sitemap_destination_unavailable")
             return
         except (
-            DiscoveryBodyError,
+            ValueError,
             expat.ExpatError,
             httpx.HTTPError,
             TimeoutError,

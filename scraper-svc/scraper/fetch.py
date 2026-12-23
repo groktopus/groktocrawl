@@ -483,13 +483,14 @@ async def _head_probe(url: str, client: PublicSourceClient) -> dict:
         if final_url == parse_source_url(url)[0]:
             final_url = url
 
-        shielded = False
-        if resp.headers.get("cf-mitigated", "").lower() == "challenge":
-            shielded = True
-        if status_code >= 400:
-            shielded = True
+        # A server may implement GET without implementing HEAD. In that case
+        # the error response cannot describe the content that GET will return.
+        head_unavailable = status_code in (405, 501)
+        shielded = resp.headers.get("cf-mitigated", "").lower() == "challenge" or (
+            status_code >= 400 and not head_unavailable
+        )
 
-        is_binary = _is_binary_content_type(content_type)
+        is_binary = not head_unavailable and _is_binary_content_type(content_type)
 
         is_empty = False
         if content_length is not None and status_code == 200:
@@ -661,6 +662,8 @@ async def smart_scrape(
                 return result
             if result.get("error_code") == "HTTP_STATUS_ERROR":
                 return await _enrich_with_politeness(result, url)
+            if result.get("error_code") == "SCRAPE_FALLBACK_FAILED":
+                return await _recover_from_barrier(url, result, best_effort)
             # Barrier detection
             if "barrier" in result:
                 logger.warning("Barrier detected at force_browser Tier 3 for %s", url)

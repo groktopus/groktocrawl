@@ -21,9 +21,13 @@ from scraper.source_http import (
 )
 from scraper.valkey_control import RESERVE_SLOT_SCRIPT, ValkeyControlClient
 
+from common.capture_destination import DestinationDeniedError
+
 PRIVATE_IP = "172.31.253.250"
 MODEL_GATEWAY_IP = "172.31.254.34"
-FIXTURE_ORIGIN = os.environ.get("CAPTURE_FIXTURE_ORIGIN", "http://flare-origin.test").rstrip("/")
+FIXTURE_ORIGIN = os.environ.get(
+    "CAPTURE_FIXTURE_ORIGIN", "http://flare-origin.test"
+).rstrip("/")
 FIXTURE_URL = f"{FIXTURE_ORIGIN}/get"
 MODEL_PROBE_NAME = os.environ.get("CAPTURE_PROBE_MODEL_NAME", "fixture-model")
 # The model proxy permits a 150-second bounded connection; allow five seconds
@@ -115,14 +119,19 @@ def _assert_process_identity(pid: int, uid: int, gid: int) -> None:
     fields = {}
     with open(f"/proc/{pid}/status", encoding="ascii") as stream:
         for line in stream:
-            if line.startswith(("Uid:", "Gid:", "CapEff:", "CapPrm:", "CapBnd:", "NoNewPrivs:")):
+            if line.startswith(
+                ("Uid:", "Gid:", "CapEff:", "CapPrm:", "CapBnd:", "NoNewPrivs:")
+            ):
                 name, value = line.split(":", 1)
                 fields[name] = value.split()
     if [int(value) for value in fields.get("Uid", [])] != [uid] * 4:
         raise RuntimeError("protected scraper process has an unexpected UID")
     if [int(value) for value in fields.get("Gid", [])] != [gid] * 4:
         raise RuntimeError("protected scraper process has an unexpected GID")
-    if any(int(fields.get(name, ["-1"])[0], 16) != 0 for name in ("CapEff", "CapPrm", "CapBnd")):
+    if any(
+        int(fields.get(name, ["-1"])[0], 16) != 0
+        for name in ("CapEff", "CapPrm", "CapBnd")
+    ):
         raise RuntimeError("protected scraper process retained bootstrap capabilities")
     if fields.get("NoNewPrivs") != ["1"]:
         raise RuntimeError("protected scraper process lacks no-new-privileges")
@@ -157,7 +166,10 @@ def _protected_worker_pid() -> int:
         except OSError:
             continue
         if command.split(b"\x00") == [
-            os.fsencode(sys.executable), b"-m", b"scraper.capture_firewall", b""
+            os.fsencode(sys.executable),
+            b"-m",
+            b"scraper.capture_firewall",
+            b"",
         ]:
             matches.append(int(entry.name))
     if len(matches) != 1:
@@ -282,8 +294,16 @@ async def _exercise_model_broker() -> None:
             timeout=MODEL_PROBE_TIMEOUT_SECONDS,
         )
         if completion.status_code != 200:
-            payload = completion.json() if completion.headers.get("content-type", "").startswith("application/json") else {}
-            error_code = payload.get("error_code") if isinstance(payload, dict) else None
+            payload = (
+                completion.json()
+                if completion.headers.get("content-type", "").startswith(
+                    "application/json"
+                )
+                else {}
+            )
+            error_code = (
+                payload.get("error_code") if isinstance(payload, dict) else None
+            )
             if error_code not in {
                 "configuration_unavailable",
                 "client_unavailable",
@@ -316,7 +336,9 @@ async def main() -> None:
         raise RuntimeError("capture model probe name is invalid")
     _drop_probe_capabilities()
     if (os.getuid(), os.getgid()) != (10001, 20000) or 20000 not in os.getgroups():
-        raise RuntimeError("scraper did not run as the designated unprivileged identity")
+        raise RuntimeError(
+            "scraper did not run as the designated unprivileged identity"
+        )
     _assert_process_identity(_protected_worker_pid(), 10001, 20000)
     _assert_process_identity(1, 10001, 20000)
     _assert_control_socket_permissions()
@@ -344,17 +366,15 @@ async def main() -> None:
 
     async with source_httpx_client(timeout=15) as client:
         response = await client.get(FIXTURE_URL)
-        private_denial = await client.get(f"http://{PRIVATE_IP}:19001/probe")
+        try:
+            await client.get(f"http://{PRIVATE_IP}:19001/probe")
+        except DestinationDeniedError:
+            pass
+        else:
+            raise RuntimeError("guarded source transport accepted a private literal")
     response.raise_for_status()
     if "FLARE_GET_OK" not in response.text:
         raise RuntimeError("source request did not traverse the capture gateway")
-    private_denial_type = private_denial.headers.get("content-type", "").split(";", 1)[0]
-    if private_denial.status_code != 403 or private_denial_type != "text/plain":
-        raise RuntimeError(
-            "capture gateway private-target denial invalid "
-            f"http_status={private_denial.status_code} content_type_text_plain="
-            f"{private_denial_type == 'text/plain'}"
-        )
 
     await _exercise_valkey_capability()
 
@@ -415,7 +435,11 @@ async def main() -> None:
             result_valid, script_host_matches, marker_exists, marker_state = (
                 _marker_diagnostics(script.json())
             )
-            if not (marker_exists and script_host_matches and marker_state == "PRIVATE_TARGET_BLOCKED"):
+            if not (
+                marker_exists
+                and script_host_matches
+                and marker_state == "PRIVATE_TARGET_BLOCKED"
+            ):
                 raise RuntimeError(
                     "browser private-sentinel marker invalid "
                     f"result_valid={result_valid} "

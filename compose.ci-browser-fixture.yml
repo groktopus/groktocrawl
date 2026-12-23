@@ -23,8 +23,6 @@ services:
     environment:
       CAPTURE_FIXTURE_TEST_SITE_IP: ${CAPTURE_FIXTURE_TEST_SITE_IP:-}
       CAPTURE_FIXTURE_TIER3_SITE_IP: ${CAPTURE_FIXTURE_TIER3_SITE_IP:-}
-    volumes:
-      - ./tests/fixtures/browser_capture_gateway.py:/app/fixture_capture_gateway.py:ro
     networks: [capture_browser, ci_browser_fixture]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

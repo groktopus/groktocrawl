@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Reuse the running production image with a job-owned tag. The fixture's
-# entrypoint, mounts and private networks never modify the production service.
+# Reuse the running production image with a job-owned tag. The fixture runs
+# in a separate container on isolated networks.
 gateway_container=$(docker compose ps --status running -q capture-egress-svc)
 gateway_image=$(docker inspect --format '{{.Image}}' "$gateway_container")
 renderer_container=$(docker compose ps --status running -q browser-renderer-svc)
@@ -34,8 +34,18 @@ export CAPTURE_FIXTURE_TEST_SITE_IP CAPTURE_FIXTURE_TIER3_SITE_IP
   printf 'CAPTURE_FIXTURE_TIER3_SITE_IP=%s\n' "$CAPTURE_FIXTURE_TIER3_SITE_IP"
 } >> "$GITHUB_ENV"
 
+docker compose --profile fixture create --no-build --pull never capture-fixture-gateway
+fixture_gateway=$(docker compose --profile fixture ps -a -q capture-fixture-gateway)
+test -n "$fixture_gateway"
+# Self-hosted runners can use an external daemon that cannot see the checkout.
+# Copy the fixture to the stopped container, then start that same container.
+docker cp tests/fixtures/browser_capture_gateway.py "$fixture_gateway:/app/fixture_capture_gateway.py"
+if ! docker compose --profile fixture start --wait capture-fixture-gateway; then
+  docker compose --profile fixture logs --no-color --tail 60 capture-fixture-gateway || true
+  exit 1
+fi
 docker compose --profile fixture up -d --wait --no-build --pull never browser-svc
-fixture_gateway=$(docker compose --profile fixture ps -q capture-fixture-gateway)
+test "$(docker compose --profile fixture ps -q capture-fixture-gateway)" = "$fixture_gateway"
 fixture_renderer=$(docker compose ps -q browser-renderer-svc)
 test "$(docker inspect --format '{{.Image}}' "$fixture_gateway")" = "$gateway_image"
 test "$(docker inspect --format '{{.Image}}' "$fixture_renderer")" = "$renderer_image"

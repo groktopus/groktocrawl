@@ -1083,117 +1083,48 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
             if type(navigation_status) is int and navigation_status >= 400:
                 return _http_status_error(url, navigation_status, "browser-svc")
 
-            # Try to extract article text via executeScript first
-            text_resp = await client.post(
-                f"{browser_svc_url}/browsers/{session_id}/execute",
-                json={
-                    "action": "executeScript",
-                    "script": (
-                        "document.querySelector('article') "
-                        "? document.querySelector('article').innerText "
-                        ": document.body.innerText"
-                    ),
-                },
-            )
-            text_succeeded = bool(text_resp.json().get("success"))
-            if not text_succeeded and html is None:
-                return _fallback_failure(url, "browser-svc", "extraction_failed")
-            if text_succeeded:
-                text = text_resp.json()["result"].get("script_result", "")
-                if text and len(text) > 200:
-                    # ── Barrier check ─────────────────────────
-                    barrier = _classify_barrier("", url, text, None)
-                    if barrier.detected and barrier.confidence > 0.7:
-                        logger.warning(
-                            "Barrier detected in browser-svc result for %s: %s (confidence: %.2f)",
-                            url,
-                            barrier.barrier_type,
-                            barrier.confidence,
-                        )
-                        return {
-                            "error": f"Barrier detected: {barrier.barrier_type} (confidence: {barrier.confidence:.2f})",
-                            "barrier": {
-                                "detected": True,
-                                "type": barrier.barrier_type,
-                                "confidence": barrier.confidence,
-                                "detail": barrier.detail,
-                            },
-                            "markdown": "",
-                            "source": "barrier-detection",
-                            "url": url,
-                        }
+            markdown = html_to_markdown(html) if html else ""
+            if len(markdown) <= 50:
+                # Visible text is a fallback when the rendered DOM cannot
+                # provide useful structured content.
+                text_resp = await client.post(
+                    f"{browser_svc_url}/browsers/{session_id}/execute",
+                    json={
+                        "action": "executeScript",
+                        "script": (
+                            "document.querySelector('article') "
+                            "? document.querySelector('article').innerText "
+                            ": document.body.innerText"
+                        ),
+                    },
+                )
+                text_payload = text_resp.json()
+                if not text_payload.get("success") and html is None:
+                    return _fallback_failure(url, "browser-svc", "extraction_failed")
+                if text_payload.get("success"):
+                    text = (text_payload.get("result") or {}).get("script_result")
+                    if isinstance(text, str) and len(text) > 200:
+                        markdown = text
 
-                    if type(navigation_status) is int and navigation_status >= 400:
-                        return _http_status_error(url, navigation_status, "browser-svc")
-
-                    logger.info(
-                        "Browser-svc fallback hit for %s (article text: %d chars)",
-                        url,
-                        len(text),
-                    )
-                    return {
-                        "markdown": text,
-                        "source": "browser-svc",
-                        "url": url,
-                        "_source_destination": destination,
-                        "raw_html_start": html[:50000] if html else "",
-                        **hints,
-                    }
-
-            # Fallback: get HTML and convert to markdown
-            if html:
-                markdown = html_to_markdown(html)
-                short_barrier = _classify_barrier("", url, markdown, html)
-                if (
-                    short_barrier.detected
-                    and short_barrier.confidence > 0.7
-                    and short_barrier.barrier_type != "empty"
-                ):
-                    return _barrier_result(
-                        url, "browser-svc", short_barrier, navigation_status
-                    )
-                if markdown and len(markdown) > 50:
-                    # ── Barrier check ─────────────────────────
-                    barrier = _classify_barrier("", url, markdown, html)
-                    if barrier.detected and barrier.confidence > 0.7:
-                        logger.warning(
-                            "Barrier detected in browser-svc HTML result for %s: %s (confidence: %.2f)",
-                            url,
-                            barrier.barrier_type,
-                            barrier.confidence,
-                        )
-                        return {
-                            "error": f"Barrier detected: {barrier.barrier_type} (confidence: {barrier.confidence:.2f})",
-                            "barrier": {
-                                "detected": True,
-                                "type": barrier.barrier_type,
-                                "confidence": barrier.confidence,
-                                "detail": barrier.detail,
-                            },
-                            "markdown": "",
-                            "source": "barrier-detection",
-                            "url": url,
-                        }
-
-                    if type(navigation_status) is int and navigation_status >= 400:
-                        return _http_status_error(url, navigation_status, "browser-svc")
-
-                    logger.info(
-                        "Browser-svc fallback hit for %s (HTML: %d chars)",
-                        url,
-                        len(html),
-                    )
-                    return {
-                        "markdown": markdown,
-                        "source": "browser-svc",
-                        "url": url,
-                        "_source_destination": destination,
-                        "raw_html_start": html[:50000],
-                        **hints,
-                    }
-
-            if type(navigation_status) is int and navigation_status >= 400:
-                return _http_status_error(url, navigation_status, "browser-svc")
+            barrier = _classify_barrier("", url, markdown, html)
+            if (
+                barrier.detected
+                and barrier.confidence > 0.7
+                and (len(markdown) > 50 or barrier.barrier_type != "empty")
+            ):
+                return _barrier_result(url, "browser-svc", barrier, navigation_status)
+            if len(markdown) > 50:
+                logger.info(
+                    "Browser-svc extraction hit for %s (%d chars)", url, len(markdown)
+                )
+                return {
+                    "markdown": markdown,
+                    "source": "browser-svc",
+                    "url": url,
+                    "_source_destination": destination,
+                    "raw_html_start": html or "",
+                    **hints,
+                }
 
     except (httpx.ConnectError, httpx.TimeoutException):
         return _fallback_failure(url, "browser-svc", "unavailable")

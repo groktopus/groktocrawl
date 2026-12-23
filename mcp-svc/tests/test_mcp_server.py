@@ -2217,16 +2217,21 @@ class TestDockerDeployment:
         assert "EXPOSE 8002" in content, "Dockerfile must EXPOSE port 8002"
 
     def test_dockerfile_copies_all_source_files(self):
-        """Dockerfile copies mcp_server.py, groktocrawl_client.py, session_store.py, browser_handler.py."""
+        """The repo-root Docker build copies the MCP modules and shared policy."""
         import os
 
         dockerfile_path = os.path.join(os.path.dirname(__file__), "..", "Dockerfile")
         with open(dockerfile_path) as f:
             content = f.read()
-        assert "COPY mcp_server.py" in content
-        assert "COPY groktocrawl_client.py" in content
-        assert "COPY session_store.py" in content
-        assert "COPY browser_handler.py" in content
+        for filename in (
+            "mcp_server.py",
+            "groktocrawl_client.py",
+            "session_store.py",
+            "browser_handler.py",
+            "pagination.py",
+        ):
+            assert f"COPY mcp-svc/{filename} ." in content
+        assert "COPY common /app/common" in content
 
     def test_dockerfile_installs_pinned_dependencies(self):
         """Dockerfile installs mcp, httpx, pydantic with pinned versions."""

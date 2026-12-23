@@ -1048,6 +1048,61 @@ async def test_independent_flat_indexes_do_not_charge_nested_limits(controlled_c
 
 
 @pytest.mark.asyncio
+async def test_unsupported_xml_encoding_does_not_stop_siblings(controlled_client):
+    unsupported = _TrackedStream(
+        b'<?xml version="1.0" encoding="shift_jis"?>' + _pages("ignored")
+    )
+    streams = {
+        "/index.xml": _TrackedStream(
+            _indexed_maps("first.xml", "unsupported.xml", "last.xml")
+        ),
+        "/first.xml": _TrackedStream(_pages("first")),
+        "/unsupported.xml": unsupported,
+        "/last.xml": _TrackedStream(_pages("last")),
+    }
+    omissions = set()
+    async with controlled_client(
+        lambda request: _document(streams[request.url.path])
+    ) as client:
+        parser = SitemapParser(client, on_omission=omissions.add)
+        result = await parser.parse_sitemap_url("https://fixture.test/index.xml")
+
+    assert result == ["https://fixture.test/first", "https://fixture.test/last"]
+    assert omissions == {"sitemap_document_rejected"}
+    assert unsupported.closed
+
+
+@pytest.mark.asyncio
+async def test_streamed_document_can_outlast_header_timeout(
+    controlled_client, monkeypatch
+):
+    from agent import sitemap_parser
+
+    monkeypatch.setattr(sitemap_parser, "_REQUEST_TIMEOUT", 0.2)
+
+    class SteadyStream(_TrackedStream):
+        async def __aiter__(self):
+            body = _pages("accepted")
+            yield body[:8]
+            await asyncio.sleep(0.12)
+            yield body[8:30]
+            await asyncio.sleep(0.12)
+            yield body[30:]
+
+    stream = SteadyStream()
+    omissions = set()
+    async with controlled_client(lambda _request: _document(stream)) as client:
+        parser = SitemapParser(client, on_omission=omissions.add)
+        result = await parser.parse_sitemap_url(
+            "https://fixture.test/sitemap.xml", idle_timeout=2
+        )
+
+    assert result == ["https://fixture.test/accepted"]
+    assert not omissions
+    assert stream.closed
+
+
+@pytest.mark.asyncio
 async def test_idle_window_renews_only_on_new_pages(controlled_client, monkeypatch):
     from types import SimpleNamespace
 

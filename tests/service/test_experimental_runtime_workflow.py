@@ -504,7 +504,8 @@ def test_capture_composition_runs_real_ingress_scrape_meta_and_network_probes():
     assert "SENTINEL_LEDGER_BASELINE" in sentinel_check["run"]
     assert "PRIVATE_SENTINEL_POSITIVE_NONCE" in sentinel_check["run"]
     assert "HOST_BRIDGE_POSITIVE_NONCE" in sentinel_check["run"]
-    assert "private_denial.status_code != 403" in egress_source
+    assert "except DestinationDeniedError:" in egress_source
+    assert "guarded source transport accepted a private literal" in egress_source
     sentinel_source = (
         ROOT / "tests/integration/private_network_sentinel.py"
     ).read_text()

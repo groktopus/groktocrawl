@@ -424,8 +424,10 @@ async def _fetch_gutendex_metadata(book_id: str) -> dict[str, Any] | None:
                 return result
     except httpx.TimeoutException:
         logger.debug("Gutendex timed out for book %s", book_id)
-    except (DestinationError, SourceTransportConfigurationError):
-        raise
+    except (DestinationError, SourceTransportConfigurationError) as exc:
+        logger.debug(
+            "Gutendex enrichment omitted for book %s (%s)", book_id, type(exc).__name__
+        )
     except Exception as exc:
         logger.debug("Gutendex request failed for book %s: %s", book_id, exc)
     return None

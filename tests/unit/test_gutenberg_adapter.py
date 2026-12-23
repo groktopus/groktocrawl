@@ -50,7 +50,9 @@ from scraper.adapters.base import (
     AdapterResult,
     SiteAdapter,
 )
+from scraper.source_http import SourceTransportConfigurationError
 
+from common.capture_destination import DestinationDeniedError
 from common.metrics import METRICS
 
 BOOK_ID = "11"
@@ -649,6 +651,39 @@ async def test_gutendex_failure_is_nonfatal(monkeypatch):
     assert result.metadata["author"] == OPF_AUTHOR
     assert result.metadata["subjects"] == ["Fantasy fiction", "Animals in literature"]
     assert PROSE_CHAPTER_ONE in result.markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["gutenberg-epub", "gutenberg-plaintext"])
+@pytest.mark.parametrize(
+    "error", [DestinationDeniedError(), SourceTransportConfigurationError()]
+)
+async def test_guarded_metadata_failure_preserves_extracted_book(
+    monkeypatch, source, error
+):
+    epub = (
+        _FakeResponse(content=_build_epub_bytes())
+        if source == "gutenberg-epub"
+        else _FakeResponse(status_code=504)
+    )
+    result = await _scrape(
+        EBOOKS_URL,
+        monkeypatch,
+        epub=epub,
+        txt=_FakeResponse(content=_build_book_text().encode()),
+        gutendex=error,
+    )
+
+    assert result.success is True
+    assert result.source == source
+    assert PROSE_CHAPTER_ONE in result.markdown
+    assert PROSE_CHAPTER_TWO in result.markdown
+    assert result.metadata["gutenberg_id"] == 11
+    if source == "gutenberg-epub":
+        assert result.metadata["title"] == OPF_TITLE
+        assert result.metadata["author"] == OPF_AUTHOR
+    assert result.metadata["download_count"] == 0
+    assert f"https://gutendex.com/books/{BOOK_ID}" in seam_requests(monkeypatch)
 
 
 # ── Both tiers dead → typed error → registry fall-through ────────

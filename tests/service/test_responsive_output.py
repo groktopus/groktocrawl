@@ -119,6 +119,52 @@ async def test_isolated_renderer(monkeypatch):
     client.delete.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_renderer_preserves_structured_markdown_and_full_html(monkeypatch):
+    from scraper import fetch_tiers as tiers
+
+    html = (
+        "<html><body><!--"
+        + " " * 50_100
+        + "--><article><h1>Rendering Guide</h1>"
+        + "<p>Fixture article with useful details about rendering web pages. "
+        + '<a href="https://example.test/reference">See the reference</a>.</p>'
+        + "</article></body></html>"
+    )
+    client = MagicMock()
+    client.__aenter__.return_value = client
+    client.delete = AsyncMock()
+
+    async def post(url, json):
+        result = {"url": URL, "http_status": 200, "html_length": len(html)}
+        if json.get("action") == "executeScript":
+            result["script_result"] = (
+                html
+                if json["script"] == "document.documentElement.outerHTML"
+                else "Flat article text. " * 30
+            )
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {"id": "session", "success": True, "result": result},
+        )
+
+    client.post = AsyncMock(side_effect=post)
+    monkeypatch.setattr(tiers, "trusted_control_httpx_client", lambda **kwargs: client)
+    result = await tiers.fetch_via_playwright(URL)
+
+    assert result["source"] == "browser-svc"
+    assert "# Rendering Guide" in result["markdown"]
+    assert "[See the reference](https://example.test/reference)" in result["markdown"]
+    assert result["raw_html_start"] == html
+    scripts = [
+        call.kwargs["json"]["script"]
+        for call in client.post.await_args_list
+        if call.kwargs["json"].get("action") == "executeScript"
+    ]
+    assert scripts == ["document.documentElement.outerHTML"]
+    client.delete.assert_awaited_once()
+
+
 def test_public_scrape_and_schema():
     images = extract_images(HTML + '<img src="plain.jpg">', URL)
     app = _build_app(

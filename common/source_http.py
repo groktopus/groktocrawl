@@ -104,26 +104,38 @@ class SourceHTTPTransport(httpx.AsyncBaseTransport):
         host_port = (
             f"[{host}]:{authority.port}" if ":" in host else f"{host}:{authority.port}"
         )
+        targets: tuple[httpx.URL, ...] = (url,)
         if self._proxy_url is None:
             peer = None
             if allow_private and self._private_peer is not None:
                 peer = await self._private_peer(authority, url.scheme)
             if peer is None:
                 _, addresses = await resolve_and_validate(host_port)
-                peer = addresses[0]
-            url = url.copy_with(host=str(peer))
+            else:
+                addresses = [peer]
+            targets = tuple(url.copy_with(host=str(address)) for address in addresses)
             extensions["sni_hostname"] = host
         elif authority.literal is not None:
             await resolve_and_validate(host_port)
-        outbound = httpx.Request(
-            request.method,
-            url,
-            headers=headers,
-            stream=request.stream,
-            extensions=extensions,
-        )
+
+        def outbound(target: httpx.URL) -> httpx.Request:
+            return httpx.Request(
+                request.method,
+                target,
+                headers=headers,
+                stream=request.stream,
+                extensions=extensions,
+            )
+
+        # These failures occur before HTTPX sends the request. A write, read,
+        # or remote-protocol failure must not dispatch it to another peer.
+        for target in targets[:-1]:
+            try:
+                return await self._transport.handle_async_request(outbound(target))
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                continue
         try:
-            response = await self._transport.handle_async_request(outbound)
+            response = await self._transport.handle_async_request(outbound(targets[-1]))
         except httpx.HTTPError as exc:
             if self._proxy_url is not None:
                 raise DestinationConnectionError() from exc

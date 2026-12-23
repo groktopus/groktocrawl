@@ -15,6 +15,7 @@ from agent.sitemap_parser import SitemapParser
 
 from common.capture_destination import DestinationDeniedError
 from common.service_auth import SERVICE_AUTH_HEADER
+from common.source_http import SourceHTTPTransport
 
 pytestmark = pytest.mark.asyncio
 PUBLIC = "8.8.8.8"
@@ -36,6 +37,45 @@ async def network(monkeypatch):
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     monkeypatch.delenv("MAP_ALLOW_TEST_SITE", raising=False)
     return dns, send
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout])
+async def test_source_http_tries_another_vetted_peer_before_dispatch(network, failure):
+    dns, send = network
+    ipv6 = "2606:4700:4700::1111"
+    dns.return_value = dns_records(ipv6, PUBLIC)
+    send.side_effect = [failure("peer unavailable"), httpx.Response(200)]
+    url = "https://site.test:8443/post"
+    async with httpx.AsyncClient(transport=SourceHTTPTransport()) as client:
+        result = await client.post(url, content=b"fixture")
+
+    assert result.status_code == 200
+    assert str(result.request.url) == url
+    dns.assert_awaited_once()
+    attempts = [call.args[0] for call in send.await_args_list]
+    assert [request.url.host for request in attempts] == [ipv6, PUBLIC]
+    assert all(request.url.port == 8443 for request in attempts)
+    assert all(request.headers["host"] == "site.test:8443" for request in attempts)
+    assert all(
+        request.extensions["sni_hostname"] == "site.test" for request in attempts
+    )
+    assert await attempts[-1].aread() == b"fixture"
+
+
+@pytest.mark.parametrize(
+    "failure", [httpx.WriteError, httpx.ReadError, httpx.RemoteProtocolError]
+)
+async def test_source_http_never_replays_after_dispatch_may_have_started(
+    network, failure
+):
+    dns, send = network
+    dns.return_value = dns_records(PUBLIC, "8.8.4.4")
+    send.side_effect = failure("fixture response interrupted")
+    async with httpx.AsyncClient(transport=SourceHTTPTransport()) as client:
+        with pytest.raises(failure):
+            await client.post("https://site.test/post", content=b"fixture")
+
+    send.assert_awaited_once()
 
 
 async def test_denied_homepage_stops_before_scraper_rpc(monkeypatch, network):
