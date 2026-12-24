@@ -111,18 +111,17 @@ class DiscoveryClient(httpx.AsyncClient):
                         gzip_file=False,
                     ):
                         body.extend(chunk)
-                # Return decoded page bytes without reapplying transport headers.
-                return httpx.Response(
+                # As with HTTPX.aread(), retain the wire headers alongside decoded
+                # bytes. Attach them after construction to avoid a second decode.
+                buffered = httpx.Response(
                     response.status_code,
                     request=response.request,
                     history=response.history,
-                    headers={
-                        "content-type": response.headers.get(
-                            "content-type", "text/html"
-                        )
-                    },
+                    extensions=response.extensions,
                     content=bytes(body),
                 )
+                buffered.headers = response.headers.copy()
+                return buffered
             except DiscoveryBodyError as exc:
                 raise httpx.DecodingError(
                     "Invalid or oversized discovery response", request=response.request

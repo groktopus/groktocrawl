@@ -521,3 +521,24 @@ async def test_buffered_discovery_retains_bounded_non_success_body(network, stat
         response = await client.fetch("https://site.test/")
     assert response.status_code == status
     assert response.content == b"fixture"
+
+
+async def test_discovery_preserves_wire_metadata_after_decoding(network):
+    import gzip
+
+    _, send = network
+    wire = gzip.compress("café".encode("latin1"))
+    headers = {
+        "content-encoding": "gzip",
+        "content-length": str(len(wire)),
+        "content-type": "text/html; charset=iso-8859-1",
+        "etag": '"fixture"',
+        "retry-after": "30",
+    }
+    send.return_value = httpx.Response(
+        200, headers=headers, stream=httpx.ByteStream(wire)
+    )
+    async with DiscoveryClient() as client:
+        response = await client.fetch("https://site.test/")
+    assert response.text == "café"
+    assert response.headers == httpx.Headers(headers)
