@@ -102,7 +102,7 @@ class DiscoveryClient(httpx.AsyncClient):
                 return response
             try:
                 body = bytearray()
-                if response.status_code == 200:
+                if response.status_code not in {204, 205, 304}:
                     async for chunk in discovery_document_chunks(
                         response,
                         max_bytes=_PAGE_BYTES,

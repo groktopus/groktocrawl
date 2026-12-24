@@ -511,3 +511,13 @@ async def test_outbox_closes_callback_without_reading(monkeypatch, network):
     assert await webhook._send_outbox_event(event, "job") == "delivered"
     assert response.is_closed
     send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", [206, 404])
+async def test_buffered_discovery_retains_bounded_non_success_body(network, status):
+    _, send = network
+    send.return_value = httpx.Response(status, stream=httpx.ByteStream(b"fixture"))
+    async with DiscoveryClient() as client:
+        response = await client.fetch("https://site.test/")
+    assert response.status_code == status
+    assert response.content == b"fixture"
