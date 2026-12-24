@@ -10,6 +10,15 @@ emailing **magnus@groktop.us**.
 
 Please do not open public GitHub issues for security vulnerabilities.
 
+### Recognition and Rewards
+
+We're grateful to everyone who takes the time to responsibly report security
+vulnerabilities. GroktoCrawl is an open source project run by an individual,
+not by a company. We do not have a bug bounty program and are not in a
+position to offer payments, tips, gratuities, or other monetary rewards for
+security disclosures. What we can offer is our sincere thanks and public
+credit for your contribution, if you wish to be acknowledged.
+
 ### What to Include
 
 - A clear description of the vulnerability
