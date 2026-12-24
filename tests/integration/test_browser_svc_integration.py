@@ -1,5 +1,5 @@
 """Integration tests for browser-svc — all 8 browser actions, session lifecycle,
-cookie persistence, and error cases.
+repeat navigation, and error cases.
 
 Requires a running Docker stack with browser-svc + Playwright Chromium.
 These tests use httpx to talk to the live browser-svc API.
@@ -567,26 +567,29 @@ class TestHealthAndMetrics:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# Cookie Persistence (when Valkey is available)
+# Session continuity
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-class TestCookiePersistence:
-    """Cookie round-trip through Valkey (if connected)."""
+class TestSessionContinuity:
+    """A browser session remains usable across navigations."""
 
     @require_docker
     @pytest.mark.asyncio
-    async def test_cookie_persistence_does_not_crash(self, browser_session_id):
-        """Navigating with cookie injection enabled does not crash."""
+    async def test_repeat_navigation(self, browser_session_id):
+        """The same session can navigate twice without an external cookie store."""
         async with httpx.AsyncClient(base_url=BROWSER_SVC_BASE, timeout=60) as client:
-            # Navigate — Valkey may or may not be connected; the app handles both
-            resp = await client.post(
-                f"/browsers/{browser_session_id}/execute",
-                json={"action": "navigate", "url": PUBLIC_TEST_URL, "timeout": 30000},
-            )
-            assert resp.status_code == 200
-            data = resp.json()
-            assert data["success"] is True
+            for _ in range(2):
+                resp = await client.post(
+                    f"/browsers/{browser_session_id}/execute",
+                    json={
+                        "action": "navigate",
+                        "url": PUBLIC_TEST_URL,
+                        "timeout": 30000,
+                    },
+                )
+                assert resp.status_code == 200
+                assert resp.json()["success"] is True
 
     @require_docker
     @pytest.mark.asyncio
