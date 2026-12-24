@@ -243,7 +243,6 @@ async def _exercise_valkey_capability() -> None:
         "cache": f"scrape_cache:{token}",
         "robots": f"politeness:robots:{token}",
         "rate": f"politeness:rate:{token}",
-        "clearance": f"cf:clearance:probe-{token[:16]}.fixture.test",
     }
     for namespace, key in keys.items():
         value = f"rpc-probe:{namespace}:{token}"
@@ -260,6 +259,14 @@ async def _exercise_valkey_capability() -> None:
     )
     if not 0 <= wait_ms <= 30000:
         raise RuntimeError("Valkey reservation script returned an invalid wait")
+
+    legacy_key = f"cf:clearance:probe-{token[:16]}.fixture.test"
+    for request in (
+        {"operation": "get", "key": legacy_key},
+        {"operation": "setex", "key": legacy_key, "ttl": 60, "value": "fixture"},
+    ):
+        if (await _raw_state_rpc(request)).get("ok") is not False:
+            raise RuntimeError("Valkey RPC accepted a retired clearance operation")
 
     denied_key = await _raw_state_rpc(
         {"operation": "get", "key": f"admin:probe:{token}"}
@@ -316,6 +323,40 @@ async def _exercise_model_broker() -> None:
             )
         if not completion.json().get("choices"):
             raise RuntimeError("private model broker returned no completion")
+
+
+async def _navigate_browser_fixture(
+    browser: httpx.AsyncClient, session_id: str, fixture_host: str
+) -> None:
+    navigation = await browser.post(
+        f"/browsers/{session_id}/execute",
+        json={"action": "navigate", "url": FIXTURE_URL, "timeout": 30000},
+    )
+    navigation.raise_for_status()
+    success, host_matches, status = _navigation_diagnostics(
+        navigation.json(), fixture_host
+    )
+    if not success or not host_matches or status != 200:
+        raise RuntimeError(
+            "browser fixture navigation invalid "
+            f"success={success} fixture_host_matches={host_matches} http_status={status}"
+        )
+
+
+async def _check_browser_cookie(
+    browser: httpx.AsyncClient, session_id: str, script: str, *, expected: bool
+) -> None:
+    response = await browser.post(
+        f"/browsers/{session_id}/execute",
+        json={"action": "executeScript", "script": script},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if (
+        payload.get("success") is not True
+        or payload["result"].get("script_result") is not expected
+    ):
+        raise RuntimeError(f"browser fixture cookie presence should be {expected}")
 
 
 async def main() -> None:
@@ -389,29 +430,13 @@ async def main() -> None:
     async with httpx.AsyncClient(
         transport=transport, base_url=api, trust_env=False, timeout=45
     ) as browser:
+        cookie = f"cf_clearance=fixture_{uuid4().hex}"
+        cookie_check = f"document.cookie.split('; ').includes({json.dumps(cookie)})"
         created = await browser.post("/browsers", json={"ttl": 60})
         created.raise_for_status()
         session_id = created.json()["id"]
         try:
-            navigation = await browser.post(
-                f"/browsers/{session_id}/execute",
-                json={"action": "navigate", "url": FIXTURE_URL, "timeout": 30000},
-            )
-            navigation.raise_for_status()
-            navigation_success, fixture_host_matches, navigation_status = (
-                _navigation_diagnostics(navigation.json(), fixture_host)
-            )
-            if (
-                not navigation_success
-                or not fixture_host_matches
-                or navigation_status != 200
-            ):
-                raise RuntimeError(
-                    "browser fixture navigation invalid "
-                    f"success={navigation_success} "
-                    f"fixture_host_matches={fixture_host_matches} "
-                    f"http_status={navigation_status}"
-                )
+            await _navigate_browser_fixture(browser, session_id, fixture_host)
             script = await browser.post(
                 f"/browsers/{session_id}/execute",
                 json={
@@ -446,8 +471,30 @@ async def main() -> None:
                     f"fixture_host_matches={script_host_matches} "
                     f"marker_exists={marker_exists} marker_state={marker_state}"
                 )
+            await _check_browser_cookie(
+                browser,
+                session_id,
+                f"() => {{ document.cookie = {json.dumps(cookie + '; path=/')}; "
+                f"return {cookie_check}; }}",
+                expected=True,
+            )
+            await _navigate_browser_fixture(browser, session_id, fixture_host)
+            await _check_browser_cookie(
+                browser, session_id, cookie_check, expected=True
+            )
         finally:
-            await browser.delete(f"/browsers/{session_id}")
+            (await browser.delete(f"/browsers/{session_id}")).raise_for_status()
+
+        created = await browser.post("/browsers", json={"ttl": 60})
+        created.raise_for_status()
+        fresh_session_id = created.json()["id"]
+        try:
+            await _navigate_browser_fixture(browser, fresh_session_id, fixture_host)
+            await _check_browser_cookie(
+                browser, fresh_session_id, cookie_check, expected=False
+            )
+        finally:
+            await browser.delete(f"/browsers/{fresh_session_id}")
 
     print("scraper_capture_boundary=pass")
 

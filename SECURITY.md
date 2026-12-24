@@ -119,3 +119,6 @@ researcher tested the release candidate.
 - **Alfa Haedar Ali** independently discovered and reported scraper redirects,
   including the metadata endpoint, and reported direct scraper exposure.
   He supplied local redirect test results.
+- **Jo Arsy** reported that the shared clearance cache collected cookies
+  from multiple origins and reused them across hosts. Jo supplied local
+  browser evidence for both findings.

@@ -2,6 +2,15 @@
 
 All notable changes to GroktoCrawl are documented in this file.
 
+## Unreleased
+
+### Security
+
+* Browser sessions and independent scrapes no longer share Cloudflare
+  clearance cookies through Valkey. Fresh visits may encounter challenges
+  more often. Thanks to **Jo Arsy** for reporting cross-origin collection
+  and reuse across hosts and for providing local browser evidence.
+
 ## [1.2.4](https://github.com/groktopus/groktocrawl/compare/v1.2.3...v1.2.4) (2026-12-23)
 
 

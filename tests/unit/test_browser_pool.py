@@ -43,9 +43,6 @@ class _Context:
     async def new_page(self):
         return _Page()
 
-    async def cookies(self):
-        return []
-
 
 class _Page:
     url = "https://one.example/a"
@@ -306,7 +303,6 @@ async def test_cancelled_late_launch_close_failure_keeps_launch_reservation(
 async def test_fetch_tiers_uses_pool_context_and_releases_it(fake_pool, monkeypatch):
     browser_pool, _manager, _browsers, contexts = fake_pool
     import scraper.captcha as captcha
-    import scraper.cookie_store as cookie_store
     import scraper.fetch_tiers as tiers
 
     pool = browser_pool.BrowserPool(enabled=True)
@@ -317,12 +313,6 @@ async def test_fetch_tiers_uses_pool_context_and_releases_it(fake_pool, monkeypa
         return await function(*args, **kwargs)
 
     monkeypatch.setattr(tiers, "retry_transient", no_retry)
-
-    async def no_cookie_io(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(cookie_store, "inject_cookies", no_cookie_io)
-    monkeypatch.setattr(cookie_store, "store_cookies", no_cookie_io)
 
     async def no_captcha(_page, _url):
         return None, []

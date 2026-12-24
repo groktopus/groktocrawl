@@ -1,6 +1,6 @@
 """Narrow Valkey capability socket for the isolated scraper process.
 
-The scraper receives cache, robots, politeness, and clearance-cookie operations
+The scraper receives cache, robots, and politeness operations
 only. It never receives a Redis connection or an arbitrary command transport.
 """
 
@@ -23,7 +23,6 @@ MAX_LINE_BYTES = MAX_VALUE_BYTES * 6 + 8192
 MAX_ACTIVE_CONNECTIONS = 2
 MAX_TTL_SECONDS = 365 * 24 * 60 * 60
 _HEX = re.compile(r"^[0-9a-f]{64}$")
-_COOKIE_DOMAIN = re.compile(r"^[a-z0-9.-]{1,253}$")
 
 RESERVE_SLOT_SCRIPT = """\
 local clock = redis.call('TIME')
@@ -59,20 +58,6 @@ def _valid_key(value: Any) -> str:
         digest = value[16:].removesuffix(":slots")
         if _HEX.fullmatch(digest):
             return value
-    prefix = "cf:clearance:"
-    if value.startswith(prefix):
-        domain = value[len(prefix):]
-        labels = domain.split(".")
-        if (
-            _COOKIE_DOMAIN.fullmatch(domain)
-            and all(
-                1 <= len(label) <= 63
-                and label[0].isalnum()
-                and label[-1].isalnum()
-                for label in labels
-            )
-        ):
-            return value
     raise ValueError("invalid key")
 
 
@@ -84,7 +69,7 @@ def _value_key(value: Any) -> str:
 
 
 class ValkeyControlClient:
-    """Redis-compatible subset used by scraper cache and cookie helpers."""
+    """Redis-compatible subset used by scraper cache and politeness helpers."""
 
     def __init__(self, socket_path: str = DEFAULT_SOCKET):
         path = Path(socket_path)
@@ -104,10 +89,14 @@ class ValkeyControlClient:
 
     async def setex(self, key: str, ttl: int, value: str) -> None:
         _validate_ttl_value(ttl, value)
-        await self._call({
-            "operation": "setex", "key": _value_key(key),
-            "ttl": ttl, "value": value,
-        })
+        await self._call(
+            {
+                "operation": "setex",
+                "key": _value_key(key),
+                "ttl": ttl,
+                "value": value,
+            }
+        )
 
     async def eval(self, script: str, numkeys: int, *args: Any) -> int:
         if (
@@ -122,14 +111,20 @@ class ValkeyControlClient:
             raise ValueError("unsupported reservation key")
         delay, ceiling = args[1:]
         if (
-            type(delay) is not int or not 0 <= delay <= 2**31 - 1
-            or type(ceiling) is not int or ceiling != 30000
+            type(delay) is not int
+            or not 0 <= delay <= 2**31 - 1
+            or type(ceiling) is not int
+            or ceiling != 30000
         ):
             raise ValueError("invalid reservation parameters")
-        value = await self._call({
-            "operation": "reserve_slot", "key": key,
-            "delay_ms": delay, "ceiling_ms": ceiling,
-        })
+        value = await self._call(
+            {
+                "operation": "reserve_slot",
+                "key": key,
+                "delay_ms": delay,
+                "ceiling_ms": ceiling,
+            }
+        )
         result = value.get("value")
         if type(result) is not int:
             raise RuntimeError("Valkey control returned invalid reservation")
@@ -171,7 +166,8 @@ class ValkeyControlClient:
 
 def _validate_ttl_value(ttl: Any, value: Any) -> None:
     if (
-        type(ttl) is not int or not 1 <= ttl <= MAX_TTL_SECONDS
+        type(ttl) is not int
+        or not 1 <= ttl <= MAX_TTL_SECONDS
         or not isinstance(value, str)
         or len(value.encode("utf-8")) > MAX_VALUE_BYTES
     ):
@@ -295,22 +291,31 @@ class ValkeyControlServer:
                 raise ValueError("stored value too large")
             return {"value": value}
         if operation == "setex" and set(request) == {
-            "operation", "key", "ttl", "value"
+            "operation",
+            "key",
+            "ttl",
+            "value",
         }:
             key = _value_key(request["key"])
             _validate_ttl_value(request["ttl"], request["value"])
             await self.redis.setex(key, request["ttl"], request["value"])
             return {}
         if operation == "reserve_slot" and set(request) == {
-            "operation", "key", "delay_ms", "ceiling_ms"
+            "operation",
+            "key",
+            "delay_ms",
+            "ceiling_ms",
         }:
             key = _valid_key(request["key"])
             delay = request["delay_ms"]
             ceiling = request["ceiling_ms"]
             if (
-                not key.startswith("politeness:rate:") or not key.endswith(":slots")
-                or type(delay) is not int or not 0 <= delay <= 2**31 - 1
-                or type(ceiling) is not int or ceiling != 30000
+                not key.startswith("politeness:rate:")
+                or not key.endswith(":slots")
+                or type(delay) is not int
+                or not 0 <= delay <= 2**31 - 1
+                or type(ceiling) is not int
+                or ceiling != 30000
             ):
                 raise ValueError("invalid reservation")
             value = await self.redis.eval(RESERVE_SLOT_SCRIPT, 1, key, delay, ceiling)

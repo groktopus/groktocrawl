@@ -22,7 +22,6 @@ from common.service_auth import SERVICE_AUTH_HEADER, service_authorized
 from common.stage_metrics import inc_counter, observe_elapsed
 
 from .browser_recovery import stop_container_recycle
-from .cookie_store import close_client, get_client
 from .exceptions import (
     BarrierDetectedError,
     BrowserError,
@@ -125,7 +124,7 @@ class ContentsOptions(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app):
-    """Connect to Valkey on startup, close on shutdown.
+    """Manage the browser pool across startup and shutdown.
 
     Also loads site adapters (YouTube, etc.) — safe to call even
     if the adapters package is not yet installed. Probes Playwright
@@ -158,7 +157,6 @@ async def lifespan(app):
         except Exception as exc:
             logger.warning("Browser pool startup failed; requests will retry: %s", exc)
 
-    await get_client()
     try:
         yield
     finally:
@@ -192,7 +190,6 @@ async def lifespan(app):
             from .browser_recovery import schedule_container_recycle
 
             schedule_container_recycle()
-        await close_client()
         if not recycle_required:
             await stop_container_recycle()
 

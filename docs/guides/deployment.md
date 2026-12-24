@@ -214,6 +214,16 @@ live protocol probe requires a Docker-capable deployment environment.
 
 ## Browser compatibility
 
+Cloudflare clearance cookies stay in the browser context that received them.
+Navigations within a session retain normal browser cookie behavior. New sessions
+and independent scrapes may encounter challenges more often.
+
+Upgrade the scraper, browser controller and renderer together. Drain old
+instances first so they stop using the shared cache. Existing entries expire
+within 25 minutes of their last write. No Valkey flush is needed. Rolling
+back to a version with the shared cache restores cross-session reuse, even
+after old entries expire.
+
 Standard browser rendering runs in an isolated renderer. The embedded scraper
 CAPTCHA solver is unavailable on this path. Setting `CAPTCHA_VISION_*` does
 not enable it. Pages that depend on this recovery step may return a challenge

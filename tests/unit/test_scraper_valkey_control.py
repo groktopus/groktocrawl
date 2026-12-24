@@ -73,7 +73,9 @@ def test_only_fixed_keyspaces_and_reservation_script_are_client_capabilities():
     with pytest.raises(ValueError, match="invalid key"):
         asyncio.run(client.get("admin:settings"))
     with pytest.raises(ValueError, match="reservation keys"):
-        asyncio.run(client.setex(f"politeness:rate:{_digest('example')}:slots", 10, "x"))
+        asyncio.run(
+            client.setex(f"politeness:rate:{_digest('example')}:slots", 10, "x")
+        )
     with pytest.raises(ValueError, match="unsupported Valkey script"):
         asyncio.run(client.eval("return redis.call('FLUSHALL')", 0))
     with pytest.raises(ValueError, match="invalid reservation parameters"):
@@ -89,7 +91,7 @@ def test_only_fixed_keyspaces_and_reservation_script_are_client_capabilities():
 
 
 @pytest.mark.asyncio
-async def test_typed_socket_preserves_cache_robots_cookie_and_rate_operations():
+async def test_typed_socket_preserves_cache_robots_and_rate_operations():
     socket_dir = Path(tempfile.mkdtemp(prefix="vk-", dir="/tmp"))
     os.chown(socket_dir, os.getuid(), os.getgid())
     socket_dir.chmod(0o700)
@@ -120,13 +122,16 @@ async def test_typed_socket_preserves_cache_robots_cookie_and_rate_operations():
         await client.setex(cache_key, 3600, '{"markdown":"cached"}')
         await client.setex(robots_key, 3600, "User-agent: *")
         await client.setex(rate_key, 60, "123.0")
-        await client.setex(cookie_key, 1500, '{"cookies":[]}')
+        with pytest.raises(ValueError, match="invalid key"):
+            await client.setex(cookie_key, 1500, '{"cookies":[]}')
         assert await client.get(cache_key) == '{"markdown":"cached"}'
         assert await client.get(robots_key) == "User-agent: *"
         assert await client.get(rate_key) == "123.0"
-        assert await client.get(cookie_key) == '{"cookies":[]}'
+        with pytest.raises(ValueError, match="invalid key"):
+            await client.get(cookie_key)
         assert await client.eval(_RESERVE_SLOT, 1, f"{rate_key}:slots", 125, 30000) == 0
-        assert redis.ttls[cookie_key] == 1500
+        assert cookie_key not in redis.values
+        assert redis.ttls[cache_key] == 3600
         assert [call[0] for call in redis.calls].count("eval") == 1
         with pytest.raises(ValueError, match="unsupported Valkey script"):
             await client.eval("return redis.call('CONFIG', 'SET')", 0)
@@ -165,7 +170,9 @@ async def test_third_held_connection_is_rejected_without_waiting_for_a_frame():
             connections.append(await asyncio.open_unix_connection(socket_path))
         await asyncio.sleep(0.05)
         assert server.active == MAX_ACTIVE_CONNECTIONS
-        rejected_reader, rejected_writer = await asyncio.open_unix_connection(socket_path)
+        rejected_reader, rejected_writer = await asyncio.open_unix_connection(
+            socket_path
+        )
         try:
             rejected = await asyncio.wait_for(rejected_reader.readline(), timeout=1)
             assert rejected == b""
