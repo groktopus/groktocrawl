@@ -479,8 +479,9 @@ def test_capture_composition_runs_real_ingress_scrape_meta_and_network_probes():
     egress_source = (
         ROOT / "tests/integration/scraper_egress_boundary_probe.py"
     ).read_text()
-    for capability in ("cache", "robots", "rate", "clearance"):
+    for capability in ("cache", "robots", "rate"):
         assert f'"{capability}"' in egress_source
+    assert "cf:clearance:" in egress_source
     assert "RESERVE_SLOT_SCRIPT" in egress_source
     compose = yaml.safe_load((ROOT / "compose.protected-capture-ci.yml").read_text())
     assert (

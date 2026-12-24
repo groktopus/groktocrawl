@@ -397,7 +397,6 @@ async def _playwright_fetch_unbounded(
     from playwright.async_api import async_playwright
 
     from .browser_pool import get_browser_pool
-    from .cookie_store import inject_cookies, store_cookies
     from .stealth import create_stealth_browser, create_stealth_context
 
     proxy_label = proxy.get("server", "none") if proxy else "none"
@@ -458,19 +457,17 @@ async def _playwright_fetch_unbounded(
                         browser, cloakbrowser=cloakbrowser, **context_kwargs
                     )
                 page = await context.new_page()
-                # Inject cached Cloudflare clearance cookies before navigation
-                await inject_cookies(url, context)
             except Exception:
                 observe_elapsed(
                     _BROWSER_SETUP_SECONDS,
-                    "Browser launch, context, page, and cookie-injection latency",
+                    "Browser launch, context, and page setup latency",
                     {},
                     setup_started,
                 )
                 raise
             observe_elapsed(
                 _BROWSER_SETUP_SECONDS,
-                "Browser launch, context, page, and cookie-injection latency",
+                "Browser launch, context, and page setup latency",
                 {},
                 setup_started,
             )
@@ -503,7 +500,7 @@ async def _playwright_fetch_unbounded(
                 # Active polling: check every 2s for up to 30s for the challenge to clear.
                 # The challenge resolves when either:
                 #   a) The page navigates to the real target URL (CF issues 302)
-                #   b) cf_clearance cookie appears in the browser context
+                #   b) cf_clearance cookie applies to the current page
                 resolved = False
                 for attempt in range(15):
                     await page.wait_for_timeout(2000)
@@ -519,7 +516,7 @@ async def _playwright_fetch_unbounded(
                         resolved = True
                         break
                     # Also check for cf_clearance cookie as secondary signal
-                    cookies = await context.cookies()
+                    cookies = await context.cookies([current_url])
                     if any(c.get("name") == "cf_clearance" for c in cookies):
                         logger.info(
                             "Bot challenge resolved (cf_clearance cookie) on attempt %d for %s",
@@ -771,7 +768,6 @@ async def _playwright_fetch_unbounded(
                                 )
                             except Exception:
                                 logger.debug("Image selection unavailable after render")
-                        await store_cookies(url, context)
                         return {
                             **hints,
                             "markdown": markdown,

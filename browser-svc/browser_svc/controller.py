@@ -11,15 +11,11 @@ import os
 import re
 import stat
 from collections.abc import AsyncIterator
-from contextlib import suppress
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-
-from .cookie_rpc import DEFAULT_COOKIE_RPC_SOCKET, CookieRPCServer
-from .settings import load_settings
 
 DEFAULT_RENDERER_SOCKET = "/run/browser/renderer.sock"
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
@@ -41,8 +37,10 @@ _RESPONSE_HOP_HEADERS = _REQUEST_HOP_HEADERS | {"content-length"}
 
 
 def _renderer_socket_path(value: str | None = None) -> str:
-    path = value if value is not None else os.environ.get(
-        "BROWSER_RENDERER_SOCKET", DEFAULT_RENDERER_SOCKET
+    path = (
+        value
+        if value is not None
+        else os.environ.get("BROWSER_RENDERER_SOCKET", DEFAULT_RENDERER_SOCKET)
     )
     if not Path(path).is_absolute() or "\x00" in path:
         raise ValueError("renderer socket must be an absolute filesystem path")
@@ -55,7 +53,7 @@ def create_app(socket_path: str | None = None) -> FastAPI:
     app = FastAPI(title="GroktoCrawl Browser Controller", version="0.1.0")
 
     @app.on_event("startup")
-    async def start_cookie_rpc() -> None:
+    async def configure_controller_socket() -> None:
         controller_socket = os.environ.get("BROWSER_CONTROLLER_SOCKET")
         if controller_socket and os.path.exists(controller_socket):
             socket_stat = os.lstat(controller_socket)
@@ -63,38 +61,6 @@ def create_app(socket_path: str | None = None) -> FastAPI:
                 raise RuntimeError("browser controller endpoint is not a Unix socket")
             os.chown(controller_socket, -1, 20000)
             os.chmod(controller_socket, 0o660)
-        settings = load_settings()
-        redis_client = None
-        try:
-            import redis.asyncio as aioredis
-
-            redis_client = aioredis.Redis(
-                host=settings.valkey_host,
-                port=settings.valkey_port,
-                decode_responses=True,
-            )
-            await redis_client.ping()
-        except Exception:
-            if redis_client is not None:
-                with suppress(Exception):
-                    await redis_client.aclose()
-            redis_client = None
-        rpc = CookieRPCServer(
-            os.environ.get("BROWSER_COOKIE_RPC_SOCKET", DEFAULT_COOKIE_RPC_SOCKET),
-            redis_client,
-        )
-        await rpc.start()
-        app.state.cookie_rpc = rpc
-        app.state.redis = redis_client
-
-    @app.on_event("shutdown")
-    async def stop_cookie_rpc() -> None:
-        rpc = getattr(app.state, "cookie_rpc", None)
-        if rpc is not None:
-            await rpc.close()
-        redis_client = getattr(app.state, "redis", None)
-        if redis_client is not None:
-            await redis_client.aclose()
 
     @app.api_route(
         "/{path:path}", methods=["GET", "POST", "DELETE"], include_in_schema=False
@@ -107,18 +73,15 @@ def create_app(socket_path: str | None = None) -> FastAPI:
 
         declared_length = request.headers.get("content-length")
         if declared_length and declared_length.isdecimal():
-            if len(declared_length) > len(str(MAX_REQUEST_BYTES)) or int(
-                declared_length
-            ) > MAX_REQUEST_BYTES:
-                return JSONResponse(
-                    {"detail": "request too large"}, status_code=413
-                )
+            if (
+                len(declared_length) > len(str(MAX_REQUEST_BYTES))
+                or int(declared_length) > MAX_REQUEST_BYTES
+            ):
+                return JSONResponse({"detail": "request too large"}, status_code=413)
         body_buffer = bytearray()
         async for chunk in request.stream():
             if len(body_buffer) + len(chunk) > MAX_REQUEST_BYTES:
-                return JSONResponse(
-                    {"detail": "request too large"}, status_code=413
-                )
+                return JSONResponse({"detail": "request too large"}, status_code=413)
             body_buffer.extend(chunk)
         body = bytes(body_buffer)
 

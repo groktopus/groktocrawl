@@ -26,7 +26,6 @@ from browser_svc.app import (
 )
 from browser_svc.app import startup as browser_app_startup
 from browser_svc.controller import create_app
-from browser_svc.cookie_rpc import CookieRPCClient, CookieRPCServer
 
 from tests.outcome_governance import governed_skip
 
@@ -288,63 +287,6 @@ def test_protected_renderer_blocks_local_or_non_http_navigation(url: str):
 def test_invalid_proxy_config_fails_closed(proxy: str):
     with pytest.raises(RuntimeError, match="capture proxy URL is invalid"):
         _chromium_launch_options({"BROWSER_CAPTURE_PROXY_URL": proxy})
-
-
-@pytest.mark.asyncio
-async def test_cookie_rpc_preserves_domain_keys_ttls_and_concurrent_sessions(
-    monkeypatch: pytest.MonkeyPatch,
-):
-    class FakeRedis:
-        def __init__(self):
-            self.values: dict[str, tuple[str, int]] = {}
-
-        async def get(self, key: str) -> str | None:
-            value = self.values.get(key)
-            return value[0] if value else None
-
-        async def setex(self, key: str, ttl: int, value: str) -> None:
-            self.values[key] = (value, ttl)
-
-    socket_path = f"/tmp/cr-{uuid.uuid4().hex[:10]}.sock"
-    monkeypatch.setattr("browser_svc.cookie_rpc.os.chown", lambda *_args: None)
-    redis = FakeRedis()
-    server = CookieRPCServer(socket_path, redis)
-    try:
-        await server.start()
-    except OSError as error:
-        _skip_if_socket_binding_is_restricted(error)
-    first = CookieRPCClient(socket_path)
-    second = CookieRPCClient(socket_path)
-    try:
-        await asyncio.gather(
-            first.setex("cf:clearance:example.test", 30, "cookie-a"),
-            second.setex("cf:clearance:other.test", 600, "cookie-b"),
-        )
-        assert await first.get("cf:clearance:example.test") == "cookie-a"
-        assert await second.get("cf:clearance:other.test") == "cookie-b"
-        assert redis.values == {
-            "cf:clearance:example.test": ("cookie-a", 30),
-            "cf:clearance:other.test": ("cookie-b", 600),
-        }
-    finally:
-        await server.close()
-
-
-@pytest.mark.asyncio
-async def test_cookie_rpc_rejects_unscoped_keys(monkeypatch: pytest.MonkeyPatch):
-    socket_path = f"/tmp/cr-{uuid.uuid4().hex[:10]}.sock"
-    monkeypatch.setattr("browser_svc.cookie_rpc.os.chown", lambda *_args: None)
-    server = CookieRPCServer(socket_path, None)
-    try:
-        await server.start()
-    except OSError as error:
-        _skip_if_socket_binding_is_restricted(error)
-    client = CookieRPCClient(socket_path)
-    try:
-        with pytest.raises(ValueError, match="invalid cookie key"):
-            await client.get("admin:settings")
-    finally:
-        await server.close()
 
 
 @pytest.mark.asyncio

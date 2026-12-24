@@ -6,7 +6,6 @@ Each session is an isolated Chromium instance with its own context.
 
 import asyncio
 import ipaddress
-import json
 import logging
 import os
 import random
@@ -32,77 +31,16 @@ from common.logging import setup_logging
 from common.metrics import METRICS
 from common.middleware import add_request_id_middleware
 from common.stage_metrics import inc_counter, set_gauge
-from common.url import extract_domain, is_private_host_literal
+from common.url import is_private_host_literal
 
 from . import lifecycle
 from .capacity_metrics import CapacityMetrics
-from .cookie_rpc import DEFAULT_COOKIE_RPC_SOCKET, CookieRPCClient
 from .lifecycle import BrowserOwner
 from .process_health import process_capacity
 from .recovery import ContainerRecycler
 
 setup_logging()
 logger = logging.getLogger(__name__)
-
-# ── Cookie persistence ─────────────────────────────────────────
-COOKIE_STORE_PREFIX = "cf:clearance:"
-COOKIE_TTL_SECONDS = 1500  # 25 minutes (under Cloudflare's typical 30m expiry)
-
-
-def _cookie_key(url: str) -> str:
-    """Extract TLD+1 domain for cookie scoping."""
-    hostname = extract_domain(url) or "unknown"
-    parts = hostname.split(".")
-    if len(parts) >= 2:
-        domain = ".".join(parts[-2:])
-    else:
-        domain = parts[0]
-    return f"{COOKIE_STORE_PREFIX}{domain}"
-
-
-async def _inject_cookies(url: str, context, redis_client) -> None:
-    """Inject stored Cloudflare clearance cookies before navigation."""
-    if not redis_client:
-        return
-    try:
-        key = _cookie_key(url)
-        stored = await redis_client.get(key)
-        if stored:
-            data = json.loads(stored)
-            await context.add_cookies(data["cookies"])
-            remaining = data.get("ttl", 0) - (time.time() - data.get("resolved_at", 0))
-            if remaining > 0:
-                logger.info(
-                    "Injected %d stored cookies for %s (%.0fs remaining)",
-                    len(data["cookies"]),
-                    url,
-                    remaining,
-                )
-    except Exception as e:
-        logger.debug("Cookie injection failed for %s: %s", url, e)
-
-
-async def _store_cookies(url: str, context, redis_client) -> None:
-    """Store Cloudflare clearance cookies after successful navigation."""
-    if not redis_client:
-        return
-    try:
-        cookies = await context.cookies()
-        cf_cookies = [c for c in cookies if c.get("name") == "cf_clearance"]
-        if cf_cookies:
-            key = _cookie_key(url)
-            payload = json.dumps(
-                {
-                    "cookies": cf_cookies,
-                    "resolved_at": time.time(),
-                    "ttl": COOKIE_TTL_SECONDS,
-                }
-            )
-            await redis_client.setex(key, COOKIE_TTL_SECONDS, payload)
-            logger.info("Stored %d cf_clearance cookies for %s", len(cf_cookies), url)
-    except Exception as e:
-        logger.debug("Cookie storage failed for %s: %s", url, e)
-
 
 # ── Stealth configuration ─────────────────────────────────────
 # Real Chrome user agent to avoid bot detection
@@ -320,11 +258,6 @@ async def startup():
     global _cleanup_task, _shutting_down
     _require_renderer_launch_options()
     _shutting_down = False
-    cookie_socket = os.environ.get(
-        "BROWSER_COOKIE_RPC_SOCKET", DEFAULT_COOKIE_RPC_SOCKET
-    )
-    app.state.redis = CookieRPCClient(cookie_socket)
-    logger.info("Protected renderer started with private cookie RPC")
     _cleanup_task = asyncio.create_task(_cleanup_loop())
 
 
@@ -405,11 +338,6 @@ async def shutdown():
     tasks = [_begin_cleanup(sid, owner) for sid, owner in list(_owners.items())]
     if tasks:
         await asyncio.gather(*(asyncio.shield(task) for task in tasks))
-    redis = getattr(app.state, "redis", None)
-    close = getattr(redis, "aclose", None)
-    if close is not None:
-        owner = BrowserOwner()
-        await owner.bounded(close(), lifecycle.CLOSE_TIMEOUT)
 
 
 def _admission_reason(capacity: dict) -> str | None:
@@ -605,10 +533,7 @@ async def execute_action(session_id: str, req: BrowserExecuteRequest):
                     status_code=400,
                     detail="Navigation to private or internal destination blocked",
                 )
-            # Inject stored Cloudflare clearance cookies before navigation
-            redis_client = getattr(app.state, "redis", None)
-            await _inject_cookies(req.url, session.context, redis_client)
-
+            # Chromium owns cookies for this session only. Never copy them between contexts.
             navigation_response = await page.goto(
                 req.url, wait_until="networkidle", timeout=req.timeout
             )
@@ -628,9 +553,6 @@ async def execute_action(session_id: str, req: BrowserExecuteRequest):
                 challenge_resolved = not _is_bot_challenge(title, current_url)
                 if not challenge_resolved:
                     logger.warning("Bot challenge persisted after wait for %s", req.url)
-
-            # Store Cloudflare cookies after successful navigation
-            await _store_cookies(req.url, session.context, redis_client)
 
             result = {"url": current_url, "title": title}
             # Keep navigation success semantics unchanged while exposing only

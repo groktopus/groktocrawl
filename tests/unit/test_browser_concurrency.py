@@ -206,7 +206,6 @@ def test_browser_concurrency_setting_rejects_zero():
 async def test_goto_raise_still_records_navigation_histogram(monkeypatch):
     """A page.goto failure must still sample the navigation latency histogram."""
     import playwright.async_api
-    import scraper.cookie_store as cookie_store
     import scraper.fetch_tiers as tiers
     import scraper.stealth as stealth
 
@@ -235,15 +234,11 @@ async def test_goto_raise_still_records_navigation_histogram(monkeypatch):
     async def create_context(browser, cloakbrowser=False, **kwargs):
         return Context()
 
-    async def noop_inject(_url, _context):
-        return None
-
     monkeypatch.setattr(
         playwright.async_api, "async_playwright", lambda: PlaywrightManager()
     )
     monkeypatch.setattr(stealth, "create_stealth_browser", create_browser)
     monkeypatch.setattr(stealth, "create_stealth_context", create_context)
-    monkeypatch.setattr(cookie_store, "inject_cookies", noop_inject)
 
     before = _histogram_count("groktocrawl_browser_navigation_seconds")
 

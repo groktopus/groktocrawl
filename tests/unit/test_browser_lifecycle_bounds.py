@@ -211,8 +211,7 @@ async def test_simultaneous_admission_and_health(resources):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_closes_active_and_stops_admission(resources, monkeypatch):
-    monkeypatch.setattr(service.app.state, "redis", None, raising=False)
+async def test_shutdown_closes_active_and_stops_admission(resources):
     await service.create_browser(service.BrowserCreateRequest())
     await service.shutdown()
     resources.controller.stop.assert_awaited_once()
@@ -285,8 +284,7 @@ async def test_closing_reservation_is_not_released_early(resources):
 
 
 @pytest.mark.asyncio
-async def test_shutdown_during_creation_cannot_publish_session(resources, monkeypatch):
-    monkeypatch.setattr(service.app.state, "redis", None, raising=False)
+async def test_shutdown_during_creation_cannot_publish_session(resources):
     entered = asyncio.Event()
 
     async def launch(**kwargs):
@@ -308,9 +306,8 @@ async def test_shutdown_during_creation_cannot_publish_session(resources, monkey
 @pytest.mark.asyncio
 @pytest.mark.parametrize("boundary", ["start", "launch"])
 async def test_shutdown_retains_late_start_or_cancellation_resistant_launch(
-    resources, monkeypatch, boundary
+    resources, boundary
 ):
-    monkeypatch.setattr(service.app.state, "redis", None, raising=False)
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def delayed(*args, **kwargs):

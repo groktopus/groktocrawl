@@ -216,7 +216,6 @@ services:
       BROWSER_PROTECTED_RENDERER: "1"
       BROWSER_CAPTURE_PROXY_URL: http://172.31.254.10:8080
       BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
-      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - candidate_browser_renderer_socket:/run/browser
@@ -257,10 +256,7 @@ services:
         aliases: [browser-svc]
     environment:
       BROWSER_RENDERER_SOCKET: /run/browser/renderer.sock
-      BROWSER_COOKIE_RPC_SOCKET: /run/browser/cookies.sock
       BROWSER_CONTROLLER_SOCKET: /run/browser-control/controller.sock
-      VALKEY_HOST: candidate-valkey
-      VALKEY_PORT: "6379"
     volumes:
       - candidate_browser_renderer_socket:/run/browser
       - candidate_browser_controller_socket:/run/browser-control
@@ -273,8 +269,6 @@ services:
         condition: service_healthy
       candidate-scraper-socket-init:
         condition: service_completed_successfully
-      candidate-valkey:
-        condition: service_healthy
     healthcheck:
       test:
         - CMD

@@ -43,9 +43,6 @@ class _Context:
     async def new_page(self):
         return _Page()
 
-    async def cookies(self):
-        return []
-
 
 class _Browser:
     async def close(self):
@@ -71,7 +68,6 @@ def _extraction_hist_count() -> float:
 
 
 def _install_fakes(monkeypatch):
-    import scraper.cookie_store as cookie_store
     import scraper.stealth as stealth
 
     monkeypatch.setitem(
@@ -88,12 +84,6 @@ def _install_fakes(monkeypatch):
 
     monkeypatch.setattr(stealth, "create_stealth_browser", create_browser)
     monkeypatch.setattr(stealth, "create_stealth_context", create_context)
-
-    async def noop(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(cookie_store, "inject_cookies", noop)
-    monkeypatch.setattr(cookie_store, "store_cookies", noop)
 
 
 @pytest.mark.asyncio
@@ -257,8 +247,18 @@ async def test_challenge_not_resolved_records_navigation(monkeypatch):
 
     _install_fakes(monkeypatch)
     monkeypatch.setattr(tiers, "_is_bot_challenge", lambda *_a: True)
+    redirected = "https://challenge.example.test/check"
+    monkeypatch.setattr(_Page, "url", redirected)
+    lookups = []
 
+    async def cookies(self, urls=None):
+        lookups.append(urls)
+        # Only an unrelated origin in the same context has clearance.
+        return [] if urls == [redirected] else [{"name": "cf_clearance"}]
+
+    monkeypatch.setattr(_Context, "cookies", cookies, raising=False)
     result = await tiers._playwright_fetch_unbounded("https://example.test", None)
+    assert lookups == [[redirected]] * 15
     assert result is None
     assert (
         "groktocrawl_browser_navigation_seconds_count" in METRICS.generate_openmetrics()
@@ -289,13 +289,7 @@ async def test_cleanup_error_records_outcome(monkeypatch):
 
     monkeypatch.setattr(stealth, "create_stealth_browser", create_browser)
     monkeypatch.setattr(stealth, "create_stealth_context", create_context)
-    import scraper.cookie_store as cookie_store
 
-    async def noop(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(cookie_store, "inject_cookies", noop)
-    monkeypatch.setattr(cookie_store, "store_cookies", noop)
     monkeypatch.setattr(tiers, "html_to_markdown", lambda _html: "content " * 100)
 
     with pytest.raises(tiers.BrowserCleanupIncompleteError):

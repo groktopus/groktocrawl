@@ -565,7 +565,7 @@ async def test_unresolved_turnstile_survives_failed_flaresolverr_without_cache(
 
 
 @pytest.mark.asyncio
-async def test_tier3_stores_cookies_before_closing_browser(monkeypatch):
+async def test_tier3_closes_browser_without_transferring_cookies(monkeypatch):
     import scraper.fetch_tiers as tiers
 
     events = []
@@ -590,6 +590,12 @@ async def test_tier3_stores_cookies_before_closing_browser(monkeypatch):
         async def new_page(self):
             return Page()
 
+        async def cookies(self, *_args, **_kwargs):
+            pytest.fail("Successful navigation must not export cookies")
+
+        async def add_cookies(self, *_args, **_kwargs):
+            pytest.fail("Fresh contexts must not import shared cookies")
+
     class Browser:
         async def close(self):
             events.append("close")
@@ -607,12 +613,6 @@ async def test_tier3_stores_cookies_before_closing_browser(monkeypatch):
     async def create_context(*_args, **_kwargs):
         return Context()
 
-    async def store(*_args):
-        events.append("store")
-
-    async def inject(*_args):
-        return None
-
     monkeypatch.setitem(
         sys.modules,
         "playwright.async_api",
@@ -621,13 +621,11 @@ async def test_tier3_stores_cookies_before_closing_browser(monkeypatch):
     monkeypatch.setattr("scraper.stealth.create_stealth_browser", create_browser)
     monkeypatch.setattr("scraper.stealth.create_stealth_context", create_context)
     monkeypatch.setattr(tiers, "_is_private_url", lambda _url: (False, ""))
-    monkeypatch.setattr("scraper.cookie_store.inject_cookies", inject)
-    monkeypatch.setattr("scraper.cookie_store.store_cookies", store)
     monkeypatch.setattr(tiers, "html_to_markdown", lambda _html: "content " * 100)
 
     result = await tiers._playwright_fetch_with_proxy("https://example.test", None)
     assert result and result["source"] == "playwright"
-    assert events == ["store", "close"]
+    assert events == ["close"]
 
 
 @pytest.mark.asyncio
