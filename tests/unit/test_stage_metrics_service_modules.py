@@ -159,8 +159,6 @@ async def test_resolved_challenge_omits_stale_navigation_status(monkeypatch):
     bapp._sessions.clear()
     monkeypatch.setattr(bapp, "_owners", {})
     monkeypatch.setattr(bapp, "_shutting_down", False)
-    monkeypatch.setattr(bapp, "_inject_cookies", AsyncMock())
-    monkeypatch.setattr(bapp, "_store_cookies", AsyncMock())
     bapp._sessions["sid"] = SessionData(
         object(), object(), Page(), ttl=300, playwright=object()
     )

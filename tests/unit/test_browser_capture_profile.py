@@ -14,6 +14,11 @@ def test_default_compose_requires_an_isolated_browser_renderer():
     renderer = services["browser-renderer-svc"]
     gateway = services["capture-egress-svc"]
 
+    assert "valkey" not in controller["depends_on"]
+    for service in (controller, renderer):
+        assert "BROWSER_COOKIE_RPC_SOCKET" not in service["environment"]
+        assert "VALKEY_HOST" not in service["environment"]
+
     assert "browser_svc.controller:app" in controller["command"]
     assert controller["command"][-1] == "8012"
     assert "capture_browser" not in controller.get("networks", {})
@@ -58,6 +63,11 @@ def test_candidate_renderer_has_only_internal_gateway_network_and_uds_api():
     renderer = services["candidate-browser-renderer"]
     controller = services["candidate-browser-controller"]
     gateway = services["candidate-capture-egress"]
+
+    assert "candidate-valkey" not in controller["depends_on"]
+    for service in (controller, renderer):
+        assert "BROWSER_COOKIE_RPC_SOCKET" not in service["environment"]
+        assert "VALKEY_HOST" not in service["environment"]
 
     assert renderer["networks"] == {
         "candidate_browser_capture": {"ipv4_address": "172.31.254.11"}

@@ -4,9 +4,9 @@ The experimental candidate Compose overlay has an opt-in browser profile that
 keeps the existing browser API while separating its network-facing controller
 from the Chromium renderer. The controller forwards the current API over a
 fixed Unix socket, and the renderer's only permitted network destination is
-the capture gateway. Clearance-cookie values remain in Valkey; the renderer
-uses a narrow Unix-socket RPC for the existing domain-scoped, expiring cookie
-operations. The internal capture network uses a fixed private subnet with
+the capture gateway. Cookies stay in the active browser context. The controller
+does not provide a cookie store or require Valkey for navigation. The internal
+capture network uses a fixed private subnet with
 reserved gateway and renderer addresses so the renderer firewall can allow
 only the gateway's numeric address.
 
@@ -40,7 +40,7 @@ logs, or this document.
 
 This is an opt-in integration and qualification step, not full capture-stack
 qualification. The offline checks cover the controller/renderer socket
-boundary, cookie RPC contract, exact default-deny firewall rules, and synthetic
+boundary, browser session isolation, exact default-deny firewall rules, and synthetic
 gateway behavior. The hosted runtime job builds the selected Compose dependency
 graph and probes Chromium's local-network boundary and renderer privileges.
 Passing these checks does not establish qualification against all sites,

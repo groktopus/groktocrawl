@@ -4,7 +4,6 @@ Tests core logic functions that don't require a running browser or Docker stack.
 Run with: python3 -m pytest tests/test_browser_svc_unit.py -v
 """
 
-import json
 import os
 import sys
 import time
@@ -18,7 +17,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "browser-
 import browser_svc.app as browser_app
 from browser_svc.app import (
     CLOUDFLARE_INDICATORS,
-    COOKIE_STORE_PREFIX,
     DDOS_GUARD_INDICATORS,
     REAL_CHROME_UA,
     BrowserCreateRequest,
@@ -26,60 +24,11 @@ from browser_svc.app import (
     BrowserExecuteRequest,
     BrowserExecuteResponse,
     SessionData,
-    _cookie_key,
-    _inject_cookies,
     _is_bot_challenge,
-    _store_cookies,
 )
-from browser_svc.settings import BrowserSettings, load_settings
 
 # ═══════════════════════════════════════════════════════════════════
-# 1. _cookie_key URL scoping
-# ═══════════════════════════════════════════════════════════════════
-
-
-class TestCookieKey:
-    """_cookie_key() builds a TLD+1 scoped Valkey key from a URL."""
-
-    def test_standard_com_domain(self):
-        """www.example.com/page yields cf:clearance:example.com."""
-        key = _cookie_key("https://www.example.com/page")
-        assert key == f"{COOKIE_STORE_PREFIX}example.com"
-
-    def test_substack_subdomain(self):
-        """Substack subdomain yields substack.com."""
-        key = _cookie_key("https://heathercoxrichardson.substack.com/p/article")
-        assert key == f"{COOKIE_STORE_PREFIX}substack.com"
-
-    def test_co_uk_domain(self):
-        """blog.example.co.uk yields co.uk (simple TLD+1 limitation)."""
-        key = _cookie_key("https://blog.example.co.uk/article")
-        assert key.startswith(COOKIE_STORE_PREFIX)
-        assert "co.uk" in key
-
-    def test_ip_address(self):
-        """IP-based URL still produces a key."""
-        key = _cookie_key("http://192.168.1.1/admin")
-        assert key.startswith(COOKIE_STORE_PREFIX)
-
-    def test_localhost(self):
-        """localhost URL produces a key."""
-        key = _cookie_key("http://localhost:8080/health")
-        assert key.startswith(COOKIE_STORE_PREFIX)
-
-    def test_single_label_hostname(self):
-        """Single-label hostname produces a key."""
-        key = _cookie_key("http://internal-service/page")
-        assert key.startswith(COOKIE_STORE_PREFIX)
-
-    def test_empty_url(self):
-        """Empty URL uses 'unknown' as fallback."""
-        key = _cookie_key("")
-        assert key == f"{COOKIE_STORE_PREFIX}unknown"
-
-
-# ═══════════════════════════════════════════════════════════════════
-# 2. _is_bot_challenge detection
+# 1. _is_bot_challenge detection
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -165,7 +114,7 @@ class TestIsBotChallenge:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 3. is_private_host — uses common.url directly
+# 2. is_private_host — uses common.url directly
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -240,143 +189,50 @@ class TestIsPrivateHost:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 4. _inject_cookies / _store_cookies with mock Valkey
+# 3. Session-local cookie handling
 # ═══════════════════════════════════════════════════════════════════
 
 
-class MockContext:
-    """Minimal async mock for a Playwright BrowserContext."""
-
-    def __init__(self, cookies: list[dict] | None = None):
-        self._cookies = cookies or []
-
-    async def cookies(self, *args, **kwargs):
-        return self._cookies
-
-    async def add_cookies(self, cookies):
-        self._cookies = cookies
-
-
-class TestInjectCookies:
-    """_inject_cookies() with mock Valkey/Redis client."""
-
-    @pytest.mark.asyncio
-    async def test_inject_no_redis(self):
-        """No-op when redis_client is None."""
-        context = MockContext()
-        result = await _inject_cookies("https://example.com", context, None)
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_inject_with_stored_cookies(self):
-        """Cookies are injected when stored data exists."""
-        redis = AsyncMock()
-        stored_cookies = [{"name": "cf_clearance", "value": "abc123"}]
-        redis.get.return_value = json.dumps(
-            {
-                "cookies": stored_cookies,
-                "resolved_at": time.time(),
-                "ttl": 1500,
-            }
+@pytest.mark.asyncio
+async def test_navigation_never_transfers_cookies_between_contexts(monkeypatch):
+    """Even a populated legacy store must stay untouched across navigations."""
+    legacy = AsyncMock()
+    legacy.get.return_value = '{"cookies":[{"name":"cf_clearance","value":"legacy"}]}'
+    monkeypatch.setattr(browser_app.app.state, "redis", legacy, raising=False)
+    monkeypatch.setattr(browser_app, "_sessions", {})
+    monkeypatch.setattr(browser_app, "_shutting_down", False)
+    monkeypatch.setattr(browser_app, "_owners", {})
+    url = "https://example.test/article"
+    contexts = [AsyncMock(), AsyncMock()]
+    for index, context in enumerate(contexts):
+        context.cookies.return_value = [
+            {"name": "cf_clearance", "domain": "example.test", "value": str(index)},
+            {"name": "cf_clearance", "domain": "other.test", "value": "other"},
+        ]
+        page = AsyncMock()
+        page.url = url
+        page.goto.return_value = None
+        page.title.return_value = "Article"
+        browser_app._sessions[str(index)] = SessionData(
+            object(), context, page, ttl=300, playwright=object()
         )
-        context = MockContext()
-        await _inject_cookies("https://example.com", context, redis)
-        redis.get.assert_called_once_with(f"{COOKIE_STORE_PREFIX}example.com")
-        assert context._cookies == stored_cookies
 
-    @pytest.mark.asyncio
-    async def test_inject_no_stored_cookies(self):
-        """No-op when no stored cookies for domain."""
-        redis = AsyncMock()
-        redis.get.return_value = None
-        context = MockContext()
-        await _inject_cookies("https://example.com", context, redis)
-        redis.get.assert_called_once()
-        assert context._cookies == []
-
-    @pytest.mark.asyncio
-    async def test_inject_handles_exception_gracefully(self):
-        """Exception during inject does not propagate."""
-        redis = AsyncMock()
-        redis.get.side_effect = Exception("Connection refused")
-        context = MockContext()
-        # Should not raise
-        await _inject_cookies("https://example.com", context, redis)
-        assert context._cookies == []
-
-
-class TestStoreCookies:
-    """_store_cookies() with mock Valkey/Redis client."""
-
-    @pytest.mark.asyncio
-    async def test_store_no_redis(self):
-        """No-op when redis_client is None."""
-        context = MockContext(cookies=[{"name": "cf_clearance", "value": "abc"}])
-        result = await _store_cookies("https://example.com", context, None)
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_store_cf_clearance_cookies(self):
-        """cf_clearance cookies are stored with setex."""
-        redis = AsyncMock()
-        cf_cookie = {
-            "name": "cf_clearance",
-            "value": "abc123",
-            "domain": ".example.com",
-        }
-        context = MockContext(cookies=[cf_cookie])
-        await _store_cookies("https://example.com", context, redis)
-        redis.setex.assert_called_once()
-        call_args = redis.setex.call_args[0]
-        assert call_args[0] == f"{COOKIE_STORE_PREFIX}example.com"
-        assert call_args[1] == 1500  # COOKIE_TTL_SECONDS
-        stored = json.loads(call_args[2])
-        assert stored["cookies"] == [cf_cookie]
-        assert stored["ttl"] == 1500
-
-    @pytest.mark.asyncio
-    async def test_store_non_cf_cookies_not_saved(self):
-        """Only cf_clearance cookies are stored — regular cookies are skipped."""
-        redis = AsyncMock()
-        context = MockContext(
-            cookies=[
-                {"name": "session_id", "value": "xyz"},
-                {"name": "csrf_token", "value": "abc"},
-            ]
+    for sid in ("0", "1", "0"):
+        result = await browser_app.execute_action(
+            sid, BrowserExecuteRequest(action="navigate", url=url)
         )
-        await _store_cookies("https://example.com", context, redis)
-        # No cf_clearance cookies → nothing stored
-        redis.setex.assert_not_called()
+        assert result.success
+        assert result.result["title"] == "Article"
 
-    @pytest.mark.asyncio
-    async def test_store_handles_exception_gracefully(self):
-        """Exception during store does not propagate."""
-        redis = AsyncMock()
-        redis.setex.side_effect = Exception("Connection refused")
-        context = MockContext(cookies=[{"name": "cf_clearance", "value": "abc"}])
-        # Should not raise
-        await _store_cookies("https://example.com", context, redis)
-
-    @pytest.mark.asyncio
-    async def test_store_with_mixed_cookies(self):
-        """cf_clearance among other cookies — only cf_clearance is stored."""
-        redis = AsyncMock()
-        context = MockContext(
-            cookies=[
-                {"name": "session_id", "value": "xyz"},
-                {"name": "cf_clearance", "value": "abc123"},
-                {"name": "csrf_token", "value": "abc"},
-            ]
-        )
-        await _store_cookies("https://example.com", context, redis)
-        redis.setex.assert_called_once()
-        stored = json.loads(redis.setex.call_args[0][2])
-        assert len(stored["cookies"]) == 1
-        assert stored["cookies"][0]["name"] == "cf_clearance"
+    assert not legacy.mock_calls
+    for context in contexts:
+        context.cookies.assert_not_called()
+        context.add_cookies.assert_not_called()
+        context.clear_cookies.assert_not_called()
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 5. BrowserCreateRequest / BrowserExecuteRequest models
+# 4. BrowserCreateRequest / BrowserExecuteRequest models
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -477,66 +333,7 @@ class TestResponseModels:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 6. BrowserSettings env parsing
-# ═══════════════════════════════════════════════════════════════════
-
-
-class TestBrowserSettings:
-    """BrowserSettings parses env vars correctly."""
-
-    def test_default_values(self):
-        """Default VALKEY_HOST is 'valkey', VALKEY_PORT is 6379."""
-        settings = BrowserSettings()
-        assert settings.valkey_host == "valkey"
-        assert settings.valkey_port == 6379
-
-    def test_custom_valkey_host(self, monkeypatch):
-        """VALKEY_HOST env var is picked up."""
-        monkeypatch.setenv("VALKEY_HOST", "my-valkey.example.com")
-        settings = BrowserSettings.model_validate(dict(os.environ))
-        assert settings.valkey_host == "my-valkey.example.com"
-        assert settings.valkey_port == 6379
-
-    def test_custom_valkey_port(self, monkeypatch):
-        """VALKEY_PORT env var is picked up."""
-        monkeypatch.setenv("VALKEY_PORT", "6380")
-        settings = BrowserSettings.model_validate(dict(os.environ))
-        assert settings.valkey_host == "valkey"
-        assert settings.valkey_port == 6380
-
-    def test_custom_both(self, monkeypatch):
-        """Both VALKEY_HOST and VALKEY_PORT are used."""
-        monkeypatch.setenv("VALKEY_HOST", "redis.example.com")
-        monkeypatch.setenv("VALKEY_PORT", "9736")
-        settings = BrowserSettings.model_validate(dict(os.environ))
-        assert settings.valkey_host == "redis.example.com"
-        assert settings.valkey_port == 9736
-
-
-class TestLoadSettings:
-    """load_settings() reads from os.environ."""
-
-    def test_load_settings_defaults(self, monkeypatch):
-        """load_settings without env vars uses defaults."""
-        monkeypatch.delenv("VALKEY_HOST", raising=False)
-        monkeypatch.delenv("VALKEY_PORT", raising=False)
-        settings = load_settings()
-        assert settings.valkey_host == "valkey"
-        assert settings.valkey_port == 6379
-
-    def test_load_settings_custom(self, monkeypatch):
-        """load_settings with env vars reflects them."""
-        monkeypatch.setenv("VALKEY_HOST", "myvalkey")
-        monkeypatch.setenv("VALKEY_PORT", "6380")
-        # Clear cache since load_settings is cached
-        load_settings.cache_clear()
-        settings = load_settings()
-        assert settings.valkey_host == "myvalkey"
-        assert settings.valkey_port == 6380
-
-
-# ═══════════════════════════════════════════════════════════════════
-# 7. SessionData.expired and SessionData.idle_seconds
+# 5. SessionData.expired and SessionData.idle_seconds
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -589,7 +386,7 @@ class TestSessionData:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 8. Playwright controller lifecycle
+# 6. Playwright controller lifecycle
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -667,7 +464,7 @@ class TestPlaywrightControllerLifecycle:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 8. REAL_CHROME_UA constant
+# 7. REAL_CHROME_UA constant
 # ═══════════════════════════════════════════════════════════════════
 
 
@@ -704,7 +501,7 @@ class TestRealChromeUA:
 
 
 # ═══════════════════════════════════════════════════════════════════
-# 9. Stealth init script content
+# 8. Stealth init script content
 # ═══════════════════════════════════════════════════════════════════
 
 
