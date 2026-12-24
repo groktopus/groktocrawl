@@ -26,7 +26,11 @@ def answers(*addresses):
 async def network(monkeypatch):
     monkeypatch.delenv("MAP_ALLOW_TEST_SITE", raising=False)
     dns = AsyncMock(return_value=answers(PUBLIC))
-    send = AsyncMock(return_value=httpx.Response(200, text='<a href="child">ok</a>'))
+    send = AsyncMock(
+        return_value=httpx.Response(
+            200, stream=httpx.ByteStream(b'<a href="child">ok</a>')
+        )
+    )
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     return dns, send
@@ -148,3 +152,71 @@ async def test_transport_dials_checked_address(monkeypatch):
     dns.assert_awaited_once()
     dial.assert_awaited_once()
     assert dial.call_args.kwargs["remote_host"] == PUBLIC
+
+
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+async def test_page_limit_and_recovery(network, monkeypatch, encoding):
+    import gzip
+
+    _, send = network
+    page = b'<a href="child">ok</a>' + b" " * 256
+    monkeypatch.setattr("agent.discovery._PAGE_BYTES", len(page))
+
+    def reply(data):
+        wire = gzip.compress(data) if encoding == "gzip" else data
+        return httpx.Response(
+            200, headers={"Content-Encoding": encoding}, stream=httpx.ByteStream(wire)
+        )
+
+    rejected = reply(page + b" ")
+    send.side_effect = [rejected, reply(page)]
+    with pytest.raises(UpstreamError):
+        await run("https://site.test/")
+    assert rejected.is_closed
+    assert (await run("https://site.test/")).links == ["https://site.test/child"]
+
+
+@pytest.mark.parametrize("encoding", ["gzip, gzip", "unknown", "gzip"])
+async def test_encoding_failure_is_upstream_error(network, encoding):
+    _, send = network
+    response = httpx.Response(
+        200, headers={"Content-Encoding": encoding}, stream=httpx.ByteStream(b"invalid")
+    )
+    send.return_value = response
+    with pytest.raises(UpstreamError):
+        await run("https://site.test/")
+    assert response.is_closed
+
+
+async def test_page_wire_limit_closes_before_reading(network, monkeypatch):
+    _, send = network
+    monkeypatch.setattr("agent.discovery._PAGE_BYTES", 8)
+    response = httpx.Response(
+        200, headers={"Content-Length": "9"}, stream=httpx.ByteStream(b"")
+    )
+    send.return_value = response
+    with pytest.raises(UpstreamError):
+        await run("https://site.test/")
+    assert response.is_closed and not response.is_stream_consumed
+
+
+async def test_cancelled_page_closes_response(network):
+    _, send = network
+    started = asyncio.Event()
+
+    class SlowStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            started.set()
+            await asyncio.Event().wait()
+            yield b""
+
+    response = httpx.Response(200, stream=SlowStream())
+    send.return_value = response
+    task = asyncio.create_task(run("https://site.test/"))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert response.is_closed
