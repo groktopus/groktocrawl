@@ -1,5 +1,12 @@
 # Security Policy
 
+> [!IMPORTANT]
+> **<ins>NO BUG BOUNTY. NO MONETARY REWARDS.</ins>**
+>
+> GroktoCrawl does not pay bounties, rewards, tips, gratuities, or other
+> compensation for security disclosures. We appreciate responsible disclosures
+> and offer public credit, if desired.
+
 ## Reporting a Vulnerability
 
 GroktoCrawl is a self-hosted open source project. We take security
