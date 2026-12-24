@@ -11,6 +11,21 @@ All notable changes to GroktoCrawl are documented in this file.
   more often. Thanks to **Jo Arsy** for reporting cross-origin collection
   and reuse across hosts and for providing local browser evidence.
 
+## [1.2.5](https://github.com/groktopus/groktocrawl/compare/v1.2.4...v1.2.5) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agent:** bound discovery pages and discard callback response bodies ([#935](https://github.com/groktopus/groktocrawl/issues/935)) ([160ce47](https://github.com/groktopus/groktocrawl/commit/160ce47b23e94085d2c7a202de541ac6e2eca6dc))
+* **browser:** keep clearance cookies within each browser context ([#930](https://github.com/groktopus/groktocrawl/issues/930)) ([ed94a03](https://github.com/groktopus/groktocrawl/commit/ed94a0372fa2e776bb47e7f1d74204d5a75d58fc))
+* **browser:** keep navigation cookies local to each browser session ([#931](https://github.com/groktopus/groktocrawl/issues/931)) ([d6f8640](https://github.com/groktopus/groktocrawl/commit/d6f8640cdbbcaf6c664c156a6eabdd87e0b38723))
+
+
+### Documentation
+
+* clarify security disclosure recognition and rewards ([#932](https://github.com/groktopus/groktocrawl/issues/932)) ([c733255](https://github.com/groktopus/groktocrawl/commit/c733255f893c209f8dc69328901bbbb376effff2))
+* expand researcher credits for GroktoCrawl 1.2.4 ([#928](https://github.com/groktopus/groktocrawl/issues/928)) ([3352f0c](https://github.com/groktopus/groktocrawl/commit/3352f0c289472563edec17b8b1c7e17e5f26573b))
+
 ## [1.2.4](https://github.com/groktopus/groktocrawl/compare/v1.2.3...v1.2.4) (2026-12-23)
 
 
