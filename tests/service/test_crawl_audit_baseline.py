@@ -55,7 +55,7 @@ class Site:
         else:
             assert self.fixed and path == MISSING
             body = "<title>Restored</title>"
-        return httpx.Response(200, text=body)
+        return httpx.Response(200, stream=httpx.ByteStream(body.encode()))
 
     async def scrape(self, url, **kwargs):
         path = urlsplit(url).path

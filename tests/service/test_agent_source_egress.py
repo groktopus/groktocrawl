@@ -272,7 +272,9 @@ async def test_crawl_audit_preserves_public_evidence_when_child_redirect_is_deni
     send.side_effect = [
         httpx.Response(
             200,
-            text='<title>Public root</title><h1>Public heading</h1><a href="/child">Child</a>',
+            stream=httpx.ByteStream(
+                b'<title>Public root</title><h1>Public heading</h1><a href="/child">Child</a>'
+            ),
         ),
         httpx.Response(
             302,
@@ -352,7 +354,9 @@ async def test_cancelled_sitemap_discovery_closes_client(network):
 
 async def test_sitemap_failure_retains_html_discovery(monkeypatch, network):
     _, send = network
-    send.return_value = httpx.Response(200, text="<title>Fixture</title>")
+    send.return_value = httpx.Response(
+        200, stream=httpx.ByteStream(b"<title>Fixture</title>")
+    )
     scraper = AsyncMock()
     scraper.scrape.return_value = {"success": True, "data": {"markdown": "Captured"}}
     engine = CrawlEngine(scraper, options=CrawlOptions(audit=True))
@@ -368,7 +372,9 @@ async def test_sitemap_failure_retains_html_discovery(monkeypatch, network):
 
 async def test_crawl_skips_terminal_sitemap_entry_without_retry(monkeypatch, network):
     _, send = network
-    send.return_value = httpx.Response(200, text="<title>Fixture</title>")
+    send.return_value = httpx.Response(
+        200, stream=httpx.ByteStream(b"<title>Fixture</title>")
+    )
     root, child = "https://site.test/", "https://site.test/denied"
     scraper = AsyncMock()
 
@@ -481,3 +487,58 @@ async def test_agent_clients_use_distinct_service_credentials(
         ("scraper-svc", "a" * 64),
         ("semantic-svc", "b" * 64),
     ]
+
+
+async def test_outbox_closes_callback_without_reading(monkeypatch, network):
+    _, send = network
+    monkeypatch.setattr(
+        webhook, "ensure_deliverable_webhook_destination", AsyncMock(return_value=True)
+    )
+
+    class UnreadBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            pytest.fail("callback body must not be consumed")
+            yield b""
+
+    response = httpx.Response(202, stream=UnreadBody())
+    send.return_value = response
+    event = {
+        "url": "https://hook.test/",
+        "webhookId": "fixture",
+        "body": "{}",
+        "headers": {},
+    }
+    assert await webhook._send_outbox_event(event, "job") == "delivered"
+    assert response.is_closed
+    send.assert_awaited_once()
+
+
+@pytest.mark.parametrize("status", [206, 404])
+async def test_buffered_discovery_retains_bounded_non_success_body(network, status):
+    _, send = network
+    send.return_value = httpx.Response(status, stream=httpx.ByteStream(b"fixture"))
+    async with DiscoveryClient() as client:
+        response = await client.fetch("https://site.test/")
+    assert response.status_code == status
+    assert response.content == b"fixture"
+
+
+async def test_discovery_preserves_wire_metadata_after_decoding(network):
+    import gzip
+
+    _, send = network
+    wire = gzip.compress("café".encode("latin1"))
+    headers = {
+        "content-encoding": "gzip",
+        "content-length": str(len(wire)),
+        "content-type": "text/html; charset=iso-8859-1",
+        "etag": '"fixture"',
+        "retry-after": "30",
+    }
+    send.return_value = httpx.Response(
+        200, headers=headers, stream=httpx.ByteStream(wire)
+    )
+    async with DiscoveryClient() as client:
+        response = await client.fetch("https://site.test/")
+    assert response.text == "café"
+    assert response.headers == httpx.Headers(headers)

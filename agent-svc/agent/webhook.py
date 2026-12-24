@@ -45,6 +45,15 @@ MAX_RETRIES = 3
 TIMEOUT_SECONDS = 5
 
 
+class WebhookStatusTransport(SourceHTTPTransport):
+    """Close callback responses before HTTPX can buffer or decode their bodies."""
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        response = await super().handle_async_request(request)
+        await response.aclose()
+        return httpx.Response(response.status_code)
+
+
 def _next_webhook_id() -> str:
     """Generate a unique UUID v4 for webhookId (VAL-PARITY-011).
 
@@ -328,7 +337,7 @@ async def _send_outbox_event(event: dict, job_id: str) -> str:
             async with httpx.AsyncClient(
                 timeout=TIMEOUT_SECONDS,
                 follow_redirects=False,
-                transport=SourceHTTPTransport(),
+                transport=WebhookStatusTransport(),
                 trust_env=False,
             ) as client:
                 response = await client.post(url, content=body, headers=headers)

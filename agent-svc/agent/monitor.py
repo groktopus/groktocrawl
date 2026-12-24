@@ -20,9 +20,9 @@ import httpx
 from redis import Redis
 
 from common.service_auth import service_auth_headers
-from common.source_http import SourceHTTPTransport, parse_source_url
+from common.source_http import parse_source_url
 
-from .webhook import ensure_deliverable_webhook_destination
+from .webhook import WebhookStatusTransport, ensure_deliverable_webhook_destination
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,7 @@ async def check_monitor(
                 async with httpx.AsyncClient(
                     timeout=10,
                     follow_redirects=False,
-                    transport=SourceHTTPTransport(),
+                    transport=WebhookStatusTransport(),
                     trust_env=False,
                 ) as client:
                     await client.post(
@@ -280,7 +280,7 @@ async def run_search_monitor(monitor_id: str, config: dict) -> dict:
                 async with httpx.AsyncClient(
                     timeout=10,
                     follow_redirects=False,
-                    transport=SourceHTTPTransport(),
+                    transport=WebhookStatusTransport(),
                     trust_env=False,
                 ) as client:
                     await client.post(

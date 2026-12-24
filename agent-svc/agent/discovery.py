@@ -21,6 +21,7 @@ _FIXTURE_PIN = Path("/run/map-test-site.ip")
 _FIXTURE_NETWORKS = tuple(
     ip_network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
+_PAGE_BYTES = 10 * 1024 * 1024
 _DECODE_CHUNK_BYTES = 64 * 1024
 
 
@@ -87,15 +88,46 @@ class DiscoveryClient(httpx.AsyncClient):
         stream: bool = False,
         max_redirects: int = 20,
     ) -> httpx.Response:
-        return await get_source(
-            self,
-            url,
-            timeout=timeout,
-            allow_private_origin=allow_private_origin,
-            headers={"Accept-Encoding": "gzip, identity"} if stream else None,
-            stream=stream,
-            max_redirects=max_redirects,
-        )
+        async with asyncio.timeout(timeout):
+            response = await get_source(
+                self,
+                url,
+                timeout=timeout,
+                allow_private_origin=allow_private_origin,
+                headers={"Accept-Encoding": "gzip, identity"},
+                stream=True,
+                max_redirects=max_redirects,
+            )
+            if stream:
+                return response
+            try:
+                body = bytearray()
+                if response.status_code not in {204, 205, 304}:
+                    async for chunk in discovery_document_chunks(
+                        response,
+                        max_bytes=_PAGE_BYTES,
+                        charge_wire=lambda _: None,
+                        charge_decoded=lambda _: None,
+                        gzip_file=False,
+                    ):
+                        body.extend(chunk)
+                # As with HTTPX.aread(), retain the wire headers alongside decoded
+                # bytes. Attach them after construction to avoid a second decode.
+                buffered = httpx.Response(
+                    response.status_code,
+                    request=response.request,
+                    history=response.history,
+                    extensions=response.extensions,
+                    content=bytes(body),
+                )
+                buffered.headers = response.headers.copy()
+                return buffered
+            except DiscoveryBodyError as exc:
+                raise httpx.DecodingError(
+                    "Invalid or oversized discovery response", request=response.request
+                ) from exc
+            finally:
+                await response.aclose()
 
 
 async def _bounded_chunks(
@@ -134,6 +166,7 @@ async def discovery_document_chunks(
     max_bytes: int,
     charge_wire: Callable[[int], None],
     charge_decoded: Callable[[int], None],
+    gzip_file: bool = True,
 ) -> AsyncIterator[bytes]:
     """Read a bounded HTTP body, decoding HTTP gzip and a possible gzip file."""
     encoding = response.headers.get("content-encoding", "identity").strip().lower()
@@ -185,7 +218,7 @@ async def discovery_document_chunks(
         async for chunk in chunks:
             yield chunk
 
-    if prefix.startswith(b"\x1f\x8b"):
+    if gzip_file and prefix.startswith(b"\x1f\x8b"):
         output = _bounded_chunks(_inflate_gzip(prefixed()), max_bytes, charge_decoded)
     elif encoding == "identity":
         output = _bounded_chunks(prefixed(), max_bytes, charge_decoded)
