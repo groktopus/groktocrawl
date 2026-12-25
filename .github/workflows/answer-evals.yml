@@ -1,7 +1,7 @@
 # Grounded Answer & Research Evaluation (issue #570)
 #
 # Advisory nightly/manual run of the broad answer/research eval suite on the
-# self-hosted fixture stack. Not a PR trigger and not a required PR check: a
+# GitHub-hosted fixture stack. Not a PR trigger and not a required PR check: a
 # failure here never blocks ordinary fork or PR CI. Results are advisory, and the
 # provenance artifact is uploaded for review.
 #
@@ -23,14 +23,14 @@ permissions:
 jobs:
   answer-evals:
     if: github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, groktopus, docker]
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
       group: groktocrawl-answer-evals-${{ github.ref }}
       cancel-in-progress: false
-    # No default-project cleanup: this daemon also hosts unrelated workloads.
+    # Keep fixture cleanup scoped to this run.
     env:
       COMPOSE_PROJECT_NAME: groktocrawl-answer-evals-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_FILE: docker-compose.yml:compose.answer-evals.yml

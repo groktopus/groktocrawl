@@ -23,6 +23,9 @@ env:
   REGISTRY: ghcr.io
   REGISTRY_OWNER: groktopus
 
+permissions:
+  contents: read
+
 jobs:
   changes:
     name: Classify runtime changes
@@ -1339,6 +1342,7 @@ jobs:
       packages: read
 
   runtime-gate:
+    permissions: {}
     name: Runtime Gate
     needs: [changes, twin-contracts, integration-tests, research-runtime, portal-acceptance, portal-upgrade]
     if: always()

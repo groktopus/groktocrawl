@@ -24,6 +24,9 @@ on:
       - "groktocrawl"
       - "scripts/check-docs-surface.py"
 
+permissions:
+  contents: read
+
 jobs:
   inventory:
     runs-on: ubuntu-latest

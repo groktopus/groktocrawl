@@ -417,6 +417,18 @@ def test_docker_runtime_uses_isolated_agent_images_and_restarts_after_source_cop
     assert compose["volumes"]["hf-cache"]["external"] is True
 
 
+def test_ci_jobs_use_hosted_runners_and_explicit_token_permissions():
+    workflows = Path(__file__).parents[2] / ".github/workflows"
+    for path in workflows.glob("*.y*ml"):
+        workflow = yaml.safe_load(path.read_text())
+        for name, job in workflow["jobs"].items():
+            context = (path.name, name)
+            permissions = job.get("permissions", workflow.get("permissions"))
+            assert isinstance(permissions, dict), context
+            if "uses" not in job:
+                assert job["runs-on"] == "ubuntu-latest", context
+
+
 def test_answer_evals_workflow_is_advisory_and_not_pr_gated():
     root = Path(__file__).parents[2]
     workflow = (root / ".github/workflows/answer-evals.yml").read_text()
@@ -425,11 +437,7 @@ def test_answer_evals_workflow_is_advisory_and_not_pr_gated():
     assert "workflow_dispatch" in parsed.get("on", parsed.get(True))
     assert "pull_request" not in workflow
     assert "pull_request_target" not in workflow
-    assert parsed["jobs"]["answer-evals"]["runs-on"] == [
-        "self-hosted",
-        "groktopus",
-        "docker",
-    ]
+    assert parsed["jobs"]["answer-evals"]["runs-on"] == "ubuntu-latest"
     assert parsed["jobs"]["answer-evals"]["if"] == (
         "github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'"
     )
