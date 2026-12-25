@@ -46,12 +46,9 @@ jobs:
       # this very file already rewritten by the fork — so no in-repo check can
       # be trusted there. This step is DEFENSE IN DEPTH ONLY (ADR-0056): it
       # fails fast so the required checks go red as a paper trail. The
-      # authoritative, non-bypassable control is PLATFORM-LEVEL and lives in
-      # the org settings (runner group [self-hosted, groktopus, docker] with
-      # allows_public_repositories=false; optional restricted_to_workflows +
-      # allowlist; "Require approval for all external contributors"). Those
-      # org-level controls are currently DEFERRED by maintainer decision with
-      # the residual risk accepted — exact remediation steps:
+      # authoritative platform controls require approval for all external
+      # contributors and keep GroktoCrawl outside the self-hosted runner
+      # group. Verify both direct and inherited access using:
       # docs/runbooks/self-hosted-runner-fork-protection.md
       #
       # The step lives inside this `changes` classification job whose `if`
