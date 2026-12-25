@@ -37,7 +37,7 @@ jobs:
       twin_test_selection: ${{ steps.classify.outputs.twin_test_selection }}
       changed_paths_json: ${{ steps.classify.outputs.changed_paths_json }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -136,14 +136,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install locked twin dependencies
         run: uv sync --locked --no-dev --group fast-tests
       - name: Run hermetic twin contracts
@@ -190,7 +190,7 @@ jobs:
           uv run --no-sync python -m jsonschema -i twin-out/twin-evidence.json provenance/twin-evidence.schema.json
       - name: Upload twin outcomes and provenance
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: hosted-twin-contracts
           path: twin-out/
@@ -253,16 +253,16 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -270,7 +270,7 @@ jobs:
 
       - name: Extract metadata (tags, labels)
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ matrix.image }}
           tags: |
@@ -284,7 +284,7 @@ jobs:
 
       - name: Build and push Docker image
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -306,7 +306,7 @@ jobs:
         run: |
           mkdir -p receipts
           printf '%s\n' "$INDEX" > "receipts/$SERVICE"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-index-${{ github.run_attempt }}-${{ matrix.service }}
           path: receipts/${{ matrix.service }}
@@ -349,7 +349,7 @@ jobs:
       SLOPSEARX_FIXTURE_HOST_PORT: "18083"
       AGENT_FIXTURE_HOST_PORT: "18084"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -357,10 +357,10 @@ jobs:
       - name: Configure hosted-runner Docker Hub cache
         run: python3 scripts/configure_ci_dockerhub_mirror.py
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install locked fast-test environment
         run: uv sync --locked --no-dev --group fast-tests
 
@@ -408,7 +408,7 @@ jobs:
         run: docker volume inspect hf-cache || docker volume create hf-cache
 
       # Use exact indexes on main. PRs build changed services from checkout.
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         if: github.event_name == 'push'
         with:
           pattern: release-index-${{ github.run_attempt }}-*
@@ -424,7 +424,7 @@ jobs:
         if: >-
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
           github.event_name == 'pull_request'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -999,7 +999,7 @@ jobs:
 
       - name: Upload answer-evals provenance
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: answer-evals-provenance
           path: eval-out/
@@ -1214,7 +1214,7 @@ jobs:
 
       - name: Upload integration outcome reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: integration-test-outcomes
           path: qa-outcomes-*
@@ -1222,7 +1222,7 @@ jobs:
 
       - name: Upload LLM fixture diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: llm-fixture-diagnostics
           path: llm-fixture-diagnostics.json
@@ -1230,7 +1230,7 @@ jobs:
 
       - name: Upload search fixture ledger and twin manifest
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: search-fixture-ledger-and-twin-provenance
           path: |
@@ -1240,7 +1240,7 @@ jobs:
 
       - name: Upload coverage reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: integration-test-coverage
           path: coverage/*
@@ -1285,7 +1285,7 @@ jobs:
 
       - name: Upload integration test diagnostics
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: integration-test-diagnostics
           path: integration-test-diagnostics.txt

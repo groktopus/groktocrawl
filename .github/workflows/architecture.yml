@@ -44,7 +44,7 @@ jobs:
     name: Validate ADR Structure
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check ADR file naming convention
         run: |
@@ -111,7 +111,7 @@ jobs:
     name: Validate C4 Diagrams
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check architecture.md exists
         run: |
