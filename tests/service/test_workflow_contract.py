@@ -891,3 +891,24 @@ esac
         text=True,
     )
     assert result.stdout.strip() == f"image rm --no-prune sha256:{1:064d}"
+
+
+def test_wiki_inference_and_publishing_credentials_use_separate_environments():
+    root = Path(__file__).parents[2]
+    workflow = yaml.load(
+        (root / ".github/workflows/droid-wiki-refresh.yml").read_text(),
+        Loader=yaml.BaseLoader,
+    )
+    assert workflow["on"] == {"push": {"branches": ["main"]}}
+    assert workflow["permissions"] == {"contents": "read"}
+    refresh = workflow["jobs"]["wiki-refresh"]
+    publish = workflow["jobs"]["wiki-publish"]
+    assert refresh["environment"] == "wiki-inference"
+    assert publish["environment"] == "wiki-publish"
+    assert set(re.findall(r"secrets\.([A-Z_]+)", repr(refresh))) == {
+        "WIKI_FACTORY_API_KEY",
+        "WIKI_NOUS_API_KEY",
+    }
+    assert set(re.findall(r"secrets\.([A-Z_]+)", repr(publish))) == {
+        "WIKI_PUBLISH_TOKEN"
+    }
