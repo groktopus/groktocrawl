@@ -22,7 +22,7 @@ jobs:
       depth: ${{ steps.check.outputs.depth }}
       security: ${{ steps.check.outputs.security }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 2
       - id: check
@@ -75,12 +75,12 @@ jobs:
       actions: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
           persist-credentials: false
       - name: Checkout pinned Droid action
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Factory-AI/droid-action
           ref: 9be8880c219c3e9341b8dfe235a33359ba1f062e

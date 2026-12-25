@@ -22,7 +22,7 @@ jobs:
       twin_test_selection: ${{ steps.classify.outputs.twin_test_selection }}
       changed_paths_json: ${{ steps.classify.outputs.changed_paths_json }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -61,14 +61,14 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install locked twin dependencies
         run: uv sync --locked --no-dev --group fast-tests
       - name: Run hermetic twin contracts
@@ -115,7 +115,7 @@ jobs:
           uv run --no-sync python -m jsonschema -i twin-out/twin-evidence.json provenance/twin-evidence.schema.json
       - name: Upload twin outcomes and provenance
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-hosted-twin-contracts
           path: twin-out/
@@ -144,7 +144,7 @@ jobs:
       SLOPSEARX_FIXTURE_HOST_PORT: "18083"
       AGENT_FIXTURE_HOST_PORT: "18084"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -152,10 +152,10 @@ jobs:
       - name: Configure hosted-runner Docker Hub cache
         run: python3 scripts/configure_ci_dockerhub_mirror.py
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install locked fast-test environment
         run: uv sync --locked --no-dev --group fast-tests
 
@@ -204,7 +204,7 @@ jobs:
 
       - name: Upload runtime public-image prefetch receipt
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runtime-public-image-prefetch
           path: runtime-public-image-prefetch.json
@@ -558,7 +558,7 @@ jobs:
 
       - name: Upload answer-evals provenance
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-answer-evals-provenance
           path: eval-out/
@@ -768,7 +768,7 @@ jobs:
 
       - name: Upload integration outcome reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-integration-test-outcomes
           path: qa-outcomes-*
@@ -776,7 +776,7 @@ jobs:
 
       - name: Upload LLM fixture diagnostics
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-llm-fixture-diagnostics
           path: llm-fixture-diagnostics.json
@@ -784,7 +784,7 @@ jobs:
 
       - name: Upload search fixture ledger and twin manifest
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-search-fixture-ledger-and-twin-provenance
           path: |
@@ -794,7 +794,7 @@ jobs:
 
       - name: Upload coverage reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-integration-test-coverage
           path: coverage/*
@@ -839,7 +839,7 @@ jobs:
 
       - name: Upload integration test diagnostics
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: research-integration-test-diagnostics
           path: integration-test-diagnostics.txt
@@ -868,7 +868,7 @@ jobs:
       LLM_BASE_URL: http://llm.invalid/v1
       LLM_API_KEY: ci-only-llm-key
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Create isolated Compose secret placeholder
@@ -922,7 +922,7 @@ jobs:
       LLM_API_KEY: ci-only-llm-key
       CANDIDATE_IMAGE_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Create isolated Compose secret placeholder
@@ -978,7 +978,7 @@ jobs:
       LLM_API_KEY: ci-only-llm-key
       CANDIDATE_IMAGE_TAG: ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Create isolated Compose secret placeholder and validate topology
@@ -988,7 +988,7 @@ jobs:
           docker compose config --quiet
       - name: Download this attempt's protected image receipts
         if: github.event_name == 'push'
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: release-index-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/protected-indexes
@@ -1090,7 +1090,7 @@ jobs:
       COMPOSE_PROJECT_NAME: research-ci-${{ github.run_id }}-${{ github.run_attempt }}
       RESEARCH_POSTGRES_PASSWORD_FILE: /tmp/research-postgres-password-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Configure hosted-runner Docker Hub cache
@@ -1117,7 +1117,7 @@ jobs:
           docker compose up -d --wait --pull never research-postgres
       - name: Upload storage public-image prefetch receipt
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: storage-public-image-prefetch
           path: storage-public-image-prefetch.json
@@ -1140,7 +1140,7 @@ jobs:
           docker compose run --rm -T storage-adapter guidance-owner > guidance-owner-result.json
           cat guidance-owner-result.json >> "$GITHUB_STEP_SUMMARY"
       - name: Upload durable guidance ownership evidence
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: durable-guidance-owner-result
           path: guidance-owner-result.json
@@ -1351,13 +1351,13 @@ jobs:
           {"schema_version":"fixture-restore-failure-controls/1","corrupt_restore_rejected":true,"interrupted_restore_rejected":true,"interrupted_psql_status":$interrupted_status}
           EOF
       - name: Upload bounded restore result
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: source-storage-restore-result
           path: restore-result.json
           if-no-files-found: error
       - name: Upload restore failure controls
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: source-storage-restore-failure-controls
           path: restore-failure-controls.json
@@ -1383,7 +1383,7 @@ jobs:
           docker compose run --rm -T -e PGDATABASE=research_consolidated_restore storage-adapter consolidated-restore-verify < "$restore_dir/current.json" > consolidated-restore-result.json
           cat consolidated-restore-result.json >> "$GITHUB_STEP_SUMMARY"
       - name: Upload consolidated restore result
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: consolidated-storage-restore-result
           path: consolidated-restore-result.json
@@ -1393,7 +1393,7 @@ jobs:
         run: python3 tests/storage/run_capacity_probe.py
       - name: Upload capacity evidence including failures
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: retained-storage-capacity-result
           path: capacity-results/
@@ -1420,7 +1420,7 @@ jobs:
             < "$restore_dir/seed.json" > combined-authority-restore-result.json
           cat combined-authority-restore-result.json >> "$GITHUB_STEP_SUMMARY"
       - name: Upload combined authority restore result
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: combined-authority-restore-result
           path: combined-authority-restore-result.json
@@ -1429,7 +1429,7 @@ jobs:
         run: sh scripts/rehearse-portal-rollback.sh portal-rollback-evidence
       - name: Upload isolated portal rollback evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: portal-rollback-rehearsal
           path: portal-rollback-evidence/

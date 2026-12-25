@@ -464,7 +464,7 @@ def test_release_workflows_require_attempt_receipts_and_a_publication_dispatch()
     receipt = next(
         step["with"]
         for step in docker["jobs"]["build-and-push"]["steps"]
-        if step.get("uses") == "actions/upload-artifact@v7"
+        if step.get("uses", "").startswith("actions/upload-artifact@")
     )
     assert (
         receipt["name"]

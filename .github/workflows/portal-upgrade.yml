@@ -21,21 +21,21 @@ jobs:
       matrix:
         scenario: [stock, populated, retained]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install the locked browser test dependencies
         run: |
           uv sync --locked --no-dev --group fast-tests
           uv run --no-sync playwright install --with-deps chromium firefox
       - name: Download published candidate indexes
         if: inputs.published_candidate
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           pattern: release-index-${{ github.run_attempt }}-*
           merge-multiple: true
@@ -53,7 +53,7 @@ jobs:
             --scenario "$SCENARIO" --evidence portal-upgrade-report.json "${args[@]}"
       - name: Upload upgrade and rollback evidence
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: portal-upgrade-${{ matrix.scenario }}
           path: portal-upgrade-report.json

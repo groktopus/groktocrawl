@@ -17,12 +17,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: false
           fetch-depth: 1
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
       - name: Install locked calibration dependencies
         run: uv sync --locked --no-dev --group fast-tests
       - name: Start source-owned twins
@@ -83,7 +83,7 @@ jobs:
           uv run --no-sync python -m jsonschema -i calibration-out/twin-evidence.json provenance/twin-evidence.schema.json
       - name: Upload calibration artifact
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: live-calibration-${{ github.run_id }}
           path: calibration-out/

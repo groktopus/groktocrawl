@@ -280,7 +280,7 @@ def test_published_service_images_target_amd64_and_arm64():
     build_step = next(
         step
         for step in build_steps
-        if step.get("uses") == "docker/build-push-action@v6"
+        if step.get("uses", "").startswith("docker/build-push-action@")
     )
 
     assert build_step["with"]["platforms"] == "linux/amd64,linux/arm64"
@@ -427,6 +427,17 @@ def test_ci_jobs_use_hosted_runners_and_explicit_token_permissions():
             assert isinstance(permissions, dict), context
             if "uses" not in job:
                 assert job["runs-on"] == "ubuntu-latest", context
+
+
+def test_github_actions_use_immutable_refs():
+    github_dir = Path(__file__).parents[2] / ".github"
+    for path in github_dir.rglob("*.y*ml"):
+        for ref in re.findall(
+            r"^\s*(?:- )?uses:\s*([^\s#]+)", path.read_text(), re.MULTILINE
+        ):
+            if ref.startswith("./") or ref.startswith("docker://"):
+                continue
+            assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", ref), (path.name, ref)
 
 
 def test_answer_evals_workflow_is_advisory_and_not_pr_gated():
@@ -784,7 +795,7 @@ def test_published_agent_health_revision_is_baked_into_image():
     build = next(
         step
         for step in workflow["jobs"]["build-and-push"]["steps"]
-        if step.get("uses") == "docker/build-push-action@v6"
+        if step.get("uses", "").startswith("docker/build-push-action@")
     )
     assert "GROKTOCRAWL_REVISION=${{ github.sha }}" in build["with"]["build-args"]
     dockerfile = (root / "agent-svc/Dockerfile").read_text()
