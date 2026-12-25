@@ -891,3 +891,33 @@ esac
         text=True,
     )
     assert result.stdout.strip() == f"image rm --no-prune sha256:{1:064d}"
+
+
+def test_droid_review_runs_trusted_code_with_separate_credential_and_publish_jobs():
+    workflows = Path(__file__).parents[2] / ".github/workflows"
+    intake = yaml.load(
+        (workflows / "droid-review-intake.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    workflow = yaml.load(
+        (workflows / "droid-nous-review.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert set(intake["on"]["pull_request"]["types"]) == {
+        "opened",
+        "synchronize",
+        "ready_for_review",
+        "reopened",
+    }
+    assert intake["permissions"] == {}
+    assert "secrets." not in repr(intake)
+    assert all("uses" not in step for step in intake["jobs"]["intake"]["steps"])
+    assert set(workflow["on"]) == {"workflow_run", "workflow_dispatch"}
+    assert workflow["on"]["workflow_run"]["workflows"] == [intake["name"]]
+    review, publish = (workflow["jobs"][name] for name in ("review", "publish"))
+    assert review["environment"] == "droid-review"
+    assert review["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    assert review["steps"][1]["env"]["EXPECTED_HEAD"] == (
+        "${{ github.event.workflow_run.head_sha }}"
+    )
+    assert "secrets.DROID_REVIEW_NOUS_API_KEY" in repr(review)
+    assert "environment" not in publish
+    assert "secrets." not in repr(publish)
