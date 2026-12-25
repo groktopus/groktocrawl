@@ -36,6 +36,9 @@ on:
       - "mcp-svc/**"
       - "model/**"
 
+permissions:
+  contents: read
+
 jobs:
   validate-adrs:
     name: Validate ADR Structure

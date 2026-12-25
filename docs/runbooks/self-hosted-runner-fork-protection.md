@@ -5,9 +5,12 @@ MAINTAINER DECISION, RESIDUAL RISK ACCEPTED.**
 
 Docker Integration Tests run on GitHub-hosted `ubuntu-latest` for eligible
 pull requests, merge groups, and release qualification. The workflow retains
-the fork restrictions below. The organization-level controls also apply to
-the self-hosted runner group used by other workflows, such as the scheduled
-answer evaluation. Per ADR-0056 ("Required Protected Configuration"), the
+the fork restrictions below. Answer evaluations also run on GitHub-hosted runners.
+No current workflow needs self-hosted access. Remove this repository from
+every permitted runner group and check for repository-level runners.
+Verify the runner inventory is empty under repository Settings → Actions →
+Runners, then confirm the answer evaluation succeeds on a fresh hosted VM.
+Changing workflow labels alone does not revoke runner access. Per ADR-0056 ("Required Protected Configuration"), the
 in-repo checks provide defense in depth. Runner-group access is enforced by
 GitHub organization settings.
 
@@ -95,8 +98,8 @@ Perform all three steps in the GitHub org settings for **groktopus**:
    reach the runner.
 2. **Optionally restrict the group to selected workflows.**
    Same runner-group editor: enable **"Restrict to selected workflows"**
-   (`restricted_to_workflows=true`) and allowlist the repo's workflow files
-   that use the self-hosted group, such as `.github/workflows/answer-evals.yml`.
+   (`restricted_to_workflows=true`) and allowlist only trusted workflows
+   from other repositories that still require the group.
    This bounds what a compromised or malicious workflow file can ask the
    runner group to execute.
 3. **Require approval for outside-contributor workflow runs.**

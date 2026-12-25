@@ -21,6 +21,9 @@ on:
       - "docker-compose.yml"
       - "**/Dockerfile"
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
