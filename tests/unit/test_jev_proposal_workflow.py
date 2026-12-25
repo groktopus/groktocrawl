@@ -15,6 +15,18 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
 
 
+def test_compatibility_job_uses_the_dedicated_environment_credential():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    jobs = workflow["jobs"]
+    compatibility = jobs["compatibility"]
+    probe = next(step for step in compatibility["steps"] if step.get("id") == "probe")
+
+    assert compatibility["environment"] == "jev-ci"
+    assert probe["env"]["JEV_CI_API_KEY"] == "${{ secrets.JEV_COMPATIBILITY_API_KEY }}"
+    assert "environment" not in jobs["propose"]
+    assert "secrets." not in repr(jobs["propose"])
+
+
 def test_proposal_recovers_verified_push_and_refuses_modified_branch(tmp_path):
     repo = tmp_path / "workspace"
     remote = tmp_path / "remote"

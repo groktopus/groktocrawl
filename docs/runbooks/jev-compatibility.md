@@ -4,9 +4,11 @@ The **Weekly Jev Compatibility** workflow runs Mondays at 15:23 UTC on the
 upstream default branch. It can also be run manually on `main`.
 
 1. Create a dedicated, spend-limited TypeSafe credential for the synthetic
-   checks and install it as the Actions secret `JEV_CI_API_KEY`. Do not reuse
-   the production credential. Without this secret the workflow fails clearly
-   and makes no compatibility claim.
+   checks. In repository Settings → Environments → jev-ci, add it as the
+   environment secret `JEV_COMPATIBILITY_API_KEY` and verify the sole allowed
+   deployment ref is the `main` branch. The proposal job receives no provider
+   credential. Without the environment secret the check fails and makes no
+   compatibility claim.
 2. The check resolves `jev-latest` from the provider's versioned response. It
    skips equal or older targets, and otherwise sends the same synthetic
    fixtures to the incumbent and the candidate by exact model ID. CI fails
@@ -23,3 +25,7 @@ upstream default branch. It can also be run manually on `main`.
 
 The run never reads production data or secrets. It does not track
 `jev-preview`, and the production filter's fail-open behavior is unchanged.
+
+After migrating the credential, dispatch the workflow on `main` and verify
+the compatibility step succeeds. Then remove this repository from the old
+organization secret grant after confirming its other consumers retain access.
