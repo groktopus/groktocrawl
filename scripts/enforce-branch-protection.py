@@ -5,9 +5,16 @@ Implements the user-approved policy from `docs/adr/0046-*` and
 `library/policy.md` for the repository's default branch as two GitHub
 repository rulesets:
 
-  * Ruleset A "main review policy" - require a pull request and resolve review
-    threads. The sole-maintainer policy requires zero approvals and no separate
-    last-push approval. Existing pull-request bypass actors are preserved.
+  * Ruleset A "main review policy" - one approving review for humans with
+    stale-review dismissal, last-push re-approval, and required review
+    thread resolution; dependabot[bot] (app 29110) and the sole maintainer
+    magnus919 (user 942000) are exempt from the review rule only (bypass_mode
+    "pull_request"). The maintainer self-merge exemption was added
+    (2026-08-03) so magnus919 can merge their own PRs without an approving
+    review. The release-please exemption was dropped (2026-08-03):
+    github-actions[bot] (the actual author of release-please PRs) cannot be
+    a ruleset bypass actor and the Release Please app (40688) is deprecated,
+    so release-please PRs require a human approving review.
   * Ruleset B "main required checks" - required_status_checks (strict,
     contexts exactly "Code Quality Gate" + "Runtime Gate"), non_fast_forward
     and deletion; NO bypass actors, so bots and admins must both pass the
@@ -78,9 +85,9 @@ RULESET_A: dict[str, Any] = {
         {
             "type": "pull_request",
             "parameters": {
-                "required_approving_review_count": 0,
+                "required_approving_review_count": 1,
                 "dismiss_stale_reviews_on_push": True,
-                "require_last_push_approval": False,
+                "require_last_push_approval": True,
                 "require_code_owner_review": False,
                 "required_review_thread_resolution": True,
             },
@@ -138,9 +145,9 @@ METADATA_FIELDS = frozenset(
 # The pull_request parameters that define the review policy. Parameters whose
 # desired value is False are tolerated when absent from the live payload.
 PULL_REQUEST_POLICY: dict[str, Any] = {
-    "required_approving_review_count": 0,
+    "required_approving_review_count": 1,
     "dismiss_stale_reviews_on_push": True,
-    "require_last_push_approval": False,
+    "require_last_push_approval": True,
     "require_code_owner_review": False,
     "required_review_thread_resolution": True,
 }
@@ -712,9 +719,9 @@ def policy_report_text() -> str:
         "    - User 942000 (magnus919, sole maintainer) - bypass_mode: pull_request",
         "  rules:",
         "    - pull_request:",
-        "        required_approving_review_count: 0",
+        "        required_approving_review_count: 1",
         "        dismiss_stale_reviews_on_push: true",
-        "        require_last_push_approval: false",
+        "        require_last_push_approval: true",
         "        require_code_owner_review: false",
         "        required_review_thread_resolution: true",
         f"Ruleset B: {RULESET_B['name']} (enforcement: {RULESET_B['enforcement']}, target: {RULESET_B['target']}, bypass_actors: none)",

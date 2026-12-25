@@ -219,9 +219,9 @@ class PolicyPayloadTests(unittest.TestCase):
         self.assertEqual(
             pull_request["parameters"],
             {
-                "required_approving_review_count": 0,
+                "required_approving_review_count": 1,
                 "dismiss_stale_reviews_on_push": True,
-                "require_last_push_approval": False,
+                "require_last_push_approval": True,
                 "require_code_owner_review": False,
                 "required_review_thread_resolution": True,
             },
