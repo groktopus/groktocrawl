@@ -25,6 +25,7 @@ env:
 
 jobs:
   wiki-refresh:
+    environment: wiki-inference
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -32,6 +33,7 @@ jobs:
           # Full history: /wiki diffs against the commit the previous wiki
           # was generated from to update only the affected pages.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Restore the previous wiki from the rolling branch
         # Copies only droid-wiki/ into the working tree, without switching
@@ -47,37 +49,57 @@ jobs:
       - name: Install Factory Droid
         run: curl -fsSL https://app.factory.ai/cli | sh
 
-      - name: Configure Nous Portal model
+      - name: Configure LiteLLM model
+        env:
+          LITELLM_BASE_URL: ${{ vars.LITELLM_BASE_URL }}
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL }}
         run: |
-          mkdir -p "$HOME/.factory"
-          cat > "$HOME/.factory/settings.json" <<'EOF'
-          {
-            "customModels": [
-              {
-                "model": "openai/gpt-6-luna",
-                "displayName": "Nous-GPT-6-Luna",
-                "baseUrl": "https://inference-api.nousresearch.com/v1",
-                "apiKey": "${NOUS_API_KEY}",
+          umask 077
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          base_url = os.environ["LITELLM_BASE_URL"].rstrip("/")
+          model = os.environ["LITELLM_MODEL"]
+          endpoint = urlsplit(base_url)
+          if (
+              not model.strip()
+              or endpoint.scheme != "https"
+              or not endpoint.hostname
+              or endpoint.username is not None
+              or endpoint.query
+              or endpoint.fragment
+          ):
+              raise SystemExit("Configure an HTTPS LiteLLM base URL and model in wiki-inference")
+          settings = Path.home() / ".factory"
+          settings.mkdir(exist_ok=True)
+          (settings / "settings.json").write_text(json.dumps({
+              "customModels": [{
+                "id": "custom:litellm-wiki",
+                "model": model,
+                "baseUrl": base_url,
+                "apiKey": "${LITELLM_API_KEY}",
                 "provider": "generic-chat-completion-api",
-                "noImageSupport": true,
+                "noImageSupport": True,
                 "extraArgs": {
-                  "reasoning_effort": "none"
-                }
-              }
-            ]
-          }
-          EOF
+                    "reasoning_effort": "none",
+                },
+              }],
+          }))
+          PY
 
       - name: Generate wiki
         run: |
-          if [ -z "$NOUS_API_KEY" ]; then
-            echo "::error::Set NOUS_API_KEY to generate the wiki with Nous Portal."
+          if [ -z "$LITELLM_API_KEY" ]; then
+            echo "::error::Configure WIKI_LITELLM_API_KEY in the wiki-inference environment."
             exit 1
           fi
-          droid exec --model "custom:Nous-GPT-6-Luna-0" --reasoning-effort none --auto high "/wiki"
+          droid exec --model "custom:litellm-wiki" --reasoning-effort none --auto high "/wiki"
         env:
-          FACTORY_API_KEY: ${{ secrets.FACTORY_API_KEY }}
-          NOUS_API_KEY: ${{ secrets.NOUS_API_KEY }}
+          FACTORY_API_KEY: ${{ secrets.WIKI_FACTORY_API_KEY }}
+          LITELLM_API_KEY: ${{ secrets.WIKI_LITELLM_API_KEY }}
 
       - name: Hand the wiki to the publish job
         # Branch runs only: a pull_request run checks out a merge commit that
@@ -99,12 +121,13 @@ jobs:
           retention-days: 1
 
   wiki-publish:
+    environment: wiki-publish
     needs: wiki-refresh
     if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
     # The built-in GITHUB_TOKEN is read-only by default. This job pushes the
     # rolling branch and opens the pull request with it when no
-    # FACTORY_WIKI_PR_TOKEN secret is set.
+    # WIKI_PUBLISH_TOKEN secret is set.
     permissions:
       contents: write
       pull-requests: write
@@ -125,11 +148,11 @@ jobs:
         continue-on-error: true
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
-          # FACTORY_WIKI_PR_TOKEN: contents: write and pull-requests: write
+          # WIKI_PUBLISH_TOKEN: contents: write and pull-requests: write
           # on this repository, nothing else. Pull requests opened with the
           # GITHUB_TOKEN fallback do not trigger other workflows, so required
           # checks will not run on the wiki pull request.
-          token: ${{ secrets.FACTORY_WIKI_PR_TOKEN || github.token }}
+          token: ${{ secrets.WIKI_PUBLISH_TOKEN || github.token }}
           branch: ${{ env.WIKI_BRANCH }}
           # One pull request against one base, whichever branch the run was
           # for; the action rebases the wiki commit onto it.
