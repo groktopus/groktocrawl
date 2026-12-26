@@ -1,5 +1,6 @@
 """Contract checks for sanitized LLM fixture CI evidence."""
 
+import json
 import os
 import re
 import subprocess
@@ -893,7 +894,7 @@ esac
     assert result.stdout.strip() == f"image rm --no-prune sha256:{1:064d}"
 
 
-def test_wiki_inference_and_publishing_credentials_use_separate_environments():
+def test_wiki_inference_and_publishing_credentials_use_separate_environments(tmp_path):
     root = Path(__file__).parents[2]
     workflow = yaml.load(
         (root / ".github/workflows/droid-wiki-refresh.yml").read_text(),
@@ -907,8 +908,34 @@ def test_wiki_inference_and_publishing_credentials_use_separate_environments():
     assert publish["environment"] == "wiki-publish"
     assert set(re.findall(r"secrets\.([A-Z_]+)", repr(refresh))) == {
         "WIKI_FACTORY_API_KEY",
-        "WIKI_NOUS_API_KEY",
+        "WIKI_LITELLM_API_KEY",
     }
     assert set(re.findall(r"secrets\.([A-Z_]+)", repr(publish))) == {
         "WIKI_PUBLISH_TOKEN"
     }
+    assert refresh["steps"][0]["with"]["persist-credentials"] == "false"
+    gateway = next(
+        step
+        for step in refresh["steps"]
+        if step.get("name") == "Configure LiteLLM model"
+    )
+    assert gateway["env"] == {
+        "LITELLM_BASE_URL": "${{ vars.LITELLM_BASE_URL }}",
+        "LITELLM_MODEL": "${{ vars.LITELLM_MODEL }}",
+    }
+    subprocess.run(
+        ["bash", "-e", "-c", gateway["run"]],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "LITELLM_BASE_URL": "https://inference.example/v1/",
+            "LITELLM_MODEL": "fixture-wiki",
+        },
+        check=True,
+    )
+    settings = json.loads((tmp_path / ".factory/settings.json").read_text())
+    [model] = settings["customModels"]
+    assert model["id"] == "custom:litellm-wiki"
+    assert model["baseUrl"] == "https://inference.example/v1"
+    assert model["model"] == "fixture-wiki"
+    assert model["apiKey"] == "${LITELLM_API_KEY}"
