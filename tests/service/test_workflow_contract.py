@@ -918,6 +918,10 @@ def test_droid_review_runs_trusted_code_with_separate_credential_and_publish_job
     assert review["steps"][1]["env"]["EXPECTED_HEAD"] == (
         "${{ github.event.workflow_run.head_sha }}"
     )
-    assert "secrets.DROID_REVIEW_NOUS_API_KEY" in repr(review)
+    assert review["steps"][-1]["env"] == {
+        "LITELLM_API_KEY": "${{ secrets.DROID_REVIEW_LITELLM_API_KEY }}",
+        "LITELLM_BASE_URL": "${{ vars.LITELLM_BASE_URL }}",
+        "LITELLM_MODEL": "${{ vars.LITELLM_MODEL }}",
+    }
     assert "environment" not in publish
     assert "secrets." not in repr(publish)

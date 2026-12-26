@@ -1,4 +1,4 @@
-name: Droid Nous Review
+name: Droid LiteLLM Review
 
 on:
   workflow_dispatch:
@@ -73,10 +73,12 @@ jobs:
         run: |
           npm ci --include=optional --ignore-scripts --no-fund --no-audit
           test "$(./node_modules/@factory/cli-linux-x64/bin/droid --version)" = 1.29.0
-      - name: Run review and validation through Nous
+      - name: Run review and validation through LiteLLM
         id: review
         env:
-          NOUS_API_KEY: ${{ secrets.DROID_REVIEW_NOUS_API_KEY }}
+          LITELLM_API_KEY: ${{ secrets.DROID_REVIEW_LITELLM_API_KEY }}
+          LITELLM_BASE_URL: ${{ vars.LITELLM_BASE_URL }}
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL }}
         run: |
           set -euo pipefail
           python3 scripts/droid-nous/droid_nous_review.py scripts/droid-nous/node_modules/@factory/cli-linux-x64/bin/droid \
@@ -104,7 +106,7 @@ jobs:
           printf '%s' "$REVIEW_DATA" | base64 -d |
             jq --arg sha "$REVIEW_HEAD" 'def safe: gsub("[@`~\r\n]"; " "); {
               commit_id:$sha, event:"COMMENT",
-              body: ("Droid review via Nous (candidate and validation passes)\n\n" +
+              body: ("Droid review via LiteLLM (candidate and validation passes)\n\n" +
                 (if length == 0 then "No verified findings." else
                   ("~~~text\n" + (map((.path|safe) + ": " + (.summary|safe))|join("\n")) + "\n~~~")
                 end))
