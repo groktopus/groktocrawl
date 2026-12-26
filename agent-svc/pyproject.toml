@@ -16,7 +16,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "rfc8785==0.1.4",
     "markdown-it-py>=4.0",
-    "psycopg[binary]==3.3.9",
+    "psycopg[binary]==3.3.10",
 ]
 
 [tool.deptry.per_rule_ignores]
