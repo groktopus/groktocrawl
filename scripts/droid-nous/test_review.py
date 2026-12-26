@@ -104,6 +104,21 @@ class ReviewTests(unittest.TestCase):
             review.main()
         invoked.assert_not_called()
 
+    def test_provider_model_id_is_rejected_before_inference(self) -> None:
+        with (
+            patch.object(sys, "argv", ["review.py", "/binary", "unused", "unused"]),
+            patch.dict(
+                os.environ,
+                LITELLM_API_KEY="fake",
+                LITELLM_BASE_URL=BASE_URL,
+                LITELLM_MODEL="openai/gpt-6-luna",
+            ),
+            patch.object(review, "run_droid") as invoked,
+            self.assertRaisesRegex(ValueError, "expected a LiteLLM model alias"),
+        ):
+            review.main()
+        invoked.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -124,8 +125,10 @@ def main() -> None:
     base_url = os.environ.get("LITELLM_BASE_URL", "").rstrip("/")
     model = os.environ.get("LITELLM_MODEL", "")
     endpoint = urlsplit(base_url)
-    if not key.strip() or not model.strip():
-        raise ValueError("missing LiteLLM credential or model")
+    if not key.strip():
+        raise ValueError("missing LiteLLM credential")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        raise ValueError("expected a LiteLLM model alias")
     if (
         endpoint.scheme != "https"
         or not endpoint.hostname
