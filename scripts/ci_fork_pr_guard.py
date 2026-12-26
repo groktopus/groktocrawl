@@ -1,27 +1,14 @@
 #!/usr/bin/env python3
 """Fail-fast guard for fork pull requests that edit GitHub workflow files (#562).
 
-GitHub runs ``pull_request`` workflows from the PR merge ref, so a fork PR can
-modify this very workflow file and strip any in-repo guard before its code
-reaches the self-hosted runner lane. This script is a DETECTOR, not a security
-boundary: it fails loudly (exit 1) when a fork PR touches anything under
-``.github/workflows/**`` so the required checks go red and leave a paper
-trail. Defense in depth only — per ADR-0056 ("Required Protected
-Configuration") the authoritative, non-bypassable control is PLATFORM-LEVEL:
-the org runner group used by ``runs-on: [self-hosted, groktopus, docker]``
-must deny public repositories, and org Actions settings must require approval
-for outside-contributor workflow runs.
+GitHub evaluates pull-request workflows from the merge ref. This detector
+fails loudly when a fork PR changes a workflow file. The platform-level
+controls in ADR-0056 independently govern contributor approval and runner
+access. GroktoCrawl's direct and inherited self-hosted access should remain
+absent. GitHub Actions requires approval for all external contributors.
 
-Those platform-level controls are currently DEFERRED maintainer-side
-(residual risk accepted). The exact remediation steps are documented in
-``docs/runbooks/self-hosted-runner-fork-protection.md``:
-
-1. Org runner group ``[self-hosted, groktopus, docker]``:
-   ``allows_public_repositories=false`` (deny public/fork repositories).
-2. Optionally restrict the group to selected workflows
-   (``restricted_to_workflows`` plus an explicit workflow allowlist).
-3. Org Settings > Actions: "Require approval for all external contributors"
-   so first-time outside collaborators cannot launch workflow runs unreviewed.
+Consult the operator runbook for the current access policy and verification:
+`docs/runbooks/self-hosted-runner-fork-protection.md`.
 
 Inputs (environment or CLI flags, synthetic-friendly for local simulation):
   --event-name / CI_EVENT_NAME     : github.event_name (e.g. pull_request)
@@ -77,16 +64,15 @@ THIS GUARD IS DEFENSE IN DEPTH ONLY - IT IS NOT A SECURITY BOUNDARY.
 The authoritative control is PLATFORM-LEVEL and lives OUTSIDE this repo
 (ADR-0056 "Required Protected Configuration"):
 
-  1. Org runner group [self-hosted, groktopus, docker] must deny public
-     repositories (allows_public_repositories=false).
-  2. Optionally restrict that group to selected workflows
-     (restricted_to_workflows + explicit allowlist).
-  3. Org Settings > Actions: Require approval for all EXTERNAL
-     CONTRIBUTORS before their workflow runs execute.
+  1. GroktoCrawl uses hosted runners. Keep its direct and inherited
+     self-hosted runner inventory empty.
+  2. Keep organization runner access limited to selected repositories.
+     Groups serving only private repositories can also set
+     allows_public_repositories=false. Review restricted_to_workflows
+     and its workflow selection before granting access.
+  3. Require approval for all external contributors.
 
-These org-level controls are currently DEFERRED by maintainer decision -
-residual risk accepted. Full remediation steps:
-docs/runbooks/self-hosted-runner-fork-protection.md
+Verification: docs/runbooks/self-hosted-runner-fork-protection.md
 
 Detected workflow-path change(s) in this fork PR:
   {paths}

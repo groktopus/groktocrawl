@@ -1,11 +1,8 @@
 """Contract tests for the fork-PR workflow-edit guard (#562).
 
-Issue #562: a fork pull request that edits ``.github/workflows/**`` runs from
-the PR merge ref, so it can strip any in-repo guard and reach the self-hosted
-runner lane. The guard is defense in depth only (ADR-0056): the authoritative,
-non-bypassable control is platform-level (org runner group denying public
-repositories / org approval for outside-contributor workflow runs), which is
-deliberately DEFERRED maintainer-side and documented as residual risk.
+Issue #562 covers fork pull requests that edit workflows. The detector is
+defense in depth under ADR-0056. GitHub contributor approval and runner
+access policy provide the platform-level controls.
 
 The decision logic lives in an executable seam (``scripts/ci_fork_pr_guard.py``)
 that reads synthetic inputs from environment variables so the three VAL-FORK-001
@@ -21,8 +18,8 @@ coerces Null->0 and Boolean false->0, so the docker.yml step condition arms
 via the explicit disjunction ``fork == true || fork == null`` (a plain
 ``!= false`` would evaluate FALSE for null and skip the detector), while the
 integration-tests gate admits only a string-rendered literal ``'false'``
-(``format('{0}', ...) == 'false'``), keeping deleted forks off the
-self-hosted lane. The tests also pin the workflow wiring: the guard step must
+(``format('{0}', ...) == 'false'``), keeping deleted forks out of the
+runtime integration job. The tests also pin the workflow wiring: the guard step must
 live inside the ``changes`` classification job whose ``if`` cannot skip
 classification, and every changed path must flow into the guard.
 """
