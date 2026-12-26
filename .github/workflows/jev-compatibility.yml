@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   compatibility:
+    environment: jev-ci
     if: github.repository == 'groktopus/groktocrawl' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -33,7 +34,7 @@ jobs:
         id: probe
         env:
           PYTHONPATH: agent-svc:.
-          JEV_CI_API_KEY: ${{ secrets.JEV_CI_API_KEY }}
+          JEV_CI_API_KEY: ${{ secrets.JEV_COMPATIBILITY_API_KEY }}
         run: uv run --no-sync python scripts/check_jev_compatibility.py
 
   propose:

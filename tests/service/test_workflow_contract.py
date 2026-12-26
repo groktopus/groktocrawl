@@ -939,3 +939,37 @@ def test_wiki_inference_and_publishing_credentials_use_separate_environments(tmp
     assert model["baseUrl"] == "https://inference.example/v1"
     assert model["model"] == "fixture-wiki"
     assert model["apiKey"] == "${LITELLM_API_KEY}"
+
+
+def test_droid_review_runs_trusted_code_with_separate_credential_and_publish_jobs():
+    workflows = Path(__file__).parents[2] / ".github/workflows"
+    intake = yaml.load(
+        (workflows / "droid-review-intake.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    workflow = yaml.load(
+        (workflows / "droid-nous-review.yml").read_text(), Loader=yaml.BaseLoader
+    )
+    assert set(intake["on"]["pull_request"]["types"]) == {
+        "opened",
+        "synchronize",
+        "ready_for_review",
+        "reopened",
+    }
+    assert intake["permissions"] == {}
+    assert "secrets." not in repr(intake)
+    assert all("uses" not in step for step in intake["jobs"]["intake"]["steps"])
+    assert set(workflow["on"]) == {"workflow_run", "workflow_dispatch"}
+    assert workflow["on"]["workflow_run"]["workflows"] == [intake["name"]]
+    review, publish = (workflow["jobs"][name] for name in ("review", "publish"))
+    assert review["environment"] == "droid-review"
+    assert review["steps"][0]["with"]["ref"] == "${{ github.sha }}"
+    assert review["steps"][1]["env"]["EXPECTED_HEAD"] == (
+        "${{ github.event.workflow_run.head_sha }}"
+    )
+    assert review["steps"][-1]["env"] == {
+        "LITELLM_API_KEY": "${{ secrets.DROID_REVIEW_LITELLM_API_KEY }}",
+        "LITELLM_BASE_URL": "${{ vars.LITELLM_BASE_URL }}",
+        "LITELLM_MODEL": "${{ vars.LITELLM_MODEL }}",
+    }
+    assert "environment" not in publish
+    assert "secrets." not in repr(publish)
