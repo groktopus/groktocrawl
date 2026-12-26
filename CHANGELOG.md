@@ -11,6 +11,22 @@ All notable changes to GroktoCrawl are documented in this file.
   more often. Thanks to **Jo Arsy** for reporting cross-origin collection
   and reuse across hosts and for providing local browser evidence.
 
+## [1.2.6](https://github.com/groktopus/groktocrawl/compare/v1.2.5...v1.2.6) (2026-12-26)
+
+
+### Documentation
+
+* prominently state no bug bounty or monetary rewards ([#939](https://github.com/groktopus/groktocrawl/issues/939)) ([7b4eba7](https://github.com/groktopus/groktocrawl/commit/7b4eba769781d7c2b5db823c3e02553f01770455))
+* record the verified hosted runner cutover ([#949](https://github.com/groktopus/groktocrawl/issues/949)) ([877f9fc](https://github.com/groktopus/groktocrawl/commit/877f9fcbb32df3bb489b3fe5e42c65b2a346edd8))
+
+
+### CI/CD
+
+* isolate automated review credentials on main ([#948](https://github.com/groktopus/groktocrawl/issues/948)) ([1e8377a](https://github.com/groktopus/groktocrawl/commit/1e8377abd11f8445dc219ca37c30f6da98fca55a))
+* isolate wiki inference and publishing credentials ([#947](https://github.com/groktopus/groktocrawl/issues/947)) ([7b4293c](https://github.com/groktopus/groktocrawl/commit/7b4293c252d46a905249fe63da54179596fd7031))
+* pin external GitHub Actions ([#944](https://github.com/groktopus/groktocrawl/issues/944)) ([8e15aba](https://github.com/groktopus/groktocrawl/commit/8e15aba884cfab3f564e827d0c6b44ec537e9ae7))
+* scope Jev compatibility credentials to a protected environment ([#946](https://github.com/groktopus/groktocrawl/issues/946)) ([feb7f4c](https://github.com/groktopus/groktocrawl/commit/feb7f4cf7a0f32c77b6103e7c8aa80b00d53d4ec))
+
 ## [1.2.5](https://github.com/groktopus/groktocrawl/compare/v1.2.4...v1.2.5) (2026-12-24)
 
 
