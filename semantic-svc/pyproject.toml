@@ -12,7 +12,7 @@ dependencies = [
     "transformers==5.25.0",
     "numpy>=1.26.0",
     "qdrant-client>=1.13.0,<1.21.0",
-    "psycopg[binary]==3.3.9",
+    "psycopg[binary]==3.3.10",
 ]
 
 [tool.setuptools]
