@@ -1,4 +1,4 @@
-name: Droid Nous Review
+name: Droid LiteLLM Review
 
 on:
   workflow_dispatch:
@@ -7,13 +7,14 @@ on:
         description: Same-repository pull request opened by a maintainer
         required: true
         type: number
-  pull_request:
-    types: [opened, synchronize, ready_for_review, reopened]
+  workflow_run:
+    workflows: [Droid Review Intake]
+    types: [completed]
 
 permissions: {}
 
 concurrency:
-  group: droid-nous-${{ github.event.pull_request.number || inputs.pull_request }}
+  group: droid-nous-${{ github.event.workflow_run.pull_requests[0].number || inputs.pull_request }}
   cancel-in-progress: true
 
 jobs:
@@ -21,10 +22,16 @@ jobs:
     if: >-
       github.run_attempt == 1 &&
       ((github.event_name == 'workflow_dispatch' && github.actor == 'magnus919' && github.ref_name == github.event.repository.default_branch) ||
-      (vars.DROID_AUTO_REVIEW_ENABLED == 'true' &&
-      github.actor == 'magnus919' &&
-      github.event.pull_request.draft == false &&
-      github.event.pull_request.head.repo.full_name == github.repository))
+      (github.event_name == 'workflow_run' &&
+      vars.DROID_AUTO_REVIEW_ENABLED == 'true' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.actor.login == 'magnus919' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.pull_requests[0].number &&
+      !github.event.workflow_run.pull_requests[1].number))
+    environment: droid-review
     runs-on: ubuntu-latest
     timeout-minutes: 11
     permissions:
@@ -34,17 +41,17 @@ jobs:
       head: ${{ steps.patch.outputs.head }}
       result: ${{ steps.review.outputs.result }}
     env:
-      PR: ${{ github.event.pull_request.number || inputs.pull_request }}
+      PR: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pull_request }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Read exact PR metadata and bounded patch
         id: patch
         env:
           GH_TOKEN: ${{ github.token }}
-          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          EXPECTED_HEAD: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
           [[ "$PR" =~ ^[1-9][0-9]*$ ]]
@@ -66,10 +73,12 @@ jobs:
         run: |
           npm ci --include=optional --ignore-scripts --no-fund --no-audit
           test "$(./node_modules/@factory/cli-linux-x64/bin/droid --version)" = 1.29.0
-      - name: Run review and validation through Nous
+      - name: Run review and validation through LiteLLM
         id: review
         env:
-          NOUS_API_KEY: ${{ secrets.NOUS_API_KEY }}
+          LITELLM_API_KEY: ${{ secrets.DROID_REVIEW_LITELLM_API_KEY }}
+          LITELLM_BASE_URL: ${{ vars.LITELLM_BASE_URL }}
+          LITELLM_MODEL: ${{ vars.LITELLM_MODEL }}
         run: |
           set -euo pipefail
           python3 scripts/droid-nous/droid_nous_review.py scripts/droid-nous/node_modules/@factory/cli-linux-x64/bin/droid \
@@ -84,7 +93,7 @@ jobs:
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
-      PR: ${{ github.event.pull_request.number || inputs.pull_request }}
+      PR: ${{ github.event.workflow_run.pull_requests[0].number || inputs.pull_request }}
       REVIEW_HEAD: ${{ needs.review.outputs.head }}
       REVIEW_DATA: ${{ needs.review.outputs.result }}
     steps:
@@ -97,7 +106,7 @@ jobs:
           printf '%s' "$REVIEW_DATA" | base64 -d |
             jq --arg sha "$REVIEW_HEAD" 'def safe: gsub("[@`~\r\n]"; " "); {
               commit_id:$sha, event:"COMMENT",
-              body: ("Droid review via Nous (candidate and validation passes)\n\n" +
+              body: ("Droid review via LiteLLM (candidate and validation passes)\n\n" +
                 (if length == 0 then "No verified findings." else
                   ("~~~text\n" + (map((.path|safe) + ": " + (.summary|safe))|join("\n")) + "\n~~~")
                 end))

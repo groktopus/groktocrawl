@@ -1,0 +1,20 @@
+name: Droid Review Intake
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, reopened]
+
+permissions: {}
+
+jobs:
+  intake:
+    if: >-
+      vars.DROID_AUTO_REVIEW_ENABLED == 'true' &&
+      github.actor == 'magnus919' &&
+      github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Signal that the PR is ready for a trusted review
+        run: echo 'Review requested'

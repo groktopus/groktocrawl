@@ -1,15 +1,15 @@
-"""Run two isolated Droid reviews with an explicit Nous model."""
+"""Run two isolated Droid reviews using the configured LiteLLM model."""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlsplit
 
-MODEL_ID = "custom:nous-review"
-MODEL = "openai/gpt-6-luna"
-URL = "https://inference-api.nousresearch.com/v1"
+MODEL_ID = "custom:litellm-review"
 
 
 def checked_review(raw: str, names: set[str]) -> list[dict[str, str]]:
@@ -32,7 +32,7 @@ def checked_review(raw: str, names: set[str]) -> list[dict[str, str]]:
     return checked
 
 
-def run_droid(binary: Path, prompt: str, key: str) -> str:
+def run_droid(binary: Path, prompt: str, key: str, base_url: str, model: str) -> str:
     # No ambient GitHub/Factory credentials, local project instructions, or
     # inherited settings. Even the one permitted tool cannot read files.
     with tempfile.TemporaryDirectory(prefix="droid-nous-") as temporary:
@@ -45,9 +45,9 @@ def run_droid(binary: Path, prompt: str, key: str) -> str:
                     "customModels": [
                         {
                             "id": MODEL_ID,
-                            "model": MODEL,
-                            "baseUrl": URL,
-                            "apiKey": "${NOUS_API_KEY}",
+                            "model": model,
+                            "baseUrl": base_url,
+                            "apiKey": "${LITELLM_API_KEY}",
                             "provider": "generic-chat-completion-api",
                         }
                     ]
@@ -59,7 +59,7 @@ def run_droid(binary: Path, prompt: str, key: str) -> str:
         env = {
             "PATH": "/usr/bin:/bin",
             "HOME": temporary,
-            "NOUS_API_KEY": key,
+            "LITELLM_API_KEY": key,
             "FACTORY_DROID_AUTO_UPDATE_ENABLED": "false",
         }
         command = [
@@ -121,9 +121,22 @@ def run_droid(binary: Path, prompt: str, key: str) -> str:
 
 def main() -> None:
     binary, incoming, outbound = map(Path, sys.argv[1:])
-    key = os.environ.get("NOUS_API_KEY")
-    if not key:
-        raise ValueError("missing Nous credential")
+    key = os.environ.get("LITELLM_API_KEY", "")
+    base_url = os.environ.get("LITELLM_BASE_URL", "").rstrip("/")
+    model = os.environ.get("LITELLM_MODEL", "")
+    endpoint = urlsplit(base_url)
+    if not key.strip():
+        raise ValueError("missing LiteLLM credential")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        raise ValueError("expected a LiteLLM model alias")
+    if (
+        endpoint.scheme != "https"
+        or not endpoint.hostname
+        or endpoint.username is not None
+        or endpoint.query
+        or endpoint.fragment
+    ):
+        raise ValueError("expected an HTTPS LiteLLM base URL without credentials")
     packet = incoming.read_bytes()
     if not packet or len(packet) > 60000:
         raise ValueError("patch exceeds the review budget")
@@ -145,10 +158,12 @@ def main() -> None:
             + "Find actionable correctness and security regressions introduced by these changes.\n"
             + evidence,
             key,
+            base_url,
+            model,
         ),
         names,
     )
-    print("Nous candidate pass completed.")
+    print("LiteLLM candidate pass completed.")
     confirmed = checked_review(
         run_droid(
             binary.resolve(),
@@ -158,10 +173,12 @@ def main() -> None:
             + "\n"
             + evidence,
             key,
+            base_url,
+            model,
         ),
         names,
     )
-    print("Nous validation pass completed.")
+    print("LiteLLM validation pass completed.")
     outbound.write_text(json.dumps(confirmed))
 
 
@@ -170,4 +187,4 @@ if __name__ == "__main__":
         main()
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
         # Do not emit prompts, provider messages, tool output, or session paths.
-        sys.exit("Droid Nous review failed closed; nothing was published.")
+        sys.exit("Droid LiteLLM review failed closed; nothing was published.")
