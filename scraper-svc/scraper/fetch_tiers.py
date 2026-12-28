@@ -37,6 +37,7 @@ from .barrier import (
 from .browser_recovery import schedule_container_recycle
 from .cache import _is_binary_content_type, _make_download_payload
 from .fetch_quality import (
+    classify_rendered_barrier,
     has_only_loading_placeholders,
     has_page_captcha,
     html_to_markdown,
@@ -953,7 +954,7 @@ async def fetch_via_flaresolverr(url: str) -> dict | None:
         if not isinstance(html, str) or type(status) is not int:
             return _fallback_failure(url, "flare-solverr", "invalid_response")
         markdown = html_to_markdown(html) if html else ""
-        barrier = _classify_barrier("", url, markdown, html)
+        barrier = classify_rendered_barrier("", url, markdown, html)
         if (
             barrier.detected
             and barrier.confidence > 0.7
@@ -1073,11 +1074,13 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
             )
             if capture_images.get():
                 hints.update(_image_html=html, _image_url=result.get("url") or url)
-            barrier = _classify_barrier(
+            markdown = html_to_markdown(html) if html else ""
+            barrier = classify_rendered_barrier(
                 str(navigation_result.get("title") or ""),
                 url,
                 "",
                 html,
+                markdown=markdown,
             )
             if (
                 barrier.detected
@@ -1088,7 +1091,6 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
             if type(navigation_status) is int and navigation_status >= 400:
                 return _http_status_error(url, navigation_status, "browser-svc")
 
-            markdown = html_to_markdown(html) if html else ""
             if len(markdown) <= 50:
                 # Visible text is a fallback when the rendered DOM cannot
                 # provide useful structured content.
@@ -1111,7 +1113,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                     if isinstance(text, str) and len(text) > 200:
                         markdown = text
 
-            barrier = _classify_barrier("", url, markdown, html)
+            barrier = classify_rendered_barrier("", url, markdown, html)
             if (
                 barrier.detected
                 and barrier.confidence > 0.7

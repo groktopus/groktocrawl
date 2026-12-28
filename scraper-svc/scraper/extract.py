@@ -96,6 +96,38 @@ _HTTP_STATUS_PATTERNS = frozenset(
 )
 
 
+# Interstitials are short. A body at least this long is treated as a document,
+# where ordinary vocabulary says nothing about whether access was refused.
+_SUBSTANTIAL_CONTENT_CHARS = 2000
+_MAX_HEADLINE_CHARS = 100
+
+# Technology names. A document about one is headed by exactly this word, so in a
+# substantial body it is never evidence; real widgets are detected from HTML.
+_TOPIC_PATTERNS = frozenset({"cloudflare", "captcha", "hcaptcha", "recaptcha"})
+
+# Ordinary prose that error templates also use as their headline. In a
+# substantial body it is only evidence in a short page title or lead line.
+_HEADLINE_PATTERNS = frozenset(
+    {
+        "access denied",
+        "too many requests",
+        "rate limit",
+        "just a moment",
+        "attention required",
+        "cookie consent",
+        "this site uses cookies",
+        "page not found",
+        "something went wrong",
+        "under maintenance",
+        "temporarily unavailable",
+        r"members.?only",
+        r"geo.?restriction",
+        r"content (?:is )?not available",
+        r"session timed? ?out",
+    }
+)
+
+
 @dataclass
 class QualityGateResult:
     """Result of running all quality gates on extracted content.
@@ -342,6 +374,7 @@ def _check_block_page(
 
     content_lower = markdown.strip().lower()
     short_content = len(content_lower) < MIN_CONTENT_CHARS
+    substantial = len(content_lower) >= _SUBSTANTIAL_CONTENT_CHARS
     lead_line = re.split(r"[\r\n]", content_lower, maxsplit=1)[0].strip(" #*_`")
     page_title = title.strip().lower()
     matched_patterns = []
@@ -359,6 +392,14 @@ def _check_block_page(
             if pattern.pattern == "internal server error":
                 candidates = tuple(value.removeprefix("500 ") for value in candidates)
             matched = any(pattern.fullmatch(value) for value in candidates)
+        elif substantial and pattern.pattern in _TOPIC_PATTERNS:
+            continue
+        elif substantial and pattern.pattern in _HEADLINE_PATTERNS:
+            matched = any(
+                len(value) <= _MAX_HEADLINE_CHARS
+                and re.search(rf"\b(?:{pattern.pattern})\b", value)
+                for value in (lead_line, page_title)
+            )
         else:
             matched = pattern.search(content_lower) is not None
         if matched:

@@ -16,7 +16,7 @@ import logging
 import re
 
 from .barrier import (
-    BarrierInfo,  # noqa: F401
+    BarrierInfo,
     _classify_barrier,
     _is_bot_challenge,
     _is_substack_redirect,  # noqa: F401
@@ -173,6 +173,9 @@ def has_page_captcha(url: str, html: str) -> bool:
         return True
     for asset in soup(["script", "link"]):
         asset.decompose()
+    # reCAPTCHA v3 injects a score-only badge; it never asks the visitor anything.
+    for badge in soup.select(".grecaptcha-badge"):
+        badge.decompose()
 
     paragraphs = "\n\n".join(
         paragraph.get_text(" ", strip=True)
@@ -206,6 +209,31 @@ def has_page_captcha(url: str, html: str) -> bool:
                     break
 
     return _classify_barrier("", url, "", str(soup)).barrier_type == "captcha"
+
+
+def classify_rendered_barrier(
+    title: str, url: str, content: str, html: str | None, *, markdown: str | None = None
+) -> BarrierInfo:
+    """Classify a rendered page without refusing incidental CAPTCHA furniture.
+
+    A rendered DOM keeps provider scripts, badges and form widgets that say
+    nothing about access to the page. When the extracted article (``markdown``,
+    defaulting to ``content``) is itself healthy, apply the same
+    ``has_page_captcha`` distinction as Tier 2 and classify the page on its
+    remaining signals.
+    """
+    barrier = _classify_barrier(title, url, content, html)
+    if barrier.barrier_type != "captcha" or not html:
+        return barrier
+    text = content if markdown is None else markdown
+    if (
+        len(text) < 500
+        or _is_bot_challenge(title, url)
+        or _check_block_page(text)[1] != "pass"
+        or has_page_captcha(url, html)
+    ):
+        return barrier
+    return _classify_barrier(title, url, content, None)
 
 
 _LOADING_PLACEHOLDER = re.compile(r"(?:also\s+)?loading(?:\.{3}|…)?", re.IGNORECASE)
