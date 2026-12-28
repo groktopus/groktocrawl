@@ -9,7 +9,7 @@ dependencies = [
     "pydantic>=2.10.0",
     "sentence-transformers>=3.0.0",
     # CVE-2026-145808: the image installs this manifest without uv.lock.
-    "transformers==5.25.0",
+    "transformers==5.27.1",
     "numpy>=1.26.0",
     "qdrant-client>=1.13.0,<1.21.0",
     "psycopg[binary]==3.3.9",
