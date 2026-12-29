@@ -127,6 +127,13 @@ _HEADLINE_PATTERNS = frozenset(
     }
 )
 
+# Access notices that also gate a preview from below: a line holding only the
+# notice (e.g. "Members only" after a teaser) marks where access ends, unlike
+# the same words inside a sentence.
+_ACCESS_NOTICE_PATTERNS = frozenset(
+    {r"members.?only", r"geo.?restriction", r"content (?:is )?not available"}
+)
+
 
 @dataclass
 class QualityGateResult:
@@ -399,6 +406,14 @@ def _check_block_page(
                 len(value) <= _MAX_HEADLINE_CHARS
                 and re.search(rf"\b(?:{pattern.pattern})\b", value)
                 for value in (lead_line, page_title)
+            ) or (
+                pattern.pattern in _ACCESS_NOTICE_PATTERNS
+                and re.search(
+                    rf"^[^\w\n]*(?:{pattern.pattern})[^\w\n]*$",
+                    content_lower,
+                    re.MULTILINE,
+                )
+                is not None
             )
         else:
             matched = pattern.search(content_lower) is not None

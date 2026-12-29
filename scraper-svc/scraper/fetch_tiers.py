@@ -954,7 +954,7 @@ async def fetch_via_flaresolverr(url: str) -> dict | None:
         if not isinstance(html, str) or type(status) is not int:
             return _fallback_failure(url, "flare-solverr", "invalid_response")
         markdown = html_to_markdown(html) if html else ""
-        barrier = classify_rendered_barrier("", url, markdown, html)
+        barrier = classify_rendered_barrier("", url, markdown, html, http_status=status)
         if (
             barrier.detected
             and barrier.confidence > 0.7
@@ -1081,6 +1081,7 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                 "",
                 html,
                 markdown=markdown,
+                http_status=navigation_status,
             )
             if (
                 barrier.detected
@@ -1113,7 +1114,9 @@ async def _fetch_via_browser_svc(url: str) -> dict | None:
                     if isinstance(text, str) and len(text) > 200:
                         markdown = text
 
-            barrier = classify_rendered_barrier("", url, markdown, html)
+            barrier = classify_rendered_barrier(
+                "", url, markdown, html, http_status=navigation_status
+            )
             if (
                 barrier.detected
                 and barrier.confidence > 0.7

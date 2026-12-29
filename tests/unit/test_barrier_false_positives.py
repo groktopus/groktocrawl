@@ -151,10 +151,33 @@ def test_short_interstitial_is_refused(markdown):
     assert _check_block_page(markdown)[1] != "pass"
 
 
+PREVIEW = "# Field notes\n\n" + "\n\n".join(PARAGRAPHS[:35])
+
+
+@pytest.mark.parametrize(
+    "notice",
+    ["Members only", "**Members only**", "🔒 Members only.", "## Members-only"],
+)
+def test_standalone_access_notice_after_long_preview_is_refused(notice):
+    assert len(PREVIEW) > 3600
+    result = _add_quality({"markdown": f"{PREVIEW}\n\n{notice}", "url": URL})
+
+    assert result["quality"]["checks"]["block_detected"] != "pass"
+
+
+def test_access_notice_wording_inside_a_sentence_after_long_preview_is_accepted():
+    sentence = "The lounge on the second floor is members only during events."
+    result = _add_quality({"markdown": f"{PREVIEW}\n\n{sentence}", "url": URL})
+
+    assert result["quality"]["checks"]["block_detected"] == "pass"
+
+
 # ── Browser tier ────────────────────────────────────────────────
 
 
-async def _browser_fetch(monkeypatch, html: str, *, title: str = "Field notes") -> dict:
+async def _browser_fetch(
+    monkeypatch, html: str, *, title: str = "Field notes", status: int = 200
+) -> dict:
     """Run the real browser-svc tier against a controlled rendered DOM."""
     import scraper.fetch_tiers as tiers
 
@@ -165,7 +188,7 @@ async def _browser_fetch(monkeypatch, html: str, *, title: str = "Field notes") 
             elif json["action"] == "navigate":
                 payload = {
                     "success": True,
-                    "result": {"http_status": 200, "title": title},
+                    "result": {"http_status": status, "title": title},
                 }
             elif json["action"] == "getContent":
                 payload = {"success": True, "result": {"html_length": len(html)}}
@@ -231,6 +254,57 @@ async def test_browser_tier_refuses_genuine_challenge(monkeypatch, html, title):
 
     assert result["barrier"]["detected"] is True
     assert result["markdown"] == ""
+
+
+@pytest.mark.asyncio
+async def test_browser_tier_refuses_widget_page_titled_as_block_page(monkeypatch):
+    html = _page(TURNSTILE_FORM, title="Access denied", head=TURNSTILE_HEAD)
+
+    result = await _browser_fetch(monkeypatch, html, title="Access denied")
+
+    assert result["error_code"] == "BARRIER_DETECTED"
+    assert result["barrier"]["provider"] == "turnstile"
+    assert result["markdown"] == ""
+
+
+@pytest.mark.asyncio
+async def test_browser_tier_keeps_challenge_diagnostics_on_http_error(monkeypatch):
+    html = _page(TURNSTILE_FORM, head=TURNSTILE_HEAD)
+
+    result = await _browser_fetch(monkeypatch, html, status=403)
+
+    assert result["error_code"] == "BARRIER_DETECTED"
+    assert result["barrier"]["provider"] == "turnstile"
+    assert result["http_status"] == 403
+    assert result["markdown"] == ""
+
+
+@pytest.mark.asyncio
+async def test_flaresolverr_keeps_challenge_diagnostics_on_http_error(monkeypatch):
+    import scraper.fetch_tiers as tiers
+
+    html = _page(TURNSTILE_FORM, head=TURNSTILE_HEAD)
+
+    class Client:
+        async def post(self, path, json):
+            solution = {"status": 403, "response": html}
+            return httpx.Response(200, json={"status": "ok", "solution": solution})
+
+    @asynccontextmanager
+    async def client(**kwargs):
+        yield Client()
+
+    monkeypatch.setattr(tiers, "guarded_flare_control", lambda: True)
+    monkeypatch.setattr(
+        tiers, "trusted_control_base_url", lambda *_: "http://flare.test/v1"
+    )
+    monkeypatch.setattr(tiers, "trusted_control_httpx_client", client)
+
+    result = await tiers.fetch_via_flaresolverr(URL)
+
+    assert result["error_code"] == "BARRIER_DETECTED"
+    assert result["barrier"]["provider"] == "turnstile"
+    assert result["http_status"] == 403
 
 
 @pytest.mark.asyncio

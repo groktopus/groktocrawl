@@ -212,24 +212,33 @@ def has_page_captcha(url: str, html: str) -> bool:
 
 
 def classify_rendered_barrier(
-    title: str, url: str, content: str, html: str | None, *, markdown: str | None = None
+    title: str,
+    url: str,
+    content: str,
+    html: str | None,
+    *,
+    markdown: str | None = None,
+    http_status: int | None = None,
 ) -> BarrierInfo:
     """Classify a rendered page without refusing incidental CAPTCHA furniture.
 
     A rendered DOM keeps provider scripts, badges and form widgets that say
-    nothing about access to the page. When the extracted article (``markdown``,
-    defaulting to ``content``) is itself healthy, apply the same
-    ``has_page_captcha`` distinction as Tier 2 and classify the page on its
-    remaining signals.
+    nothing about access to the page. When the source answered successfully
+    and the extracted article (``markdown``, defaulting to ``content``) and
+    page title are themselves healthy, apply the same ``has_page_captcha``
+    distinction as Tier 2 and classify the page on its remaining signals.
+    An HTTP error carrying a widget keeps its provider-aware classification.
     """
     barrier = _classify_barrier(title, url, content, html)
     if barrier.barrier_type != "captcha" or not html:
+        return barrier
+    if type(http_status) is int and http_status >= 400:
         return barrier
     text = content if markdown is None else markdown
     if (
         len(text) < 500
         or _is_bot_challenge(title, url)
-        or _check_block_page(text)[1] != "pass"
+        or _check_block_page(text, title=title)[1] != "pass"
         or has_page_captcha(url, html)
     ):
         return barrier
