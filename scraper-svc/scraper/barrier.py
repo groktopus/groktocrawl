@@ -58,7 +58,6 @@ SUBSTACK_REDIRECT_PATTERNS = [
     "substack.com/session-attribution-frame",
     "substack.com/channel-frame",
     "substack.com/iframe",
-    "googletagmanager.com/ns.html",
 ]
 
 # ── Bot challenge and redirect detection (title/URL level) ─────

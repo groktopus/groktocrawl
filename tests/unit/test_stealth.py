@@ -207,10 +207,6 @@ class TestSubstackRedirectDetection:
         func = self._import_func()
         assert func("https://substack.com/channel-frame?channel=...")
 
-    def test_gtm_redirect(self):
-        func = self._import_func()
-        assert func("https://www.googletagmanager.com/ns.html?id=GTM-TFQLSP2")
-
     def test_normal_substack_url_not_detected(self):
         func = self._import_func()
         assert not func("https://heathercoxrichardson.substack.com/p/june-1-2025")

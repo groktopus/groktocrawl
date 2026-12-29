@@ -34,6 +34,7 @@ from .fetch_quality import (
     _has_embedded_content,
     _is_substack_redirect,
     _quality_acceptable,
+    classify_rendered_barrier,
 )
 from .fetch_tiers import (
     _fetch_via_browser_svc,
@@ -673,7 +674,7 @@ async def smart_scrape(
                 tier3_barrier = result
             markdown_text = result.get("markdown", "")
             raw_html = result.get("raw_html_start", "")
-            barrier = _classify_barrier("", url, markdown_text, raw_html)
+            barrier = classify_rendered_barrier("", url, markdown_text, raw_html)
             if not barrier.detected or barrier.confidence <= 0.7:
                 accepted = await _maybe_degrade(result, "tier3-playwright", best_effort)
                 if accepted:
@@ -862,7 +863,7 @@ async def smart_scrape(
 
         markdown_text = result.get("markdown", "")
         raw_html = result.get("raw_html_start", "")
-        barrier = _classify_barrier("", url, markdown_text, raw_html)
+        barrier = classify_rendered_barrier("", url, markdown_text, raw_html)
         content_good = not barrier.detected or barrier.confidence <= 0.7
         content_embedded = _has_embedded_content(raw_html)
 
